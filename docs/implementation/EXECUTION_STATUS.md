@@ -25,6 +25,15 @@ Harness、遥测与测试夹具拆分，集成候选为 `3159e504`，其验证�
 [DIRECTOR_RUNTIME](../DIRECTOR_RUNTIME.md) 与 [ARCHITECTURE_MAPPING](../ARCHITECTURE_MAPPING.md)。
 
 ## 验证状态与证据入口
+### Director 机构版最终源码候选 `codex/director-final` (`70cdcbb7`)
+
+本候选基于 `6a3cb51b`，整合范围记忆、受限问答与恢复、资料和素材续页、按连接声明的只读并行、首次使用讨论、单集对白改稿以及项目对话切换对象的历史边界修复。候选提交为 `70cdcbb70a8871fec1dcd305302a82db842a35a3`，结束时工作树干净；结构、canonical/provider authority、架构、Ruff、mypy 和 API 生成检查通过。
+
+- 后端完整单测与 golden：3262 项通过；完整 PG/Redis/MinIO 集成：331 项通过，包含项目对话回归、来源撤权、并行读取、记忆边界、单集漫剧对白改稿/回放等。媒体资源 16 项、认证网关 1 项、LiteLLM 集成 45 项通过。Full 证据：`tmp/quality-contract/df-quality-70cdcbb7-full-d760b408/summary.json`。
+- 前端定向回归 83 项通过，覆盖问题选项显式重试、作用域隔离、流式结算、模型设置和抽屉焦点；机构专项候选已构建并核对镜像修订身份。
+- 同一候选 Full 最终退出 75（不确定），不是产品失败：前端浏览器在启动前两次可用内存为 901/892 MiB，机构浏览器在启动前两次为 1835/2038 MiB，均低于 2048 MiB 门槛；容器、卷和网络已回收。Full 的后端、媒体、网关和 LiteLLM 阶段已通过，机构专项后续重试的内网与低权数据库角色也通过，但浏览器未启动。原始摘要保留各阶段和内存探测结果。
+- 机构 `baseline.spec.ts` 与 `complete-film.spec.ts` 的专项冒烟均未取得浏览器通过记录。一次资源回收后的 baseline 重试完成了机构内网、bootstrap、Proxy、网关、机构启动和低权数据库角色，浏览器探测为 1898/1491 MiB，仍退出 75；不能把这次结果记为作品旅程通过。
+- Python 依赖审计仍是发布阻塞，锁定 `orjson` 的现有安全公告尚未取得可用修复版本；本批未采用安全例外、未执行真实 Provider Create、未进行部署或人工作品签收。
 
 ### Director 机构版源码候选 `codex/director-candidate`
 
