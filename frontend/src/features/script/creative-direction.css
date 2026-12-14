@@ -132,6 +132,11 @@
   gap: var(--df-space-1);
 }
 
+.studio-chat-choices > small {
+  flex-basis: 100%;
+  color: var(--df-text-secondary);
+}
+
 .studio-chat-choices > button {
   height: auto;
   min-height: var(--df-space-8);
@@ -352,4 +357,28 @@
 }
 .director-action-card .df-section-actions {
   flex-wrap: wrap;
+}
+
+.studio-memory-scope {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--df-space-1);
+  margin-block: var(--df-space-1);
+}
+
+.studio-memory-scope small {
+  flex-basis: 100%;
+}
+
+.studio-memory-notes {
+  overflow-wrap: anywhere;
+}
+
+.studio-memory-notes ul {
+  padding-inline-start: var(--df-space-4);
+}
+
+.studio-memory-notes li + li {
+  margin-top: var(--df-space-3);
 }

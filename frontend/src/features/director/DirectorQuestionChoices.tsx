@@ -12,6 +12,7 @@ export function DirectorQuestionChoices({
 }) {
   return (
     <div className="studio-chat-choices" role="group" aria-label="选择一个回答">
+      <small>仅发送所选回答，保留草稿和附件。</small>
       {options.map((option) => (
         <Button
           key={option}

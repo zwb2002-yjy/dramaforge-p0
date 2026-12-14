@@ -54,7 +54,9 @@ function snapshotRows(
     };
     return [row];
   });
-  return rows.length ? rows : null;
+  if (!rows.length) return null;
+  const unique = new Map(rows.map((row) => [row.step, row]));
+  return [...unique.values()].sort((a, b) => a.step - b.step).slice(-TRACE_ROWS);
 }
 
 function traceAfter(kind: unknown, data: Record<string, unknown>, prior: WorkTrace): WorkTrace {
@@ -74,9 +76,10 @@ function traceAfter(kind: unknown, data: Record<string, unknown>, prior: WorkTra
     status: kind === "tool_call" ? "running" : data.status === "failed" ? "failed" : "done",
   };
   const index = rows.findIndex((item) => item.step === step);
-  // Results return in call order; an unknown step belongs to the newest operation.
-  if (index === -1) rows.push(row);
-  else rows[index] = row;
+  if (index === -1) {
+    rows.push(row);
+    rows.sort((a, b) => a.step - b.step);
+  } else rows[index] = row;
   return { rows: rows.slice(-TRACE_ROWS), toolSteps, modelSteps };
 }
 
@@ -134,7 +137,10 @@ export function useDirectorTurnStream({
   const scope = JSON.stringify([userId, workspaceId, projectId, turnId]);
 
   useEffect(() => {
-    if (!active || !userId || !workspaceId) return;
+    if (!active || !userId || !workspaceId) {
+      setUpdate(null);
+      return;
+    }
     const abort = new AbortController();
     let cursor = 0;
     let finished = false;
@@ -144,7 +150,12 @@ export function useDirectorTurnStream({
 
     function apply(data: Record<string, unknown>) {
       const kind = data.kind;
-      let message = typeof data.message === "string" ? data.message : undefined;
+      let message =
+        kind === "proposal_ready"
+          ? "建议已拟好，正在核对待审内容。"
+          : typeof data.message === "string"
+            ? data.message
+            : undefined;
       if (kind === "tool_call" || kind === "tool_result") {
         const label = directorToolLabel(typeof data.tool_name === "string" ? data.tool_name : "");
         message =
@@ -169,7 +180,7 @@ export function useDirectorTurnStream({
             null,
           message: message ?? prior?.message ?? "",
           proposalIds: Array.isArray(data.proposal_ids)
-            ? data.proposal_ids.filter((id): id is string => typeof id === "string")
+            ? [...new Set(data.proposal_ids.filter((id): id is string => typeof id === "string"))]
             : (prior?.proposalIds ?? []),
           ...traceAfter(kind, data, prior ?? emptyTrace),
         };
@@ -194,25 +205,30 @@ export function useDirectorTurnStream({
       const previousCursor = cursor;
       try {
         const snapshot = await getDirectorTurnLive(projectId, turnId, workspaceId, abort.signal);
-        if (abort.signal.aborted || snapshot.turn_id !== turnId) return;
+        if (abort.signal.aborted) return;
+        if (snapshot.turn_id !== turnId) throw new Error("轮次快照不匹配");
         finished = terminalStatuses.has(snapshot.status);
         const sequence = snapshot.sequence ?? 0;
-        if (finished || sequence >= cursor) {
+        // Durable terminal snapshots have no Redis cursor. They supersede all
+        // uncommitted deltas, including events queued while this read was in flight.
+        const terminal = finished;
+        if (terminal) pending.clear();
+        if (terminal || (Number.isSafeInteger(sequence) && sequence >= cursor)) {
           cursor = sequence;
           setUpdate((old) => {
             const watched = old?.scope === scope ? old : null;
             // The snapshot names the newest operations of a running turn, so a
             // reloaded or reconnected browser shows them before its next event.
-            const rows = snapshotRows(snapshot.operations) ?? watched?.rows ?? [];
+            const rows = terminal ? [] : (snapshotRows(snapshot.operations) ?? watched?.rows ?? []);
             const latest = rows.at(-1);
             return {
               scope,
               text: snapshot.text ?? "",
               message:
                 latest?.status === "running" ? `正在${latest.label}` : (snapshot.message ?? ""),
-              proposalIds: snapshot.proposal_ids,
-              finished,
-              modelUsage: snapshot.model_usage ?? null,
+              proposalIds: [...new Set(snapshot.proposal_ids)],
+              finished: terminal,
+              modelUsage: snapshot.model_usage ?? (terminal ? null : (watched?.modelUsage ?? null)),
               rows,
               toolSteps: Math.max(watched?.toolSteps ?? 0, ...rows.map((row) => row.step)),
               modelSteps: watched?.modelSteps ?? 0,
@@ -237,7 +253,8 @@ export function useDirectorTurnStream({
     const unsubscribe = subscribeWorkspaceEvents(workspaceId, (event) => {
       if (finished || abort.signal.aborted) return;
       if (event.kind === "open") {
-        if (turnId) void refresh();
+        if (refreshing) refreshAgain = true;
+        else if (turnId) void refresh();
         else notify.current("fallback");
         return;
       }
@@ -262,7 +279,8 @@ export function useDirectorTurnStream({
       if (
         typeof data.sequence !== "number" ||
         !Number.isSafeInteger(data.sequence) ||
-        data.sequence <= cursor
+        data.sequence <= cursor ||
+        pending.has(data.sequence)
       )
         return;
       pending.set(data.sequence, data);
@@ -276,5 +294,5 @@ export function useDirectorTurnStream({
     };
   }, [active, projectId, scope, turnId, userId, workspaceId]);
 
-  return update?.scope === scope ? update : null;
+  return active && update?.scope === scope ? update : null;
 }

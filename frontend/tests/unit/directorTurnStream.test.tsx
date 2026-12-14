@@ -240,3 +240,175 @@ it("shows a browser that just opened what the Director is doing", async () => {
   });
   hook.unmount();
 });
+
+function publish(
+  turnId: string,
+  sequence: number,
+  kind: string,
+  fields: Record<string, unknown> = {},
+) {
+  publishDirectorWorkspaceEvent(
+    "ws",
+    new MessageEvent("director.turn.v1", {
+      data: JSON.stringify({
+        workspace_id: "ws",
+        project_id: "p1",
+        actor_id: "owner",
+        turn_id: turnId,
+        sequence,
+        kind,
+        ...fields,
+      }),
+    }),
+  );
+}
+
+it("orders buffered deltas once, reconciles an overlapping reconnect and stops at durable settlement", async () => {
+  let release!: (snapshot: Response) => void;
+  const running = { turn_id: "current", status: "thinking", proposal_ids: [] };
+  const get = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(Response.json({ ...running, text: "旧", sequence: 1 }))
+    .mockResolvedValueOnce(
+      Response.json({ ...running, status: "awaiting_user", sequence: 0, proposal_ids: ["review"] }),
+    );
+  vi.stubGlobal("fetch", get);
+  const read = vi.fn();
+  const hook = renderHook(() =>
+    useDirectorTurnStream({
+      projectId: "p1",
+      workspaceId: "ws",
+      userId: "owner",
+      turnId: "current",
+      active: true,
+      read,
+    }),
+  );
+  await act(async () => {
+    setWorkspaceEventsConnected("ws", true);
+    publish("current", 4, "token_delta", { text: "尾" });
+    publish("current", 4, "token_delta", { text: "重复" });
+    publish("current", 3, "token_delta", { text: "中" });
+    publish("current", 2, "token_delta", { text: "头" });
+    setWorkspaceEventsConnected("ws", false);
+    setWorkspaceEventsConnected("ws", true);
+    release(
+      Response.json({
+        ...running,
+        text: "头",
+        sequence: 2,
+        operations: [
+          { step: 2, tool_name: "shot_get", status: "running" },
+          { step: 1, tool_name: "scene_get", status: "completed" },
+          { step: 1, tool_name: "scene_get", status: "completed" },
+        ],
+      }),
+    );
+  });
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(hook.result.current).toMatchObject({
+    text: "头中尾",
+    message: "正在读取镜头",
+    rows: [
+      { step: 1, status: "done" },
+      { step: 2, status: "running" },
+    ],
+  });
+  await act(async () => {
+    publish("current", 5, "proposal_ready", { proposal_ids: ["review", "review"] });
+    publish("current", 5, "proposal_ready", { proposal_ids: ["review"] });
+    publish("current", 0, "state_changed");
+    publish("current", 6, "token_delta", { text: "迟到的文本" });
+  });
+  expect(hook.result.current).toMatchObject({
+    text: "",
+    finished: true,
+    rows: [],
+    message: "",
+    proposalIds: ["review"],
+  });
+  expect(read.mock.calls).toEqual([["proposal"], ["state"], ["terminal"]]);
+  act(() => {
+    publish("current", 7, "token_delta", { text: "不再接收" });
+  });
+  expect(hook.result.current?.text).toBe("");
+  hook.unmount();
+});
+
+it("ignores a late old snapshot, old turn deltas and resets partial output when the new turn settles", async () => {
+  let finishOld!: (snapshot: Response) => void;
+  const get = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finishOld = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        turn_id: "next",
+        status: "thinking",
+        sequence: 1,
+        text: "新",
+        proposal_ids: [],
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        turn_id: "next",
+        status: "completed",
+        sequence: 0,
+        text: "最终答复",
+        proposal_ids: [],
+      }),
+    );
+  vi.stubGlobal("fetch", get);
+  const read = vi.fn();
+  const hook = renderHook(
+    ({ turnId }) =>
+      useDirectorTurnStream({
+        projectId: "p1",
+        workspaceId: "ws",
+        userId: "owner",
+        turnId,
+        active: true,
+        read,
+      }),
+    { initialProps: { turnId: "old" } },
+  );
+  act(() => setWorkspaceEventsConnected("ws", true));
+  await act(async () => hook.rerender({ turnId: "next" }));
+  await act(async () => {
+    finishOld(
+      Response.json({
+        turn_id: "old",
+        status: "completed",
+        sequence: 100,
+        text: "历史回答",
+        proposal_ids: ["old"],
+      }),
+    );
+    publish("old", 2, "token_delta", { text: "旧" });
+    publish("next", 2, "token_delta", { text: "轮次" });
+  });
+  expect(hook.result.current).toMatchObject({
+    text: "新轮次",
+    rows: [],
+    proposalIds: [],
+    finished: false,
+  });
+  expect(read).not.toHaveBeenCalled();
+  await act(async () => {
+    publish("next", 0, "state_changed");
+  });
+  expect(hook.result.current).toMatchObject({ text: "最终答复", finished: true });
+  expect(read.mock.calls).toEqual([["state"], ["terminal"]]);
+  hook.unmount();
+});

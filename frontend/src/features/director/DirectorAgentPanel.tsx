@@ -1,3 +1,4 @@
+import { DirectorMemoryOutcome } from "./DirectorMemory";
 import { CitationLinks } from "../knowledge/SourceExcerptDrawer";
 import { useDirectorTurnStream } from "./useDirectorTurnStream";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -30,7 +31,6 @@ import {
 } from "./api";
 import {
   agentErrorMessage,
-  agentMemoryStatusLabel,
   agentProposalResultLabel,
   agentStatusLabel,
   agentTurnFailureMessage,
@@ -51,8 +51,15 @@ type Props = {
   draftTarget?: { hasText: boolean; copy: (text: string) => void };
 };
 
-const ACTIVE = new Set(["queued", "thinking", "awaiting_user", "awaiting_execution"]);
-const TERMINAL = new Set(["completed", "failed", "cancelled", "stale"]);
+const ACTIVE = new Set(["queued", "thinking", "awaiting_execution"]);
+const TERMINAL = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "stale",
+  "awaiting_user",
+  "rejected",
+]);
 /** A submission whose outcome the transport cannot resolve may still have been billed. */
 const INDETERMINATE_TRANSPORT = new Set(["unknown_submission", "submission_started"]);
 const message = (error: unknown) =>
@@ -479,13 +486,9 @@ function AgentPanelScope({
         !thread.data?.messages.some(
           (row) => row.role === "assistant" && row.turn_id === turnId,
         ) && <p className="studio-chat-bubble">{live.text}</p>}
-      {status === "completed" &&
-        !submissionUnknown &&
-        agentMemoryStatusLabel(receiptTurn?.memory_status) && (
-          <p role={receiptTurn?.memory_status === "invalid" ? "alert" : "status"}>
-            {agentMemoryStatusLabel(receiptTurn?.memory_status)}
-          </p>
-        )}
+      {status === "completed" && !submissionUnknown && receiptTurn && (
+        <DirectorMemoryOutcome turn={receiptTurn} messages={thread.data?.messages ?? []} />
+      )}
       {status === "failed" && !submissionUnknown && (
         <p role="alert">{agentTurnFailureMessage(stopReason)}</p>
       )}
@@ -694,6 +697,7 @@ export function AgentProposalCard({
       aria-label="待采纳建议"
     >
       <SectionHeader title="待采纳建议" />
+      <p>第 {shot.shot_number} 镜 · 请逐项核对。待选建议尚未采纳，也没有据此生成或导出。</p>
       <CitationLinks citations={value?.citations} projectId={projectId} />
       <RecordList>
         {pending.map((item) => {

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { setSelectedWorkspaceId } from "../../src/lib/navigationPreferences";
 import { UiProvider } from "../../src/components/ui";
 import { StudioSelection } from "../../src/components/workstation/StudioSelection";
+import { DirectorWorkTrace } from "../../src/features/director/DirectorWorkTrace";
 import { CreativeDirectionPanel } from "../../src/features/script/CreativeDirectionPanel";
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
@@ -947,6 +948,7 @@ describe("CreativeDirectionPanel", () => {
               version: 3,
               model_calls: 1,
               tool_calls: 2,
+              model_usage: { prompt_tokens: 40320, completion_tokens: null, currency: "USD" },
               execution_started_at: new Date(Date.now() - 4000).toISOString(),
               context_usage: {
                 window_omitted_groups: 0,
@@ -1010,6 +1012,10 @@ describe("CreativeDirectionPanel", () => {
       expect(screen.getByTestId("director-live-context-use")).toHaveTextContent(
         "上下文窗口已用 63%",
       );
+      fireEvent.click(screen.getByRole("button", { name: "本轮上下文与用量" }));
+      expect(screen.getByText(/服务商实报用量 · 输入 40320 token，输出 未知 token/)).toBeVisible();
+      expect(screen.getByText(/最近 12 次文本调用校准输入估算/)).toBeVisible();
+      expect(screen.queryByText(/服务商报告费用/)).toBeNull();
       reconnect = true;
       act(() => {
         stream.dispatchEvent(new Event("error"));
@@ -1142,7 +1148,7 @@ describe("CreativeDirectionPanel", () => {
     const asked = [
       { id: "q-user", turn_id: "ask-turn", role: "user", content: "帮我改第 3 集的结尾" },
       {
-        id: "q-answer",
+        id: "88888888-8888-4888-8888-888888888888",
         turn_id: "ask-turn",
         role: "assistant",
         content: "第 3 集结尾想要哪种处理？",
@@ -1171,17 +1177,27 @@ describe("CreativeDirectionPanel", () => {
             202,
           );
         }
-        if (url.pathname.endsWith("/director/turns/"))
+        if (url.pathname.endsWith("/director/turns/ask-turn"))
           return json({
             id: "ask-turn",
+            project_id: PROJECT,
             thread_id: THREAD,
-            status: answered ? "completed" : "awaiting_user",
+            status: "completed",
+            input_versions: {},
             request_key: "ask-key",
           });
         if (url.pathname.endsWith("/requests"))
           return json({
-            acceptance: { request_key: url.searchParams.get("request_key"), thread_id: THREAD },
-            turn: { turn_id: "ask-turn", status: "completed", transport_status: "succeeded" },
+            acceptance: {
+              request_key: url.searchParams.get("request_key"),
+              thread_id: THREAD,
+              turn_id: answered ? "answer-turn" : "ask-turn",
+            },
+            turn: {
+              turn_id: answered ? "answer-turn" : "ask-turn",
+              status: "completed",
+              transport_status: "succeeded",
+            },
           });
         if (url.pathname.endsWith(THREAD))
           return json({
@@ -1211,6 +1227,7 @@ describe("CreativeDirectionPanel", () => {
     expect(sent[0]).toMatchObject({
       content: "明确收束",
       intent: "conversation",
+      question_message_id: asked[1].id,
       // The request carries the user's clock, so the Director reads dates in their day.
       utc_offset_minutes: 0 - new Date().getTimezoneOffset(),
     });
@@ -1225,4 +1242,33 @@ describe("CreativeDirectionPanel", () => {
     expect(screen.getByText("第 3 集结尾想要哪种处理？")).toBeVisible();
     expect(composer).toHaveValue("另外把片头也缩短");
   });
+});
+
+it("points back to the running turn when progress stalls and clears the hint on a new delta", () => {
+  vi.useFakeTimers();
+  const view = (answerLength: number) => (
+    <DirectorWorkTrace
+      rows={[{ step: 1, label: "查看镜头", status: "done" }]}
+      toolSteps={1}
+      modelSteps={1}
+      running
+      startedAt={0}
+      answerLength={answerLength}
+    />
+  );
+  const panel = render(view(0));
+  try {
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(screen.getByText(/一分钟内没有新进度/)).toHaveTextContent(
+      "重新打开项目后可继续查看本轮",
+    );
+    expect(screen.getByText("查看镜头")).toBeVisible();
+    panel.rerender(view(1));
+    expect(screen.queryByText(/一分钟内没有新进度/)).toBeNull();
+  } finally {
+    panel.unmount();
+    vi.useRealTimers();
+  }
 });

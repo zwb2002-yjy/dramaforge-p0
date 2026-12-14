@@ -132,9 +132,20 @@ export function agentInterjectionLabel(status?: string | null): string | null {
   return null;
 }
 
-export function agentMemoryStatusLabel(status?: string | null): string | null {
+export function agentMemoryStatusLabel(
+  status?: string | null,
+  issue?: string | null,
+): string | null {
   if (status === "updated") return "讨论记录已更新。";
-  if (status === "invalid") return "本轮讨论记录未能更新。先前的讨论仍可查看。";
+  if (status === "invalid") {
+    if (issue === "memory_budget_exceeded")
+      return "记忆容量不足，本轮新增或修改的创作参考未保存。请先忘记不再需要的记忆，或明确说出要替换哪一条。";
+    if (issue === "scope_unconfirmed")
+      return "尚未确认适用范围，本轮创作参考未保存。请选中对应对象，指定记忆范围后再发送。";
+    if (issue === "exception_unconfirmed")
+      return "尚未确认例外，本轮创作参考未保存。请说明要在哪个范围对哪条原规则破例。";
+    return "本轮讨论记录未能更新。先前的讨论仍可查看。";
+  }
   if (status === "missing") return "本轮未更新讨论记录，可从对话历史回读。";
   return null;
 }

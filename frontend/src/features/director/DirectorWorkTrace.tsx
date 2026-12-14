@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { Disclosure } from "../../components/ui";
+import type { components } from "../../shared/api/generated";
 import type { DirectorTraceRow } from "./useDirectorTurnStream";
 
 const PENDING_LABEL = { running: "进行中", failed: "未完成" } as const;
@@ -23,12 +25,14 @@ export function DirectorWorkTrace({
   modelSteps,
   startedAt,
   running,
+  answerLength,
 }: {
   rows: DirectorTraceRow[];
   toolSteps: number;
   modelSteps: number;
   startedAt: number | null;
   running: boolean;
+  answerLength: number;
 }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -37,13 +41,25 @@ export function DirectorWorkTrace({
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [running, startedAt]);
-  if (!toolSteps && !modelSteps) return null;
+  const [waiting, setWaiting] = useState(false);
+  const progress = rows.map((row) => row.step + row.status).join(",");
+  useEffect(() => {
+    setWaiting(false);
+    if (!running) return;
+    const reminder = setTimeout(() => setWaiting(true), 60_000);
+    return () => clearTimeout(reminder);
+  }, [running, modelSteps, toolSteps, progress, answerLength]);
+  if (!toolSteps && !modelSteps && startedAt === null) return null;
   const earlier = Math.max(0, toolSteps - rows.length);
   return (
     <div className="studio-chat-trace" data-testid="director-work-trace">
-      <small role="status">
-        已思考 {modelSteps} 次{toolSteps > 0 && `，已操作 ${toolSteps} 次`}
-      </small>
+      {(modelSteps > 0 || toolSteps > 0) && (
+        <small role="status">
+          {modelSteps > 0 && `已思考 ${modelSteps} 次`}
+          {modelSteps > 0 && toolSteps > 0 && "，"}
+          {toolSteps > 0 && `已操作 ${toolSteps} 次`}
+        </small>
+      )}
       {rows.length > 0 && (
         <ol aria-label="最近的操作">
           {rows.map((row) => (
@@ -55,9 +71,71 @@ export function DirectorWorkTrace({
         </ol>
       )}
       {earlier > 0 && <small>此前还有 {earlier} 次操作</small>}
+      {waiting && (
+        <small role="status">
+          一分钟内没有新进度。可展开“本轮工作记录”核对已完成的操作，重新打开项目后可继续查看本轮，请勿重复发送。
+        </small>
+      )}
       {startedAt !== null && (
         <span data-testid="director-work-elapsed">已用时 {elapsedLabel(startedAt, now)}</span>
       )}
     </div>
+  );
+}
+
+export function DirectorTurnUsage({
+  turnSummary,
+  modelUsage,
+  contextUtilization,
+}: {
+  turnSummary: components["schemas"]["AgentTurnResult"];
+  modelUsage: components["schemas"]["AgentTurnResult"]["model_usage"];
+  contextUtilization: number | null;
+}) {
+  return (
+    <Disclosure title="本轮上下文与用量">
+      <p>
+        模型调用 {turnSummary.model_calls} 次，工具调用 {turnSummary.tool_calls} 次。
+      </p>
+      {turnSummary.queue_wait_seconds != null && (
+        <p>排队 {Math.round(turnSummary.queue_wait_seconds)} 秒。</p>
+      )}
+      {modelUsage && (modelUsage.prompt_tokens != null || modelUsage.completion_tokens != null) ? (
+        <p>
+          服务商实报用量 · 输入 {modelUsage.prompt_tokens ?? "未知"} token，输出{" "}
+          {modelUsage.completion_tokens ?? "未知"} token。
+        </p>
+      ) : (
+        <p>服务商实报用量未知。</p>
+      )}
+      {modelUsage?.reported_cost != null && (
+        <p>
+          服务商报告费用 {modelUsage.reported_cost} {modelUsage.currency}。
+        </p>
+      )}
+      {turnSummary.context_usage && (
+        <>
+          {turnSummary.context_usage.retained_history_groups != null && (
+            <p>
+              已使用 {turnSummary.context_usage.retained_history_groups} 轮完整历史。
+              {turnSummary.context_usage.window_omitted_groups} 轮较早记录可按需回读。
+            </p>
+          )}
+          {contextUtilization !== null ? (
+            <p data-testid="director-context-use">
+              最近一次实报的上下文窗口已用 {contextUtilization}%。
+            </p>
+          ) : (
+            <p>上下文窗口占用未知。</p>
+          )}
+          {turnSummary.context_usage.calibration_samples != null && (
+            <p>
+              本轮按同一模型最近 {turnSummary.context_usage.calibration_samples}{" "}
+              次文本调用校准输入估算。
+            </p>
+          )}
+        </>
+      )}
+    </Disclosure>
   );
 }
