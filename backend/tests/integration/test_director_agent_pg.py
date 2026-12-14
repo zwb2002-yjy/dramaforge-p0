@@ -858,11 +858,12 @@ async def test_forgotten_ancestor_cannot_return_from_checkpoint(
 @pytest.fixture
 async def library_lookup(memory_runtime):
     runtime = memory_runtime
-    passage = "老桥修缮档案记载，隐蔽的燕尾榫上刻有松纹。"
+    topic = f"榫卯{runtime.project_id.hex}"
+    passage = f"{topic}修缮档案记载，隐蔽的燕尾榫上刻有松纹。"
     async with runtime.factory.begin() as session:
         actor = await session.get(User, runtime.actor_id)
         receipt = await KnowledgeService(session, actor=actor).create_entry(
-            workspace_id=runtime.workspace_id, kind="summary", title="老桥修缮纪要",
+            workspace_id=runtime.workspace_id, kind="summary", title=f"{topic}修缮纪要",
             body={"text": passage}, allowed_uses=None, public_source_notes=[], source_links=[],
             operation="publish", request_key="checkpoint-library", allow_ai=True,
         )
@@ -882,7 +883,7 @@ async def library_lookup(memory_runtime):
             entry.allow_ai = False
 
     lookup = _read_response(
-        "knowledge_search", "lookup", query="老桥", scope="institution", top_k=1,
+        "knowledge_search", "lookup", query=topic, scope="institution", top_k=1,
     )
     return passage, lookup, revoke
 
@@ -905,7 +906,7 @@ async def test_revoked_library_passage_never_reaches_another_model_call(
 
         model = LibraryModel(lookup, AgentModelResponse(text=f"根据资料，{passage}"))
         accepted, created = await service.accept(runtime.thread_id, AgentRequest(
-            content="查阅老桥修缮档案", request_key="library-before-send",
+            content="查阅榫卯修缮档案", request_key="library-before-send",
         ), model=model)
         assert created
         step = DirectorAgentHarness._tool_step
@@ -987,7 +988,7 @@ async def test_library_answer_waits_for_settlement_in_stream_and_snapshot(
     model = LibraryModel(lookup, answer)
     service = runtime.service()
     accepted, created = await service.accept(runtime.thread_id, AgentRequest(
-        content="查阅老桥修缮档案", request_key="library-stream",
+        content="查阅榫卯修缮档案", request_key="library-stream",
     ), model=model)
     assert created
     scope = TurnStreamScope(

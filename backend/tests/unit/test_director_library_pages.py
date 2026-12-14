@@ -61,7 +61,7 @@ async def _bridge(w):
 
     bridge = ProposalBridge(
         sessions, TurnSources(sessions), SimpleNamespace(guard=guard),
-        FilmPlanBridge(sessions, None), registry, None,
+        FilmPlanBridge(sessions, None, None), registry, None,
     )
 
     async def call(name, arguments, step, *, context=None, error=None):
