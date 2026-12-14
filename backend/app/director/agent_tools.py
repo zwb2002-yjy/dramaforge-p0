@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, Self
@@ -635,7 +635,7 @@ _READ_INPUTS = {
 }
 
 
-def read_arguments_identity(name: str, arguments: dict[str, object]) -> str | None:
+def read_arguments_identity(name: str, arguments: Mapping[str, object]) -> str | None:
     """Use the executor's input schema without running a read or opening a session."""
     schema = _READ_INPUTS.get(name)
     if schema is None:

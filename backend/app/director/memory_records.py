@@ -218,7 +218,17 @@ class MemorySelection:
             origin = MemoryFocus.model_validate(raw)
         except ValidationError:
             return False
-        if (origin.ambiguous or self.focus.ambiguous or origin.path != self.focus.path):
+        # A project-wide discussion admitted without a selected object can remain
+        # part of the same thread after the user focuses a scene or shot.
+        project_wide = (
+            turn.scope_type == "project" and not turn.intent_snapshot.get("ui_context")
+            and origin.requested is None and origin.path == {"project": turn.project_id}
+            and self.focus.path.get("project") == turn.project_id
+        )
+        if (
+            origin.ambiguous or self.focus.ambiguous
+            or not (project_wide or origin.path == self.focus.path)
+        ):
             return False
         prior = previous.get("active_ids")
         live = {item.id for item in self.entries}

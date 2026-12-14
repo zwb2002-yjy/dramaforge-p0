@@ -134,8 +134,9 @@ bound to the original tool snapshot.
 `film_materials_list` pages through eligible private references and linked public members.
 `knowledge_read_chunk`, `knowledge_search`, `project_reference_list` and `director_history_read`
 can continue a bounded selection. Follow `next_cursor` with the original arguments. A changed
-scope, query, revision or authorization invalidates the cursor. Follow `next_offset_groups`
-only after finishing the current history range. Long passages carry their citation and
+scope, query, revision or authorization invalidates the cursor. History continuations use the
+same signed `next_cursor` across complete turn groups and oversized message fragments.
+Long passages carry their citation and
 character range. Receipts include the exact page, and the byte budget includes the envelope.
 The original search ranking is reused without sending another embedding query.
 
@@ -153,7 +154,7 @@ scoped reads and production planning run sequentially. The model may issue one c
 
 The worker coalesces public answer deltas over 200 ms and publishes them to the authenticated
 workspace SSE connection. The API filters Director updates by actor and current project access.
-Answers that depend on revocable sources, inherited notes or a personal skill stay out of
+Answers that depend on revocable sources, active discussion notes or a personal skill stay out of
 the live stream and Redis replay until the authorized transcript is committed. Operation
 progress and first-token timing remain available while the worker checks the answer.
 The browser reconciles the scoped live snapshot on reconnect and displays the committed

@@ -20,7 +20,6 @@ from app.director.agent_paging import (
     position,
 )
 
-
 MAX_GROUP_OFFSET = 100_000
 HistoryCursor = Annotated[
     str, Field(pattern=r"^[0-9]{1,6}(?::[0-9a-f]{64}){2}:[0-9]{1,12}:[0-9]{1,12}$"),
