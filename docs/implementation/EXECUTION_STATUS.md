@@ -13,7 +13,7 @@ Harness、遥测与测试夹具拆分，集成候选为 `3159e504`，其验证�
 
 当前源码已接入持久受理与 Worker 工具循环、项目与版本上下文、历史回读、方法技能、
 方案续聊、有界计划读取和 typed 局部修改，以及来源许可桥、在制改稿、交付后新目标改稿
-和有界新增场镜。相关技术链已在下述冻结候选完成整轮验证，真实模型效果仍须单独验收。
+和有界新增场镜。相关技术链在各候选上的验证范围见下文，真实模型效果仍须单独验收。
 
 当前上下文使用已确认事实、完整历史组裁剪、受控历史回读和字节上限；token 估算按同一模型
 已记录的调用用量校准并在受理时冻结，每个请求向模型提供当前时间与保留历史的起止时间，
@@ -25,15 +25,21 @@ Harness、遥测与测试夹具拆分，集成候选为 `3159e504`，其验证�
 [DIRECTOR_RUNTIME](../DIRECTOR_RUNTIME.md) 与 [ARCHITECTURE_MAPPING](../ARCHITECTURE_MAPPING.md)。
 
 ## 验证状态与证据入口
-### Director 机构版最终源码候选 `codex/director-final` (`70cdcbb7`)
+### Director 机构版当前源码候选 `codex/director-final` (`6fb5855c`)
 
-本候选基于 `6a3cb51b`，整合范围记忆、受限问答与恢复、资料和素材续页、按连接声明的只读并行、首次使用讨论、单集对白改稿以及项目对话切换对象的历史边界修复。候选提交为 `70cdcbb70a8871fec1dcd305302a82db842a35a3`，结束时工作树干净；结构、canonical/provider authority、架构、Ruff、mypy 和 API 生成检查通过。
+当前源码候选为 `6fb5855ceed66198c1f608aaaeafea5f6e110c49`，基于 `6a3cb51b`。范围记忆、受限问答与恢复、资料和素材续页、按连接声明的只读并行、首次使用讨论、单集对白改稿以及项目对话历史边界已整合。已核对现有并行候选，剩余分支成果均有祖先提交或等价补丁进入本候选。当前成果位于本地候选分支，日常集成与发布的身份分别按其实际提交核对。
 
-- 后端完整单测与 golden：3262 项通过；完整 PG/Redis/MinIO 集成：331 项通过，包含项目对话回归、来源撤权、并行读取、记忆边界、单集漫剧对白改稿/回放等。媒体资源 16 项、认证网关 1 项、LiteLLM 集成 45 项通过。Full 证据：`tmp/quality-contract/df-quality-70cdcbb7-full-d760b408/summary.json`。
-- 前端定向回归 83 项通过，覆盖问题选项显式重试、作用域隔离、流式结算、模型设置和抽屉焦点；机构专项候选已构建并核对镜像修订身份。
-- 同一候选 Full 最终退出 75（不确定），不是产品失败：前端浏览器在启动前两次可用内存为 901/892 MiB，机构浏览器在启动前两次为 1835/2038 MiB，均低于 2048 MiB 门槛；容器、卷和网络已回收。Full 的后端、媒体、网关和 LiteLLM 阶段已通过，机构专项后续重试的内网与低权数据库角色也通过，但浏览器未启动。原始摘要保留各阶段和内存探测结果。
-- 机构 `baseline.spec.ts` 与 `complete-film.spec.ts` 的专项冒烟均未取得浏览器通过记录。一次资源回收后的 baseline 重试完成了机构内网、bootstrap、Proxy、网关、机构启动和低权数据库角色，浏览器探测为 1898/1491 MiB，仍退出 75；不能把这次结果记为作品旅程通过。
-- Python 依赖审计仍是发布阻塞，锁定 `orjson` 的现有安全公告尚未取得可用修复版本；本批未采用安全例外、未执行真实 Provider Create、未进行部署或人工作品签收。
+本轮修复了浏览器夹具的轮次身份回执、记忆范围按钮尺寸和成片来源冻结。素材列表回执经哈希及成员许可重核后，冻结既有 `MediaContextSourceGrant`，供待确认方案和后续渲染使用。定向回归共 20 项通过，覆盖私有与公共素材的本地导出、冻结身份以及创作或导出许可撤回。
+
+- 同一源码候选的未过滤归档 Full 已执行，最终退出 75，结果为 `inconclusive`。结构、canonical/provider authority、架构、Ruff、mypy、API 生成、后端单测与 golden 3264 项、PG/Redis/MinIO 集成 333 项、迁移及 `alembic check`、媒体资源 16 项、认证网关 1 项和 LiteLLM 集成 45 项通过。摘要位于 `tmp/quality-contract/df-quality-6fb5855c-full-4d313d8623/summary.json`，总日志位于 `D:/dramaforge/tmp/director-1214-coord/director-final-full-6fb5855c.log`。
+- 这次 Full 的前端组两次启动探测为 1424/1411 MiB，机构组两次入口探测为 1855/1875 MiB，均低于 2048 MiB 门槛，浏览器未启动。Full 起止提交均为上述 SHA，工作树起止均干净，镜像身份检查和资源回收通过，剩余容器、卷、网络均为 0。
+- 同一源码候选的 `complete-film.spec.ts` 专项退出 75。机构内网和低权数据库角色通过，首次进入机构服务时为 2142 MiB，浏览器启动前降至 541 MiB，重试入口为 948 MiB。摘要位于 `tmp/quality-contract/df-quality-6fb5855c-spec-64f450d357cb/summary.json`，清理退出 0。修复后的三类完整成片浏览器旅程仍待验证。
+- 前端源码候选 `2e40c0d4` 的完整单测 842 项通过，`director-agent`、`director-workbench`、`web-workbench` 共 22 条浏览器回归在禁用重试时通过。该候选 Full 中机构旅程 10 项通过，三类成片旅程失败于待确认方案出现前，轮次记录为 `permission_denied`。其原始失败摘要保留于 `tmp/quality-contract/df-quality-f33422b0c4244f11a01a2de25f1d1e27/summary.json`。后续 PG 复现定位到 `RENDER_CONTEXT_SOURCE_UNAVAILABLE`，本轮来源冻结修复已在新候选验证。旧的产品失败与新的环境阻断分别保留原结果。
+- 原候选 `70cdcbb7` 的 Full 摘要仍位于 `tmp/quality-contract/df-quality-70cdcbb7-full-d760b408/summary.json`，当次后端与集成阶段通过，浏览器受内存阻断。当前候选尚未取得一次完整 Full 通过记录。
+
+执行方案 F 仍有两项作品覆盖缺口。灯会日期表已覆盖解析失败、单文件修复与读回，两份日期冲突资料经用户纠正后进入正式剧本和 SRT 的完整链路尚缺证据。单集漫剧已覆盖结局否决、仅改指定角色对白、旧配音失效、原媒体可回读以及修订字幕交付。当前该样例导出为带字幕的静图成片，时间线无新配音，新配音续做及其与角色、字幕的成片一致性仍待完成。
+
+Python 整锁依赖审计仍缺通过记录。PyPI 本轮返回锁定 `orjson 3.12.0` 与最新 `3.13.0` 均列出 PYSEC-2026-4403 至 4406，`fixed_in` 均为空，发布阻塞保留。成功读取的上游元数据保存在 `D:/dramaforge/tmp/director-1214-coord/orjson-upstream-current.json`。真实模型效果、作品观感、目标实例交接及发布按各自授权和验收要求继续推进。
 
 ### Director 机构版源码候选 `codex/director-candidate`
 
