@@ -271,10 +271,6 @@ try {
     # Backend publishes the OpenAPI contract into the shared contract directory.
     Invoke-FullCompose 'backend_quality' @('run', '--rm', '--no-deps', '--pull', 'never', 'backend-quality')
 
-    # Frontend consumes the contract only after backend quality has completed.
-    $front = Invoke-QualityBrowserGroup 'frontend' $QualityProject $SourceRoot $QualityContractDir $RepoRoot $Summary.head
-    Save-FullBrowserGroup 'frontend' $front
-
     # Real TLS and MinIO SDK streams; isolated synthetic 256MiB fixtures.
     Invoke-FullCompose 'media_resource' @('up', '--no-build', '--pull', 'never', '--abort-on-container-exit', '--exit-code-from', 'media-resource-quality', 'media-resource-quality')
 
@@ -283,6 +279,12 @@ try {
 
     # The integrity-pinned proxy uses only deterministic mock models here.
     Invoke-FullCompose 'litellm_integration' @('up', '--no-build', '--pull', 'never', '--abort-on-container-exit', '--exit-code-from', 'litellm-integration-quality', 'litellm-quality', 'litellm-integration-quality')
+
+    # Frontend uses the exported contract and mock APIs. Release the services'
+    # memory first, retaining ownership of their resources until normal cleanup.
+    Invoke-FullCompose 'stateful_stop' @('stop')
+    $front = Invoke-QualityBrowserGroup 'frontend' $QualityProject $SourceRoot $QualityContractDir $RepoRoot $Summary.head
+    Save-FullBrowserGroup 'frontend' $front
 
     # The browser's real writes belong to a fresh institution project on every attempt.
     Close-FullResources

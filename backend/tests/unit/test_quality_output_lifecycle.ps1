@@ -433,6 +433,9 @@ if ($Scenario) {
         if ($command -match ' down ' -and $global:QualityLifecycleScenario -in @('cleanup-failed', 'pull-cleanup-failed')) {
             $global:LASTEXITCODE = 19
         }
+        if ($command -match ' stop$' -and $global:QualityLifecycleScenario -eq 'services-stop-failed') {
+            $global:LASTEXITCODE = 43
+        }
         if ($global:QualityLifecycleScenario -eq 'institution-start-failed' -and
             $command -match ' up .*--wait .*institution-api-quality') {
             $global:LASTEXITCODE = 23
@@ -518,7 +521,7 @@ $scenarios += @('smoke-exit0-short-entry', 'smoke-exit0-trace-log',
     'candidate-frontend-memory-low', 'candidate-institution-memory-low', 'candidate-browser-empty',
     'candidate-frontend-memory-low-db-failed')
 $scenarios += @('smoke-retry-stops-earlier', 'smoke-role-env-blocked')
-$scenarios += @('cached', 'stateful-failed', 'pull-failed', 'pull-cleanup-failed', 'frontend-build-failed', 'tag-reassigned',
+$scenarios += @('cached', 'stateful-failed', 'services-stop-failed', 'pull-failed', 'pull-cleanup-failed', 'frontend-build-failed', 'tag-reassigned',
     'tag-cleanup-failed', 'candidate-pull-failed', 'candidate-proxy-mismatch', 'candidate-wrong-id', 'candidate-late-conflict')
 try {
     # Exercise source preflight against real Git state, without Docker or bundles.
@@ -1041,6 +1044,7 @@ try {
         $expectedCode = if ($name -eq 'failed') { 17 }
             elseif ($name -eq 'frontend-build-failed') { 18 }
             elseif ($name -eq 'stateful-failed') { 41 }
+            elseif ($name -eq 'services-stop-failed') { 43 }
             elseif ($name -in @('pull-failed', 'pull-cleanup-failed')) { 42 }
             elseif ($name -eq 'institution-start-failed') { 23 }
             elseif ($name -eq 'institution-browser-failed') { 29 }
@@ -1082,12 +1086,15 @@ try {
             if ($calls -notmatch '-p dramaforge-install-synthetic down --volumes --remove-orphans') {
                 throw "${name}: owned install resources were not reclaimed."
             }
-        } elseif ($name -in @('stateful-failed', 'cleanup-failed')) {
+        } elseif ($name -in @('stateful-failed', 'services-stop-failed', 'cleanup-failed')) {
             $summary = Get-Content -LiteralPath (Join-Path $output 'summary.json') -Raw | ConvertFrom-Json
             if ($summary.exit -ne $expectedCode -or [regex]::Matches($calls, ' down --volumes --remove-orphans').Count -ne 1 -or
                 'cleanup_owned=true' -notin (Get-Content -LiteralPath $githubOutput) -or
                 ($name -eq 'stateful-failed' -and ($summary.execution_stages.stateful_start -ne 41 -or
                     $summary.execution_stages.cleanup -ne 0 -or $calls -match ' (pull|run) ')) -or
+                ($name -eq 'services-stop-failed' -and ($summary.execution_stages.stateful_stop -ne 43 -or
+                    $summary.execution_stages.cleanup -ne 0 -or
+                    $calls -match 'run .*frontend-quality|up .*institution-api-quality')) -or
                 ($name -eq 'cleanup-failed' -and $summary.execution_stages.cleanup -ne 19)) {
                 throw "${name}: missing or repeated cleanup, or failure exit lost."
             }
@@ -1113,9 +1120,9 @@ try {
                 throw 'Ordinary success retained more than its summary and owner marker.'
             }
             $position = -1
-            foreach ($stage in @('run .* backend-quality', 'run .* frontend-quality',
+            foreach ($stage in @('run .* backend-quality',
                 '--exit-code-from media-resource-quality', '--exit-code-from auth-gateway-integration-quality',
-                '--exit-code-from litellm-integration-quality',
+                '--exit-code-from litellm-integration-quality', ' stop', 'run .* frontend-quality',
                 'up .*--wait .*institution-api-quality', 'run .*institution-browser-quality')) {
                 $match = [regex]::Match($calls, $stage)
                 if (-not $match.Success -or $match.Index -le $position) { throw "${name}: missing or reordered stage $stage" }
