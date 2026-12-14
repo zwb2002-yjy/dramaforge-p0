@@ -1332,7 +1332,11 @@ def _selected_research_fixture(monkeypatch: pytest.MonkeyPatch):
         evidence = '{"body":"ORIGINAL-ATTACHMENT-BODY"}' if expected else None
         return basis, admission, evidence
 
-    async def authorizes(_session, *, project, actor_id, snapshot, resolution):
+    async def authorizes(
+        _session, *, project, actor_id, snapshot, resolution, current_submission=False,
+    ):
+        if current_submission:
+            assert snapshot["model"] == resolution
         assert snapshot["source_grants"] == grants
         state.rechecked_models.append(resolution["model_id"])
         if not state.allowed:

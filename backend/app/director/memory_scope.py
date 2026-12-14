@@ -102,9 +102,11 @@ def supports_correction(old: str, new: str, *, evidence: str, unique: bool) -> b
         if old in clause or conflicting_quotes(old, clause):
             return True
         # The workbench prepares "please correct [quote], change to: [new wording]".
-        if index and re.match(r"改为[：:]", clause) and re.match(r"请纠正", clauses[index - 1]):
-            if old in clauses[index - 1]:
-                return True
+        if (
+            index and re.match(r"改为[：:]", clause)
+            and re.match(r"请纠正", clauses[index - 1]) and old in clauses[index - 1]
+        ):
+            return True
         # A single prohibition can be explicitly changed to a ban on a different subject.
         if unique and _NEGATIVE.search(old) and re.search(r"改(?:为|成)(?:禁用|禁止|不要)", clause):
             return True
