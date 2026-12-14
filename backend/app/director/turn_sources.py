@@ -148,9 +148,10 @@ class TurnSources:
             session, project=project, actor_id=self._sessions.actor_id, members=members,
         ):
             raise self.unproven_tool_source()
-        if require_current and refs:
+        if require_current and members:
             reader = self._sessions.reader(session)
-            for member in dict.fromkeys(ref.observed for ref in refs):
+            # Handwritten members have no derivation references but still carry a version.
+            for member in members:
                 if member.kind == "episode":
                     version = (await reader.episode(member.id)).version
                 elif member.kind == "scene":

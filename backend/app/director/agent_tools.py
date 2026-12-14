@@ -1092,7 +1092,7 @@ class ToolExecutor:
                     thread_id=context.thread_id, hits=list(history.search_hits),
                 )
             if isinstance(inputs, (HistoryRangeInput, FilmMaterialsInput)):
-                scope = _hash([
+                page_scope = _hash([
                     definition.name, str(context.actor_id), str(context.workspace_id),
                     str(project.id), project.version, str(context.thread_id), str(context.turn_id),
                     context.scope_type, str(context.scope_entity_id), context.goal_planning,
@@ -1100,7 +1100,7 @@ class ToolExecutor:
                 ])
                 if isinstance(inputs, FilmMaterialsInput):
                     return await read_film_materials(
-                        session, project=project, actor_id=context.actor_id, scope=scope,
+                        session, project=project, actor_id=context.actor_id, scope=page_scope,
                         request=inputs, fits=fits,
                     )
                 try:
@@ -1118,7 +1118,7 @@ class ToolExecutor:
                 except AgentHistoryInvalid as exc:
                     raise PageChanged from exc
                 return history_page(
-                    history, thread_id=context.thread_id, request=inputs, scope=scope, fits=fits,
+                    history, thread_id=context.thread_id, request=inputs, scope=page_scope, fits=fits,
                 )
             if isinstance(inputs, CreativeMethodInput):
                 return self._skill_method(inputs)
