@@ -573,15 +573,17 @@ async def test_history_search_recalls_chinese_transcript_outside_the_prompt(agen
     runtime = agent_runtime
     service = runtime.service()
     async with runtime.factory() as session:
+        expected_at = None
         for index in range(23):
             turn_id = uuid4()
+            started = datetime(2026, 11, 9, tzinfo=UTC) + timedelta(minutes=index)
             session.add(DirectorTurn(
                 id=turn_id, actor_id=runtime.actor_id, workspace_id=runtime.workspace_id,
                 project_id=runtime.project_id, thread_id=runtime.thread_id, turn_kind="agent",
                 scope_type="project", scope_entity_id=runtime.project_id, status="completed",
                 request_key=f"search-history-{index}", context_hash="b" * 64,
                 response_summary={"source_basis": AgentSourceBasis().model_dump(mode="json")},
-                created_at=datetime(2026, 11, 9, tzinfo=UTC) + timedelta(minutes=index),
+                created_at=started,
             ))
             await session.flush()
             for ordinal, role in enumerate(("user", "assistant")):
@@ -593,7 +595,7 @@ async def test_history_search_recalls_chinese_transcript_outside_the_prompt(agen
                 )
                 session.add(message)
                 if (index, ordinal) == (0, 0):
-                    expected_turn, expected_message = turn_id, message.id
+                    expected_turn, expected_message, expected_at = turn_id, message.id, started
         await session.commit()
 
     class SearchModel:
@@ -607,6 +609,8 @@ async def test_history_search_recalls_chinese_transcript_outside_the_prompt(agen
                 assert result["data"]["hits"] == [{
                     "turn_id": str(expected_turn), "message_id": str(expected_message),
                     "role": "user", "excerpt": "上一轮我否决了航拍镜头，请保留石桥原有拱洞。",
+                    # A hit also says when its turn started.
+                    "at": expected_at.astimezone(UTC).isoformat(),
                 }]
                 return AgentModelResponse(text=f"你否决了航拍镜头。出处 {expected_message}")
             assert all("否决了航拍镜头" not in message.content for message in messages)

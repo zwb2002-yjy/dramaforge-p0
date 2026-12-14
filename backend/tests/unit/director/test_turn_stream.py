@@ -21,8 +21,10 @@ from app.shared.security import CSRF_COOKIE, CSRF_HEADER
 class _Redis:
     def __init__(self) -> None:
         self.frames: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+        self.limits: list[tuple[object, ...]] = []
 
-    async def eval(self, _script, _keys, _topic, _key, data, *_limits):
+    async def eval(self, _script, _keys, _topic, _key, data, *limits):
+        self.limits.append(limits)
         await self.frames.put(json.loads(data))
 
 
@@ -47,6 +49,30 @@ async def test_answer_batch_flushes_while_waiting_and_precedes_state_change(monk
     await emitter.notify_changed()
     assert (await redis.frames.get())["text"] == "最终答复"
     assert (await redis.frames.get())["kind"] == "state_changed"
+
+
+async def test_each_append_carries_the_replay_answer_and_trace_limits():
+    scope = TurnStreamScope(uuid4(), uuid4(), uuid4(), uuid4())
+    redis = _Redis()
+    emitter = TurnStreamEmitter(redis, scope)
+
+    await emitter.tool_call(1, "shot_get")
+    await emitter.tool_result(1, "shot_get", ok=True)
+    # The script keeps the newest operations in the same projection as the answer.
+    assert redis.limits == [
+        (stream_emitter.REPLAY_SECONDS, stream_emitter.MAX_AGENT_ANSWER_BYTES,
+         stream_emitter.TRACE_OPERATIONS),
+    ] * 2
+
+
+def test_snapshot_operations_are_read_back_or_left_empty():
+    from app.director.stream_read import TurnStreamOperation, _operations
+
+    kept = TurnStreamOperation(step=4, tool_name="shot_get", status="failed")
+    assert _operations('[{"step": 4, "tool_name": "shot_get", "status": "failed"}]') == [kept]
+    # No projection, an unreadable one or an invalid row leaves no history.
+    assert _operations(None) == [] and _operations("not json") == []
+    assert _operations('[{"step": 4, "tool_name": "shot_get"}, {"step": 0}]') == []
 
 
 async def test_private_event_requires_actor_workspace_and_current_project_access(monkeypatch):

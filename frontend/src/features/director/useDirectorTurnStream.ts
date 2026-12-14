@@ -6,7 +6,19 @@ import { getDirectorTurnLive } from "./api";
 
 type ReadReason = "fallback" | "proposal" | "activity" | "state" | "terminal";
 type ModelUsage = components["schemas"]["DirectorUsageRead"];
-type TranscriptUpdate = {
+export type DirectorTraceRow = {
+  /** The turn-wide operation number shared by a tool call and its result. */
+  step: number;
+  label: string;
+  status: "running" | "done" | "failed";
+};
+type WorkTrace = {
+  /** The newest operations this browser watched; older ones stay counted. */
+  rows: DirectorTraceRow[];
+  toolSteps: number;
+  modelSteps: number;
+};
+type TranscriptUpdate = WorkTrace & {
   scope: string;
   text: string;
   message: string;
@@ -14,6 +26,59 @@ type TranscriptUpdate = {
   finished: boolean;
   modelUsage: ModelUsage | null;
 };
+
+const TRACE_ROWS = 4;
+const emptyTrace: WorkTrace = { rows: [], toolSteps: 0, modelSteps: 0 };
+
+function stepOf(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+/** The operations a live snapshot names, or null when it carries none. */
+function snapshotRows(
+  operations: components["schemas"]["TurnStreamOperation"][] | undefined,
+): DirectorTraceRow[] | null {
+  if (!operations?.length) return null;
+  const rows = operations.flatMap((operation) => {
+    const step = stepOf(operation.step);
+    if (step === null) return [];
+    const row: DirectorTraceRow = {
+      step,
+      label: directorToolLabel(operation.tool_name),
+      status:
+        operation.status === "failed"
+          ? "failed"
+          : operation.status === "running"
+            ? "running"
+            : "done",
+    };
+    return [row];
+  });
+  return rows.length ? rows : null;
+}
+
+function traceAfter(kind: unknown, data: Record<string, unknown>, prior: WorkTrace): WorkTrace {
+  const rows = [...prior.rows];
+  const { modelSteps } = prior;
+  let { toolSteps } = prior;
+  const step = stepOf(data.step);
+  // Only the three trace fields leave this function; the answer keeps its own state.
+  const kept = () => ({ rows, toolSteps, modelSteps });
+  if (step === null) return kept();
+  if (kind === "thinking_step") return { rows, toolSteps, modelSteps: Math.max(modelSteps, step) };
+  if (kind !== "tool_call" && kind !== "tool_result") return kept();
+  toolSteps = Math.max(toolSteps, step);
+  const row: DirectorTraceRow = {
+    step,
+    label: directorToolLabel(typeof data.tool_name === "string" ? data.tool_name : ""),
+    status: kind === "tool_call" ? "running" : data.status === "failed" ? "failed" : "done",
+  };
+  const index = rows.findIndex((item) => item.step === step);
+  // Results return in call order; an unknown step belongs to the newest operation.
+  if (index === -1) rows.push(row);
+  else rows[index] = row;
+  return { rows: rows.slice(-TRACE_ROWS), toolSteps, modelSteps };
+}
 
 function modelUsageFromEvent(context: unknown): ModelUsage | null {
   if (!context || typeof context !== "object" || !("usage" in context)) return null;
@@ -106,6 +171,7 @@ export function useDirectorTurnStream({
           proposalIds: Array.isArray(data.proposal_ids)
             ? data.proposal_ids.filter((id): id is string => typeof id === "string")
             : (prior?.proposalIds ?? []),
+          ...traceAfter(kind, data, prior ?? emptyTrace),
         };
       });
       if (kind === "tool_result") notify.current("activity");
@@ -133,13 +199,24 @@ export function useDirectorTurnStream({
         const sequence = snapshot.sequence ?? 0;
         if (finished || sequence >= cursor) {
           cursor = sequence;
-          setUpdate({
-            scope,
-            text: snapshot.text ?? "",
-            message: snapshot.message ?? "",
-            proposalIds: snapshot.proposal_ids,
-            finished,
-            modelUsage: snapshot.model_usage ?? null,
+          setUpdate((old) => {
+            const watched = old?.scope === scope ? old : null;
+            // The snapshot names the newest operations of a running turn, so a
+            // reloaded or reconnected browser shows them before its next event.
+            const rows = snapshotRows(snapshot.operations) ?? watched?.rows ?? [];
+            const latest = rows.at(-1);
+            return {
+              scope,
+              text: snapshot.text ?? "",
+              message:
+                latest?.status === "running" ? `正在${latest.label}` : (snapshot.message ?? ""),
+              proposalIds: snapshot.proposal_ids,
+              finished,
+              modelUsage: snapshot.model_usage ?? null,
+              rows,
+              toolSteps: Math.max(watched?.toolSteps ?? 0, ...rows.map((row) => row.step)),
+              modelSteps: watched?.modelSteps ?? 0,
+            };
           });
         }
         if (finished) notify.current("terminal");

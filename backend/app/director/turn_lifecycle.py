@@ -18,6 +18,7 @@ from app.assets.vision_media import VisionFrame, prepare_vision_frame, resolve_v
 from app.config import Settings, get_settings
 from app.contracts.agent import AgentHaltReceipt, AgentMessage, AgentModelResponse, AgentToolCall
 from app.contracts.director_runtime import RuntimeScope
+from app.director.agent_budget import frozen_tokens_per_byte
 from app.director.agent_contracts import AgentTurnResult, fingerprint, turn_result
 from app.director.agent_harness import (
     AgentHalt,
@@ -239,6 +240,7 @@ class TurnLifecycle:
             names = frozenset(spec.name for spec in frozen_tools)
             tools = openai_tools_from_specs(frozen_tools)
             vision = turn.intent_snapshot.get("vision")
+            tokens_per_byte = frozen_tokens_per_byte(turn.intent_snapshot)
         assert model is not None
         harness: DirectorAgentHarness
 
@@ -326,6 +328,7 @@ class TurnLifecycle:
                 frozenset(spec.name for spec in frozen_tools if spec.risk == "READ")
                 if context.scope_type == "project" else frozenset()
             ),
+            tokens_per_byte=tokens_per_byte,
         )
         checkpoint_ref = None
         receipt = None
@@ -338,6 +341,7 @@ class TurnLifecycle:
         memory_status = "missing"
         memory_step = 0
         citation_chunk_ids: tuple[UUID, ...] = ()
+        question_options: tuple[str, ...] = ()
         try:
             async with lease.renewing():
                 carried_user_groups = 0
@@ -383,6 +387,7 @@ class TurnLifecycle:
             memory_status = state["memory_status"]
             memory_step = state["memory_model_step"]
             citation_chunk_ids = tuple(UUID(value) for value in state.get("citation_chunk_ids", []))
+            question_options = tuple(state.get("question_options", []))
         except AgentHalt as exc:
             reason, answer = exc.reason, ""
         except asyncio.CancelledError:
@@ -394,7 +399,8 @@ class TurnLifecycle:
         return await self.finish(
             turn_id, lease, reason, answer, checkpoint_ref=checkpoint_ref,
             memory_update=memory_update, memory_status=memory_status, memory_step=memory_step,
-            citation_chunk_ids=citation_chunk_ids, halt_receipt=receipt,
+            citation_chunk_ids=citation_chunk_ids, question_options=question_options,
+            halt_receipt=receipt,
         )
 
     async def _record_automatic_resume(
@@ -519,6 +525,7 @@ class TurnLifecycle:
         memory_status: str = "missing",
         memory_step: int = 0,
         citation_chunk_ids: tuple[UUID, ...] = (),
+        question_options: tuple[str, ...] = (),
         halt_receipt: AgentHaltReceipt | None = None,
     ) -> AgentTurnResult:
         async with self._sessions.transaction() as session:
@@ -596,6 +603,12 @@ class TurnLifecycle:
                 if citations:
                     message.metadata_json = {
                         **(message.metadata_json or {}), "citations": citations,
+                    }
+                if question_options:
+                    message.metadata_json = {
+                        **(message.metadata_json or {}), "question": {
+                            "options": list(question_options),
+                        },
                     }
                 turn.response_summary = {
                     **turn.response_summary, "memory_update": memory_result.audit,

@@ -14,7 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.contracts.delivered_film import DELIVERED_FILM_INPUT
-from app.director.agent_budget import frozen_input_limit, planned_context_bytes
+from app.director.agent_budget import (
+    frozen_input_limit,
+    frozen_tokens_per_byte,
+    planned_context_bytes,
+)
 from app.director.agent_contracts import (
     AgentAcceptance,
     AgentRequest,
@@ -263,6 +267,7 @@ class AgentAdmission:
             limits = request.limits.model_dump()
             limits["context_bytes"] = planned_context_bytes(
                 request.limits.context_bytes, frozen_input_limit(snapshot),
+                frozen_tokens_per_byte(snapshot),
             )
             turn = DirectorTurn(
                 id=turn_id,
@@ -519,6 +524,7 @@ class AgentAdmission:
         limits = request.limits.model_dump()
         limits["context_bytes"] = planned_context_bytes(
             request.limits.context_bytes, frozen_input_limit(snapshot),
+            frozen_tokens_per_byte(snapshot),
         )
         turn.request_summary = {**turn.request_summary, "limits": limits}
         turn.response_summary = {**turn.response_summary, "history_selection": history.audit}

@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 ANSWER_BATCH_SECONDS = 0.2
 REPLAY_SECONDS = 900
 REDIS_DEADLINE_SECONDS = 0.5
+# The newest operations a reconnecting browser reads back with the live snapshot.
+TRACE_OPERATIONS = 4
 
 # Record each turn's cursor and latest public answer atomically with the workspace
 # event. An authorized snapshot can fill any gap outside the hub's replay window.
@@ -33,6 +35,18 @@ if data.kind ~= 'state_changed' then
         if string.len(text) + string.len(data.text) <= tonumber(ARGV[3]) then
             redis.call('HSET', KEYS[2], 'text', text .. data.text)
         end
+    elseif data.kind == 'tool_call' or data.kind == 'tool_result' then
+        local list = {}
+        local stored = redis.call('HGET', KEYS[2], 'operations')
+        if stored then list = cjson.decode(stored) end
+        local row = {step = data.step, tool_name = data.tool_name, status = data.status}
+        local replaced = false
+        for index, item in ipairs(list) do
+            if item.step == data.step then list[index] = row; replaced = true end
+        end
+        if not replaced then list[#list + 1] = row end
+        while #list > tonumber(ARGV[4]) do table.remove(list, 1) end
+        redis.call('HSET', KEYS[2], 'operations', cjson.encode(list))
     end
     redis.call('EXPIRE', KEYS[2], ARGV[2])
 end
@@ -146,7 +160,7 @@ class TurnStreamEmitter:
                 await self._redis.eval(  # type: ignore[no-untyped-call]
                     _APPEND, 2, DIRECTOR_TURN_STREAM, self._scope.answer_key,
                     json.dumps(self._scope.data(kind=kind, **data), ensure_ascii=False),
-                    REPLAY_SECONDS, MAX_AGENT_ANSWER_BYTES,
+                    REPLAY_SECONDS, MAX_AGENT_ANSWER_BYTES, TRACE_OPERATIONS,
                 )
         except (RedisError, TimeoutError):
             self._failed = True

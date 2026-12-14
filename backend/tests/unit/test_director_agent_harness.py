@@ -11,7 +11,9 @@ from app.contracts.agent import (
     AgentMessage,
     AgentModelResponse,
     AgentToolCall,
+    DirectorQuestion,
     parse_director_reply,
+    stored_question,
 )
 from app.director.agent_harness import AgentHalt, AgentLimits, DirectorAgentHarness
 from langgraph.checkpoint.memory import MemorySaver
@@ -118,6 +120,56 @@ def test_only_versioned_reply_envelopes_extract_memory_and_bad_updates_keep_the_
         "memory_update": {"version": 1},
     }))
     assert invalid.answer == "The valid answer" and invalid.memory_status == "invalid"
+
+
+def _question_envelope(answer: str, options: object) -> str:
+    return json.dumps(
+        {"protocol": "dramaforge_reply_v1", "answer": answer, "question": {"options": options}},
+        ensure_ascii=False,
+    )
+
+
+async def test_closing_question_keeps_tappable_choices_and_a_tool_call_defers_it():
+    model = FakeModel([
+        AgentModelResponse(
+            text=_question_envelope("先读项目还是先读分集？", ["先读项目", "先读分集"]),
+            tool_calls=[_call("project_get", "read")],
+        ),
+        AgentModelResponse(
+            text=_question_envelope("结尾想要哪种处理？", [" 留下悬念 ", "明确收束"]),
+            stop_reason="end_turn",
+        ),
+    ])
+
+    async def tool(call, step):
+        return {"call_id": call.call_id, "ok": True, "data": {"name": "Old bridge"}}
+
+    harness = DirectorAgentHarness(
+        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+    )
+    state = await harness.run(messages=_inputs(), checkpoint_key="tappable-question")
+    assert state["stop_reason"] == "completed"
+    assert state["answer"] == "结尾想要哪种处理？"
+    # Only the closing answer is saved, so a choice the turn moved past is never offered.
+    assert state["question_options"] == ["留下悬念", "明确收束"]
+
+
+@pytest.mark.parametrize("options", [
+    None, [], ["只有一个"], ["相同", " 相同 "], ["a", "b", "c", "d", "e"], ["x" * 61, "y"],
+    ["可用", 2], ["", "可用"],
+])
+def test_unusable_choices_keep_the_question_as_a_plain_answer(options):
+    reply = parse_director_reply(_question_envelope("你想要哪一种？", options))
+    assert reply.answer == "你想要哪一种？" and reply.question is None
+    assert reply.memory_status == "missing"
+
+
+def test_a_stored_question_is_read_back_or_left_as_plain_text():
+    question = DirectorQuestion.model_validate({"options": ["留下悬念", "明确收束"]})
+    assert stored_question({"options": ["留下悬念", "明确收束"]}) == question
+    assert stored_question(None) is None
+    # A later writer may add keys; an older reader then shows the answer without buttons.
+    assert stored_question({"options": ["留下悬念"], "id": "q1"}) is None
 
 
 async def test_long_answer_fits_the_output_bytes_and_survives_checkpoint():

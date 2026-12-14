@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -17,7 +18,7 @@ import pytest
 from app.access.egress_admission import AdmissionDecision
 from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
-from app.contracts.agent import AgentModelResponse, AgentToolCall
+from app.contracts.agent import AgentModelResponse, AgentToolCall, DirectorQuestion
 from app.director import text_admission, text_transport
 from app.director.agent_contracts import (
     AgentAcceptance,
@@ -1987,6 +1988,102 @@ async def test_real_tool_result_reaches_model_and_answer_is_durable(
     assert [row["role"] for row in transcript["messages"]] == ["user", "assistant"]
 
 
+async def test_a_question_is_saved_with_its_answer_and_a_tapped_choice_is_an_ordinary_message(
+    agent_world: AgentWorld,
+) -> None:
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    asked = ScriptedModel(AgentModelResponse(text=json.dumps({
+        "protocol": "dramaforge_reply_v1", "answer": "第 3 集结尾想要哪种处理？",
+        "question": {"options": ["留下悬念", "明确收束", "保持原样，只加快节奏"]},
+    }, ensure_ascii=False)))
+    first = await submit(
+        world, thread.id, AgentRequest(content="帮我改第 3 集的结尾", request_key="ask-1"),
+        model=asked,
+    )
+    assert first.status == "completed"
+    question = DirectorQuestion.model_validate({
+        "options": ["留下悬念", "明确收束", "保持原样，只加快节奏"],
+    })
+    page = await world.service.read_thread(thread.id)
+    assert [(row["role"], row["question"]) for row in page["messages"]] == [
+        ("user", None), ("assistant", question),
+    ]
+    # The user taps one choice: it is sent, quoted and answered like any typed message.
+    answered = await submit(
+        world, thread.id, AgentRequest(content="明确收束", request_key="answer-1"),
+        model=ScriptedModel(AgentModelResponse(text="好的，按明确收束来改。")),
+    )
+    assert answered.status == "completed"
+    page = await world.service.read_thread(thread.id)
+    assert [(row["role"], row["content"], row["question"]) for row in page["messages"]] == [
+        ("user", "帮我改第 3 集的结尾", None),
+        ("assistant", "第 3 集结尾想要哪种处理？", question),
+        ("user", "明确收束", None),
+        ("assistant", "好的，按明确收束来改。", None),
+    ]
+    async with world.factory() as session:
+        stored = await session.get(DirectorMessage, page["messages"][1]["id"])
+        stored.metadata_json = {**stored.metadata_json, "question": {"options": ["只剩一项"]}}
+        await session.commit()
+    # Unreadable saved choices leave the plain answer instead of failing the whole thread.
+    assert (await world.service.read_thread(thread.id))["messages"][1]["question"] is None
+
+
+async def test_the_model_is_told_the_current_time_and_when_each_earlier_turn_happened(
+    agent_world: AgentWorld,
+) -> None:
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+
+    def time_context(model: ScriptedModel) -> dict[str, object]:
+        for message in model.calls[0]["messages"]:
+            if message.role != "system":
+                continue
+            try:
+                row = json.loads(message.content)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and "now" in row:
+                return row
+        raise AssertionError("the model was not told the current time")
+
+    first_model = ScriptedModel(AgentModelResponse(text="先保留悬念。"))
+    first = await submit(
+        world, thread.id, AgentRequest(content="结尾想要哪种处理？", request_key="time-1"),
+        model=first_model,
+    )
+    second_model = ScriptedModel(AgentModelResponse(text="按上周那版来。"))
+    second = await submit(
+        world, thread.id,
+        AgentRequest(content="就按下周聊的来", request_key="time-2", utc_offset_minutes=480),
+        model=second_model,
+    )
+    assert first.status == second.status == "completed"
+    opening = time_context(first_model)
+    assert "history_range" not in opening and "utc_offset_minutes" not in opening
+    later = time_context(second_model)
+    async with world.factory() as session:
+        first_turn = await session.get(DirectorTurn, first.turn_id)
+        second_turn = await session.get(DirectorTurn, second.turn_id)
+        started = first_turn.created_at.replace(tzinfo=first_turn.created_at.tzinfo or UTC)
+        frozen = second_turn.intent_snapshot["now"]
+    # The model reads the time frozen with its own request, and when the earlier turn happened.
+    assert later["now"] == frozen
+    assert datetime.fromisoformat(frozen).tzinfo == UTC
+    assert later["history_range"] == {
+        "oldest": started.astimezone(UTC).isoformat(),
+        "newest": started.astimezone(UTC).isoformat(),
+    }
+    # The user's clock is frozen with the request, so a relative date is read in their day.
+    assert later["utc_offset_minutes"] == 480
+    assert "utc_offset_minutes ahead of UTC" in later["time_instruction"]
+    # A client that reports no clock leaves every earlier request identity unchanged.
+    assert "utc_offset_minutes" not in AgentRequest(content="你好", request_key="k").hash_input()
+    with pytest.raises(ValidationError):
+        AgentRequest(content="你好", request_key="k", utc_offset_minutes=900)
+
+
 async def test_request_replay_does_not_resubmit_and_changed_payload_conflicts(
     agent_world: AgentWorld,
 ) -> None:
@@ -2337,7 +2434,7 @@ async def test_nonproposal_answer_survives_an_edit_after_checkpoint(
     async def changed_after_graph(
         turn_id, lease, reason, answer, *, checkpoint_ref=None,
         memory_update=None, memory_status="missing", memory_step=0, citation_chunk_ids=(),
-        halt_receipt=None,
+        question_options=(), halt_receipt=None,
     ):
         if reason == "completed":
             async with world.factory() as session:
@@ -2349,7 +2446,8 @@ async def test_nonproposal_answer_survives_an_edit_after_checkpoint(
         return await finish(
             turn_id, lease, reason, answer, checkpoint_ref=checkpoint_ref,
             memory_update=memory_update, memory_status=memory_status, memory_step=memory_step,
-            citation_chunk_ids=citation_chunk_ids, halt_receipt=halt_receipt,
+            citation_chunk_ids=citation_chunk_ids, question_options=question_options,
+            halt_receipt=halt_receipt,
         )
 
     monkeypatch.setattr(world.service._lifecycle, "finish", changed_after_graph)

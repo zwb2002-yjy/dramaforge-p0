@@ -4365,6 +4365,14 @@ export interface components {
              * @default 0
              */
             excluded_protected_turns: number;
+            /** Tokens Per Byte */
+            tokens_per_byte?: number | null;
+            /** Calibration Samples */
+            calibration_samples?: number | null;
+            /** Window Tokens */
+            window_tokens?: number | null;
+            /** Utilization */
+            utilization?: number | null;
         };
         /** AgentHaltReceipt */
         AgentHaltReceipt: {
@@ -4459,6 +4467,8 @@ export interface components {
              * @enum {string}
              */
             resume_policy: "manual" | "auto_on_checkpoint";
+            /** Utc Offset Minutes */
+            utc_offset_minutes?: number | null;
         };
         /**
          * AgentRequestState
@@ -7391,6 +7401,7 @@ export interface components {
             advisory?: components["schemas"]["TurnAdvisory"] | null;
             /** Interjection Status */
             interjection_status?: ("pending" | "consumed" | "unused") | null;
+            question?: components["schemas"]["DirectorQuestion"] | null;
             /**
              * Id
              * Format: uuid
@@ -7691,6 +7702,14 @@ export interface components {
             source_preference_id: string;
             /** Expected Version */
             expected_version: number;
+        };
+        /**
+         * DirectorQuestion
+         * @description Short choices the user can tap instead of typing an answer.
+         */
+        DirectorQuestion: {
+            /** Options */
+            options: string[];
         };
         /** DirectorRuntimeDecisionBody */
         DirectorRuntimeDecisionBody: {
@@ -14927,6 +14946,18 @@ export interface components {
             /** Reason */
             reason?: string | null;
         };
+        /**
+         * TurnStreamOperation
+         * @description One of the newest operations of a running turn and how it ended.
+         */
+        TurnStreamOperation: {
+            /** Step */
+            step: number;
+            /** Tool Name */
+            tool_name: string;
+            /** Status */
+            status: string;
+        };
         /** TurnStreamSnapshot */
         TurnStreamSnapshot: {
             /**
@@ -14952,6 +14983,8 @@ export interface components {
             /** Citations */
             citations: components["schemas"]["LibraryCitation"][];
             model_usage?: components["schemas"]["DirectorUsageRead"] | null;
+            /** Operations */
+            operations?: components["schemas"]["TurnStreamOperation"][];
         };
         /** TypedConstraint */
         TypedConstraint: {

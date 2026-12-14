@@ -6,11 +6,25 @@ import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from fractions import Fraction
+from math import ceil
 from typing import Any
 
 from pydantic import ValidationError
 
 from app.contracts.agent import AgentMessage
+from app.director.agent_budget import DEFAULT_TOKENS_PER_BYTE
+
+
+def estimated_tokens(byte_count: int, tokens_per_byte: Fraction = DEFAULT_TOKENS_PER_BYTE) -> int:
+    """Tokens one request of this size is estimated to spend.
+
+        The uncalibrated estimate is the original three bytes per token. A turn that
+        recorded real usage of its model divides by the learned ratio instead.
+    """
+    if tokens_per_byte == DEFAULT_TOKENS_PER_BYTE:
+        return (byte_count + 2) // 3
+    return ceil(byte_count * tokens_per_byte)
 
 
 class AgentContextInvalid(ValueError):
@@ -146,22 +160,27 @@ def fit_agent_context(
     max_input_tokens: int | None = None,
     minimum_omitted_history_groups: int = 0,
     required_user_groups: int = 1,
+    tokens_per_byte: Fraction = DEFAULT_TOKENS_PER_BYTE,
 ) -> AgentContext:
     """Summarize oldest complete historical turns until the request fits.
 
-    All leading system messages and the current user request with each
-    accepted interjection and its entire assistant/tool suffix are required. Tool definitions
-    are required too.
-    The required content stays intact. The summary counts toward both budgets.
+        All leading system messages and the current user request with each
+        accepted interjection and its entire assistant/tool suffix are required. Tool definitions
+        are required too.
+        The required content stays intact. The summary counts toward both budgets.
 
-    Pass the original full transcript on every invocation, rather than feeding
-    a prior projection back in. This keeps omission counts deterministic and
-    lets later calls shed more history as current tool evidence grows.
-    A known token-window rejection may raise minimum_omitted_history_groups
-    against this same original input; required content is never shortened.
+        Pass the original full transcript on every invocation, rather than feeding
+        a prior projection back in. This keeps omission counts deterministic and
+        lets later calls shed more history as current tool evidence grows.
+        A known token-window rejection may raise minimum_omitted_history_groups
+        against this same original input; required content is never shortened.
+        ``tokens_per_byte`` is the estimate a turn froze at admission; the default
+        keeps the three-bytes-per-token behavior of turns admitted without usage.
     """
     if type(max_bytes) is not int or max_bytes <= 0:
         raise AgentContextInvalid("Agent context byte limit must be a positive integer")
+    if not isinstance(tokens_per_byte, Fraction) or tokens_per_byte <= 0:
+        raise AgentContextInvalid("Agent token estimate must be a positive ratio")
     if max_input_tokens is not None and (
         type(max_input_tokens) is not int or max_input_tokens <= 0
     ):
@@ -219,7 +238,7 @@ def fit_agent_context(
                 "tools": frozen_tools,
             })
             encoded = request_json.encode("utf-8")
-            estimate = 4 + (len(encoded) + 2) // 3
+            estimate = 4 + estimated_tokens(len(encoded), tokens_per_byte)
             if len(encoded) <= max_bytes and (
                 max_input_tokens is None or estimate <= max_input_tokens
             ):

@@ -6,6 +6,7 @@ import asyncio
 import json
 import sys
 from collections.abc import Awaitable, Callable
+from fractions import Fraction
 from hashlib import sha256
 from time import monotonic
 from typing import Any, Literal, TypedDict, TypeVar, cast
@@ -23,7 +24,12 @@ from app.contracts.agent import (
     parse_director_reply,
 )
 from app.director.agent_audit import fingerprint
-from app.director.agent_budget import DEFAULT_CONTEXT_BYTES, MAX_CONTEXT_BYTES, MIN_CONTEXT_BYTES
+from app.director.agent_budget import (
+    DEFAULT_CONTEXT_BYTES,
+    DEFAULT_TOKENS_PER_BYTE,
+    MAX_CONTEXT_BYTES,
+    MIN_CONTEXT_BYTES,
+)
 from app.director.agent_context import (
     AgentContext,
     AgentContextInvalid,
@@ -123,6 +129,7 @@ class AgentState(TypedDict):
     memory_status: str
     memory_model_step: int
     citation_chunk_ids: list[str]
+    question_options: list[str]
 
 
 class AgentHalt(Exception):
@@ -150,8 +157,10 @@ class DirectorAgentHarness:
             [int, bool], Awaitable[tuple[int, list[AgentMessage]]]
         ] | None = None,
         clock: Callable[[], float] = monotonic,
+        tokens_per_byte: Fraction = DEFAULT_TOKENS_PER_BYTE,
     ) -> None:
         self._limits = limits
+        self._tokens_per_byte = tokens_per_byte
         self._model = model
         self._tool = tool
         self._guard = guard
@@ -211,6 +220,7 @@ class DirectorAgentHarness:
             "memory_status": "missing",
             "memory_model_step": 0,
             "citation_chunk_ids": [],
+            "question_options": [],
         }
         self._deadline = self._clock() + (
             self._limits.deadline_seconds if remaining_seconds is None else remaining_seconds
@@ -255,6 +265,7 @@ class DirectorAgentHarness:
             "memory_status": "missing",
             "memory_model_step": 0,
             "citation_chunk_ids": [],
+            "question_options": [],
         }
         return await self._invoke(resume, ref.thread_id)
 
@@ -318,6 +329,7 @@ class DirectorAgentHarness:
             projection = fit_agent_context(
                 messages=inputs, tools=self._tools, max_bytes=self._limits.context_bytes,
                 required_user_groups=1 + sequence + carried_user_groups,
+                tokens_per_byte=self._tokens_per_byte,
             )
             try:
                 response = await self._bounded(lambda: submit(projection))
@@ -333,6 +345,7 @@ class DirectorAgentHarness:
                     minimum_omitted_history_groups=(
                         projection.omitted_history_groups + projection.retained_history_groups
                     ),
+                    tokens_per_byte=self._tokens_per_byte,
                 )
                 try:
                     response = await self._bounded(lambda: submit(compacted))
@@ -370,6 +383,12 @@ class DirectorAgentHarness:
                 "memory_status": reply.memory_status,
                 "memory_model_step": count,
                 "citation_chunk_ids": [str(value) for value in reply.citation_chunk_ids],
+                # A tool call continues the turn; its closing answer asks its own question.
+                "question_options": (
+                    list(reply.question.options)
+                    if reply.question is not None and not response.tool_calls
+                    else []
+                ),
                 "stop_reason": "" if response.tool_calls or redirected else "completed",
             }
         except (AgentHalt, AgentContextInvalid, AgentContextOverflow) as exc:

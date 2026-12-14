@@ -24,6 +24,24 @@ worker lease prevents checkpoint continuation.
 
 The active prompt uses a bounded window of complete turns and evidence-backed pinned memory. The `history_search` tool can recover excerpts outside that window from completed turns in the current actor's project conversation. Results identify the exact message and turn and are advisory. Search excludes inaccessible history and messages suppressed by the current memory record. It applies the same source checks as prompt assembly. Each search has its own result limit.
 
+Every request tells the model the current UTC time, frozen with the turn, and when its
+retained earlier turns started and ended. A search
+hit carries the UTC time of the turn that said it. A client may report the user's clock
+with `utc_offset_minutes`; it is frozen with the request and the model then reads a
+relative date such as tomorrow or last week in that clock instead of UTC. A request
+without it keeps its previous identity. The model is told never to guess a date.
+
+### Asking the user
+
+The closing answer may offer two to four short choices. The reply protocol's optional
+`question` key holds them and the answer is the question itself. Only the closing answer
+keeps them: choices sent with a tool call are dropped, and unusable choices leave the
+question as a plain answer. The assistant message stores its choices and the thread read
+returns them. The conversation shows them as buttons under the latest assistant message.
+Tapping one sends that text as the next ordinary message and leaves an unsent draft in
+place. Choices are creative answers only. Apply, Save, Formal selection and Export stay
+explicit actions and are never offered as a choice.
+
 A connection that explicitly supports image input can replay visual attachments from the
 three most recent complete turns in the active history window. The original user message
 carries the image, rebuilt from the exact source and transform frozen on that turn.
@@ -63,6 +81,15 @@ transport cap. Other supplied byte budgets remain limits. Connections with no de
 window keep the current byte budget. Existing turns retain their recorded prompt limits and
 projection behavior.
 
+The estimate behind that budget is learned per model. Admission looks at the project's
+completed text calls of the exact same model and needs at least six. It freezes the highest
+recorded prompt-token ratio with a five percent margin, kept between one eighth and three
+fifths of a token per byte. The default byte budget and the retained history follow the
+frozen ratio for the whole turn. A turn that supplies its own byte budget, or whose model
+declares no window, keeps that byte budget. A model without recorded usage keeps the
+original three-bytes-per-token estimate. The turn receipt reports the ratio, how many
+calls taught it, the declared window and how much of it the latest model pass used.
+
 New turns freeze a result budget for each tool. Identity and status reads use a small
 response budget, transcript excerpt tools use a separate advisory budget, and paginated
 source reads keep room for their structured results. Library reads have a longer per-call
@@ -83,6 +110,13 @@ The same stream publishes token totals from completed calls as the turn runs. A 
 can restore those totals from the turn receipt. The conversation shows a monetary amount
 when every invocation has reported a cost. The provider's account remains authoritative
 for billing.
+
+While a turn runs, the conversation shows how many model steps and tool operations have
+happened, the newest four operations and their state, and the time since execution started.
+Once the turn reports its window it also shows how much of that window is used. The
+live snapshot carries the turn's newest four operations with their state, so a browser
+that reloads or reconnects shows them and the current step at once. A snapshot of another
+turn starts with an empty trace.
 
 ## Interjections and interrupted turns
 

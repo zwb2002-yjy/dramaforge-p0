@@ -385,6 +385,15 @@ async def test_history_search_keeps_only_authorized_completed_messages(agent_wor
     approved = [hit for hit in result.search_hits if hit.turn_id == ancient]
     assert len(approved) == 1 and approved[0].role == "user"
     assert approved[0].excerpt == f"偏好{needle}，保留原样。"
+    # A hit says when it happened; a search load names no history range of its own.
+    assert approved[0].at == AT.isoformat()
+    assert result.time_range is None
+    async with world.factory() as session:
+        plain = await load_agent_history(
+            session, **{key: value for key, value in search.items() if key != "search"},
+        )
+    # A prompt load names when its retained history started and ended.
+    assert plain.time_range == (AT.isoformat(), AT.isoformat())
 
 
 async def test_interjections_are_durable_and_checkpoint_sequence_controls_replay(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -15,7 +15,11 @@ from app.assets.vision_media import resolve_visual_source
 from app.contracts.agent import AgentMessage
 from app.director import research_discussion
 from app.director.agent_admission import goal_allows_text, master_run_basis
-from app.director.agent_budget import estimated_input_limit, planned_context_bytes
+from app.director.agent_budget import (
+    DEFAULT_TOKENS_PER_BYTE,
+    estimated_input_limit,
+    planned_context_bytes,
+)
 from app.director.agent_contracts import AgentRequest, AgentUIContext, SelectedReference
 from app.director.agent_creative_context import load_agent_creative_context
 from app.director.agent_facts import (
@@ -56,6 +60,7 @@ from app.director.agent_tools import (
 )
 from app.director.asset_sources import ASSET_READ_TOOLS
 from app.director.assistant_models import DirectorThread, DirectorToolCall
+from app.director.context_calibration import sample_context_calibration
 from app.director.creative_capabilities.agent_skills import build_agent_skill_context
 from app.director.creative_capabilities.contracts import ContentStage
 from app.director.creative_capabilities.skill_library import WORK_METHODS
@@ -243,13 +248,21 @@ class ContextAssembler:
             model.resolution.get("text_context_budget") or {},
         )
         input_limit = estimated_input_limit(model_budget)
-        context_bytes = planned_context_bytes(request.limits.context_bytes, input_limit)
+        calibration = await sample_context_calibration(
+            session, project_id=self._sessions.project_id, model_resolution=model.resolution,
+        )
+        tokens_per_byte = (
+            DEFAULT_TOKENS_PER_BYTE if calibration is None else calibration.tokens_per_byte
+        )
+        context_bytes = planned_context_bytes(
+            request.limits.context_bytes, input_limit, tokens_per_byte,
+        )
         replay_vision = agent_binding_supports_images(model.resolution)
         try:
             history = await self.model_history(
                 session,
                 project=project, thread_id=thread_id, model_resolution=model.resolution,
-                max_turn_groups=history_scan_groups(context_bytes, model_budget),
+                max_turn_groups=history_scan_groups(context_bytes, model_budget, tokens_per_byte),
                 replay_vision=replay_vision,
             )
         except AgentHistoryInvalid as exc:
@@ -267,9 +280,14 @@ class ContextAssembler:
         )
         snapshot: dict[str, object] = {
             "intent": request.intent,
+            # Frozen with the request: a replay or resume reads the same "today".
+            "now": datetime.now(UTC).replace(microsecond=0).isoformat(),
+            **({"utc_offset_minutes": request.utc_offset_minutes}
+               if request.utc_offset_minutes is not None else {}),
             **({PERSONAL_SKILL_VERSION: skill.version}
                if skill and skill.status == "active" else {}),
             **({"context_input_limit": input_limit} if input_limit is not None else {}),
+            **({"context_calibration": calibration.evidence()} if calibration else {}),
             **({"purpose": "discussion"} if discussion else {}),
             **({"resume_policy": request.resume_policy}
                if request.resume_policy == "auto_on_checkpoint" else {}),
@@ -491,7 +509,36 @@ class ContextAssembler:
             raise AgentHalt("context_stale")
         memory = await self.selected_memory(session, turn=turn, project=project)
         labels = await memory_labels(session, turn=turn, history=history, selected=memory)
-        # Historical chat is advisory; exact current facts are retrieved by tools.
+        # Relative dates ("tomorrow", "last week") need the current time and the
+        # time of each earlier turn. Both are UTC and frozen with the request; the
+        # user's own clock is frozen with it too when the client reports one.
+        offset = snapshot.get("utc_offset_minutes")
+        time_context = {
+            **({"now": snapshot["now"]} if isinstance(snapshot.get("now"), str) else {}),
+            **({"utc_offset_minutes": offset} if type(offset) is int else {}),
+            **(
+                {
+                    "history_range": {
+                        "oldest": history.time_range[0],
+                        "newest": history.time_range[1],
+                    },
+                }
+                if history.time_range
+                else {}
+            ),
+        }
+        time_notes = [
+            *(["now is the current time in UTC."] if "now" in time_context else []),
+            *([
+                "The user's clock is utc_offset_minutes ahead of UTC: read today, "
+                "tomorrow and other relative dates in that clock."
+            ] if "utc_offset_minutes" in time_context else []),
+            *([
+                "history_range gives when the retained earlier turns of this conversation "
+                "happened; a history_search hit carries the time of its own turn."
+            ] if "history_range" in time_context else []),
+            "Never guess a date.",
+        ]
         messages = [
             AgentMessage(role="system", content=SYSTEM_INSTRUCTION),
             AgentMessage(
@@ -501,6 +548,8 @@ class ContextAssembler:
                         "scope": context.model_dump(mode="json"),
                         "skills": skills,
                         "history_is_advisory": True,
+                        **time_context,
+                        **({"time_instruction": " ".join(time_notes)} if time_context else {}),
                     },
                     ensure_ascii=False,
                 ),

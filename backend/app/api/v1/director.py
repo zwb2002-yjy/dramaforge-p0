@@ -30,6 +30,7 @@ from app.api.deps import (
 )
 from app.api.public_metadata import public_source_metadata
 from app.config import get_settings
+from app.contracts.agent import DirectorQuestion
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope, StopRequest
 from app.contracts.production_commands import ExecutionBody
 from app.director.agent_contracts import (
@@ -263,6 +264,7 @@ class DirectorAgentMessageRead(BaseModel):
     citations: list[LibraryCitation] = Field(default_factory=list)
     advisory: TurnAdvisory | None = None
     interjection_status: Literal["pending", "consumed", "unused"] | None = None
+    question: DirectorQuestion | None = None
     model_config = ConfigDict(extra="forbid")
 
     id: UUID

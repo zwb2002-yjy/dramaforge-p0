@@ -1,6 +1,6 @@
 import { ProductionFactsSse } from "../../src/components/sse/ProductionFactsSse";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setSelectedWorkspaceId } from "../../src/lib/navigationPreferences";
@@ -933,7 +933,7 @@ describe("CreativeDirectionPanel", () => {
             turn_id: "turn",
             status,
             proposal_ids: [],
-            sequence: reconnect ? 5 : 0,
+            sequence: reconnect ? 7 : 0,
             text: done ? "水乡的桥。" : reconnect ? "水乡的" : null,
           });
         }
@@ -941,7 +941,23 @@ describe("CreativeDirectionPanel", () => {
         if (url.pathname.endsWith("/requests"))
           return json({
             acceptance: { request_key: "key", thread_id: "thread", turn_id: "turn" },
-            turn: { ...turn, turn_id: "turn", version: 3 },
+            turn: {
+              ...turn,
+              turn_id: "turn",
+              version: 3,
+              model_calls: 1,
+              tool_calls: 2,
+              execution_started_at: new Date(Date.now() - 4000).toISOString(),
+              context_usage: {
+                window_omitted_groups: 0,
+                excluded_incomplete_turns: 0,
+                retained_history_groups: 3,
+                window_tokens: 64000,
+                utilization: 0.63,
+                tokens_per_byte: 0.25,
+                calibration_samples: 12,
+              },
+            },
           });
         return json({
           ...thread,
@@ -966,21 +982,48 @@ describe("CreativeDirectionPanel", () => {
       await waitFor(() => expect(snapshots).toBe(1));
       act(() => {
         stream.emit("thinking_step", 1, { message: "正在阅读史料" });
-        stream.emit("token_delta", 2, { text: "水" });
-        stream.emit("token_delta", 2, { text: "水" });
-        stream.emit("token_delta", 3, { turn_id: "another-turn", text: "其他项目的内容" });
+        stream.emit("tool_call", 2, { step: 1, tool_name: "history_search" });
+        stream.emit("tool_result", 3, {
+          step: 1,
+          tool_name: "history_search",
+          status: "completed",
+        });
+        stream.emit("tool_call", 4, { step: 2, tool_name: "shots_list", status: "running" });
+        stream.emit("token_delta", 5, { text: "水" });
+        stream.emit("token_delta", 5, { text: "水" });
+        stream.emit("token_delta", 6, { turn_id: "another-turn", text: "其他项目的内容" });
       });
       expect(screen.getByText("水")).toBeVisible();
-      expect(screen.getByText("正在阅读史料")).toBeVisible();
+      // The latest operation names what the Director is doing right now.
+      expect(screen.getByText("正在查看镜头")).toBeVisible();
       expect(screen.queryByText("其他项目的内容")).not.toBeInTheDocument();
+      // The running turn shows what the Director has done so far and how full its window is.
+      const trace = screen.getByTestId("director-work-trace");
+      expect(trace).toHaveTextContent("已思考 1 次，已操作 2 次");
+      expect(trace).toHaveTextContent(/已用时 [4-6] 秒/);
+      const operations = within(trace).getByRole("list", { name: "最近的操作" });
+      expect(operations).toHaveTextContent(/检索之前的对话查看镜头 · 进行中/);
+      expect(within(operations).getByText("查看镜头 · 进行中")).toHaveAttribute(
+        "data-status",
+        "running",
+      );
+      expect(screen.getByTestId("director-live-context-use")).toHaveTextContent(
+        "上下文窗口已用 63%",
+      );
       reconnect = true;
       act(() => {
         stream.dispatchEvent(new Event("error"));
         stream.dispatchEvent(new Event("open"));
-        stream.emit("token_delta", 5, { text: "旧内容" });
-        stream.emit("token_delta", 6, { text: "桥" });
+        stream.emit("token_delta", 7, { text: "旧内容" });
+        stream.emit("token_delta", 8, { text: "桥" });
       });
       expect(await screen.findByText("水乡的桥")).toBeVisible();
+      // A reconnect fills the answer from the public snapshot and keeps the watched operations.
+      const restored = screen.getByTestId("director-work-trace");
+      expect(restored).toHaveTextContent("已操作 2 次");
+      expect(within(restored).getByRole("list", { name: "最近的操作" })).toHaveTextContent(
+        /检索之前的对话查看镜头/,
+      );
       done = true;
       act(() => stream.emit("state_changed", 0, {}));
       await waitFor(() => expect(screen.getAllByText("水乡的桥。")).toHaveLength(1));
@@ -1091,4 +1134,95 @@ describe("CreativeDirectionPanel", () => {
       );
     },
   );
+
+  it("answers the Director's latest question with one tap and keeps the unsent draft", async () => {
+    const THREAD = "77777777-7777-4777-8777-777777777777";
+    const ref = { id: THREAD, scope_type: "project", scope_entity_id: PROJECT };
+    const question = { options: ["留下悬念", "明确收束", "保持原样，只加快节奏"] };
+    const asked = [
+      { id: "q-user", turn_id: "ask-turn", role: "user", content: "帮我改第 3 集的结尾" },
+      {
+        id: "q-answer",
+        turn_id: "ask-turn",
+        role: "assistant",
+        content: "第 3 集结尾想要哪种处理？",
+        question,
+      },
+    ];
+    const sent: Array<Record<string, unknown>> = [];
+    let answered = false;
+    let finish!: () => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://local.test");
+        if (url.pathname.endsWith("/auth/me")) return json({ id: "owner" });
+        if (url.pathname.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+        if (url.pathname.endsWith("/director/threads")) return json(ref);
+        if (url.pathname.endsWith("/messages")) {
+          const body = JSON.parse(String(init?.body));
+          sent.push(body);
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+          answered = true;
+          return json(
+            { thread_id: THREAD, turn_id: "answer-turn", request_key: body.request_key },
+            202,
+          );
+        }
+        if (url.pathname.endsWith("/director/turns/"))
+          return json({
+            id: "ask-turn",
+            thread_id: THREAD,
+            status: answered ? "completed" : "awaiting_user",
+            request_key: "ask-key",
+          });
+        if (url.pathname.endsWith("/requests"))
+          return json({
+            acceptance: { request_key: url.searchParams.get("request_key"), thread_id: THREAD },
+            turn: { turn_id: "ask-turn", status: "completed", transport_status: "succeeded" },
+          });
+        if (url.pathname.endsWith(THREAD))
+          return json({
+            ...ref,
+            messages: answered
+              ? [
+                  ...asked,
+                  { id: "a-user", turn_id: "answer-turn", role: "user", content: "明确收束" },
+                  { id: "a-answer", turn_id: "answer-turn", role: "assistant", content: "好的。" },
+                ]
+              : asked,
+          });
+        return json({ profile_version: 1, direction: "" });
+      }),
+    );
+    renderPanel();
+    const choices = await screen.findByRole("group", { name: "选择一个回答" });
+    expect(
+      within(choices)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(question.options);
+    const composer = screen.getByRole("textbox", { name: "给导演的想法" });
+    fireEvent.change(composer, { target: { value: "另外把片头也缩短" } });
+    fireEvent.click(within(choices).getByRole("button", { name: "明确收束" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({
+      content: "明确收束",
+      intent: "conversation",
+      // The request carries the user's clock, so the Director reads dates in their day.
+      utc_offset_minutes: 0 - new Date().getTimezoneOffset(),
+    });
+    // The answer is in flight: no second choice can be sent until it settles.
+    expect(within(choices).getByRole("button", { name: "留下悬念" })).toBeDisabled();
+    fireEvent.click(within(choices).getByRole("button", { name: "留下悬念" }));
+    expect(sent).toHaveLength(1);
+    finish();
+    await screen.findByText("好的。");
+    // An answered question keeps its text only; the draft was not sent or cleared.
+    expect(screen.queryByRole("group", { name: "选择一个回答" })).not.toBeInTheDocument();
+    expect(screen.getByText("第 3 集结尾想要哪种处理？")).toBeVisible();
+    expect(composer).toHaveValue("另外把片头也缩短");
+  });
 });

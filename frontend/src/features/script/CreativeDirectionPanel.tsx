@@ -58,6 +58,8 @@ import {
 } from "../director/agentPanelLabels";
 import { useDeliveryGoal, useProjectDirectorThread } from "../director/deliveryGoalQueries";
 import { AgentProposalCard, DirectorAgentPanel } from "../director/DirectorAgentPanel";
+import { DirectorQuestionChoices } from "../director/DirectorQuestionChoices";
+import { DirectorWorkTrace } from "../director/DirectorWorkTrace";
 import { useDirectorTurnStream } from "../director/useDirectorTurnStream";
 import { CitationLinks } from "../knowledge/SourceExcerptDrawer";
 import { ProjectAgentActivity } from "../director/ProjectAgentActivity";
@@ -194,6 +196,9 @@ const STORY_PROMPTS = [
 const INDETERMINATE_TRANSPORT = new Set(["unknown_submission", "submission_started"]);
 const indeterminateTransport = (status: unknown) =>
   typeof status === "string" && INDETERMINATE_TRANSPORT.has(status);
+
+// The Director reads "today" and "tomorrow" in the user's own clock.
+const userClock = () => ({ utc_offset_minutes: 0 - new Date().getTimezoneOffset() });
 
 function DirectionReplyActions({
   text,
@@ -1012,6 +1017,17 @@ export function CreativeDirectionPanel({
     },
   });
   const modelUsage = live?.modelUsage ?? turnSummary?.model_usage;
+  const executionStartedAt = turnSummary?.execution_started_at;
+  const workStartedAt = useMemo(() => {
+    const parsed = executionStartedAt ? Date.parse(executionStartedAt) : Number.NaN;
+    return Number.isFinite(parsed) ? parsed : null;
+  }, [executionStartedAt]);
+  const contextUtilization = useMemo(() => {
+    const usage = turnSummary?.context_usage;
+    return usage?.utilization != null && usage.window_tokens
+      ? Math.round(usage.utilization * 100)
+      : null;
+  }, [turnSummary?.context_usage]);
   const [confirmNewFor, setConfirmNewFor] = useState<string | null>(null);
   const indeterminate =
     !awaitingReply &&
@@ -1157,7 +1173,14 @@ export function CreativeDirectionPanel({
     retryTurn.mutate(intent);
   }
 
-  function submitMessage(reuseKey?: string, continuing = false, action?: "revise_goal") {
+  function submitMessage(
+    reuseKey?: string,
+    continuing = false,
+    action?: "revise_goal",
+    content?: string,
+  ) {
+    // A tapped choice is sent as this message; the composer keeps whatever is being typed.
+    const text = content ?? question.trim();
     if (reuseKey) {
       if (submitLock.current || !composerReady || scopePending || shotDirty) return;
       try {
@@ -1183,7 +1206,7 @@ export function CreativeDirectionPanel({
       !composerReady ||
       scopePending ||
       shotDirty ||
-      !question.trim() ||
+      !text ||
       (previewUrl && loadedPreview !== previewUrl) ||
       (awaitingReply && !action)
     )
@@ -1192,9 +1215,7 @@ export function CreativeDirectionPanel({
       indeterminate &&
       messages.some(
         (item) =>
-          item.role === "user" &&
-          item.turn_id === observed.id &&
-          item.content.trim() === question.trim(),
+          item.role === "user" && item.turn_id === observed.id && item.content.trim() === text,
       )
     ) {
       setConfirmNewFor(observed.id);
@@ -1226,8 +1247,9 @@ export function CreativeDirectionPanel({
     const selectedRefs = subject?.context.selected_refs ?? [];
     const input: ConversationInput = {
       resume_policy: "manual",
-      content: question.trim(),
+      content: text,
       intent,
+      ...userClock(),
       ...(delivery && { delivered_film_base: delivery.base }),
       ...(intent === "continue_goal" &&
         currentGoal && {
@@ -1305,6 +1327,7 @@ export function CreativeDirectionPanel({
         intent: "conversation",
         resume_policy: "manual",
         content,
+        ...userClock(),
         ui_context: { ...subject?.context, selected_refs: [{ kind: "shot", id: shot.id }] },
         expected_versions: { [`shot:${shot.id}`]: shot.version },
       },
@@ -1637,6 +1660,22 @@ export function CreativeDirectionPanel({
               {item.role === "assistant" && (
                 <CitationLinks citations={item.citations} projectId={projectId} />
               )}
+              {item.question && item === last && historyOffset === null && (
+                <DirectorQuestionChoices
+                  options={item.question.options}
+                  disabled={
+                    !composerReady ||
+                    send.isPending ||
+                    shotDirty ||
+                    scopePending ||
+                    awaitingReply ||
+                    !!pendingRequest ||
+                    (currentGoal != null && !currentGoalReady) ||
+                    Boolean(previewUrl && loadedPreview !== previewUrl)
+                  }
+                  onPick={(option) => submitMessage(undefined, false, undefined, option)}
+                />
+              )}
               {item.role === "user" && "knowledge_ref" in item && !!item.knowledge_ref && (
                 <small>已引用项目固定知识版本</small>
               )}
@@ -1738,17 +1777,34 @@ export function CreativeDirectionPanel({
             </div>
           </article>
         ))}
-        {historyOffset === null && live && !hasSavedReply && (live.text || live.message) && (
-          <article className="studio-chat-row" data-role="assistant" aria-label="导演正在回复">
-            <span className="studio-chat-avatar" aria-hidden="true">
-              <Sparkle size={15} />
-            </span>
-            <div className="studio-chat-bubble">
-              {live.message && !live.finished && <small role="status">{live.message}</small>}
-              {live.text && <p>{live.text}</p>}
-            </div>
-          </article>
-        )}
+        {historyOffset === null &&
+          live &&
+          !hasSavedReply &&
+          (live.text || live.message || live.toolSteps || live.modelSteps) && (
+            <article className="studio-chat-row" data-role="assistant" aria-label="导演正在回复">
+              <span className="studio-chat-avatar" aria-hidden="true">
+                <Sparkle size={15} />
+              </span>
+              <div className="studio-chat-bubble">
+                {!live.finished && (
+                  <DirectorWorkTrace
+                    rows={live.rows}
+                    toolSteps={Math.max(live.toolSteps, turnSummary?.tool_calls ?? 0)}
+                    modelSteps={Math.max(live.modelSteps, turnSummary?.model_calls ?? 0)}
+                    startedAt={workStartedAt}
+                    running={awaitingReply}
+                  />
+                )}
+                {live.message && !live.finished && <small role="status">{live.message}</small>}
+                {!live.finished && contextUtilization !== null && (
+                  <small data-testid="director-live-context-use">
+                    上下文窗口已用 {contextUtilization}%
+                  </small>
+                )}
+                {live.text && <p>{live.text}</p>}
+              </div>
+            </article>
+          )}
         {visibleGoalId && threadId && !goalsOpen && (
           <ConversationGoalCard
             key={`${projectId}:${threadId}:${visibleGoalId}`}
@@ -1871,10 +1927,21 @@ export function CreativeDirectionPanel({
               </p>
             )}
             {turnSummary.context_usage && (
-              <p>
-                已使用 {turnSummary.context_usage.retained_history_groups} 轮完整历史。
-                {turnSummary.context_usage.window_omitted_groups} 轮较早记录可按需回读。
-              </p>
+              <>
+                <p>
+                  已使用 {turnSummary.context_usage.retained_history_groups} 轮完整历史。
+                  {turnSummary.context_usage.window_omitted_groups} 轮较早记录可按需回读。
+                </p>
+                {contextUtilization !== null && (
+                  <p data-testid="director-context-use">上下文窗口已用 {contextUtilization}%。</p>
+                )}
+                {turnSummary.context_usage.calibration_samples != null && (
+                  <p>
+                    token 估算已按最近 {turnSummary.context_usage.calibration_samples}{" "}
+                    次调用的实际用量校准。
+                  </p>
+                )}
+              </>
             )}
           </Disclosure>
         )}

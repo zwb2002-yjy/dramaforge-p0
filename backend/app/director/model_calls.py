@@ -20,7 +20,11 @@ from app.access.guard import select_access_scope
 from app.assets.vision_media import VisionFrame, resolve_visual_source
 from app.contracts.agent import AgentMessage, AgentModelResponse, LegacyAgentModelResponse
 from app.director import research_discussion
-from app.director.agent_budget import estimated_input_limit, frozen_input_limit
+from app.director.agent_budget import (
+    estimated_input_limit,
+    frozen_input_limit,
+    frozen_tokens_per_byte,
+)
 from app.director.agent_context import (
     AgentContext,
     fit_agent_context,
@@ -266,6 +270,7 @@ class AgentModelCalls:
             input_limit = frozen_input_limit(turn.intent_snapshot)
             if input_limit is None and ordinary_chat and isinstance(model, ResolvedAgentTextModel):
                 input_limit = estimated_input_limit(model.context_budget)
+            tokens_per_byte = frozen_tokens_per_byte(turn.intent_snapshot)
             if (
                 lease.runtime is not None
                 and turn.master_run_id is not None
@@ -318,6 +323,7 @@ class AgentModelCalls:
                     required_user_groups=(
                         context_evidence.required_user_groups if context_evidence is not None else 1
                     ),
+                    tokens_per_byte=tokens_per_byte,
                 )
             )
             messages = list(projected.messages)
@@ -382,6 +388,7 @@ class AgentModelCalls:
                         max_input_tokens=input_limit,
                         minimum_omitted_history_groups=minimum_omitted_history_groups,
                         required_user_groups=projected.required_user_groups,
+                        tokens_per_byte=tokens_per_byte,
                     )
                     messages = list(projected.messages)
                     attachment_evidence[
@@ -551,6 +558,7 @@ class AgentModelCalls:
                 original_messages=uncompressed,
                 omitted_history_groups=projected.omitted_history_groups,
                 window_omitted_groups=window_omissions if type(window_omissions) is int else None,
+                tokens_per_byte=tokens_per_byte,
             )
             invocation.response_summary = {
                 **invocation.response_summary, "context_metrics": measured,

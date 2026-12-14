@@ -8,10 +8,19 @@ from decimal import Decimal
 from typing import Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 MAX_AGENT_DEADLINE_SECONDS = 7200
 MAX_AGENT_ANSWER_BYTES = 128_000
+MAX_QUESTION_OPTION_CHARS = 60
 
 
 class AgentHaltReceipt(BaseModel):
@@ -63,12 +72,41 @@ class ConversationMemoryUpdate(BaseModel):
     forget: list[MemoryForgetInput] = Field(default_factory=list, max_length=32)
 
 
+class DirectorQuestion(BaseModel):
+    """Short choices the user can tap instead of typing an answer."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    options: list[str] = Field(min_length=2, max_length=4)
+
+    @field_validator("options")
+    @classmethod
+    def usable_options(cls, options: list[str]) -> list[str]:
+        cleaned = [option.strip() for option in options]
+        if any(not option or len(option) > MAX_QUESTION_OPTION_CHARS for option in cleaned) or len(
+            set(cleaned)
+        ) != len(cleaned):
+            raise ValueError("options must be 2 to 4 distinct choices of at most 60 characters")
+        return cleaned
+
+
+def stored_question(raw: object) -> DirectorQuestion | None:
+    """Read a question saved on a message; anything unreadable leaves a plain answer."""
+    if raw is None:
+        return None
+    try:
+        return DirectorQuestion.model_validate(raw)
+    except ValidationError:
+        return None
+
+
 @dataclass(frozen=True)
 class DirectorReply:
     answer: str
     memory: object | None = None
     memory_status: str = "missing"
     citation_chunk_ids: tuple[UUID, ...] = ()
+    question: DirectorQuestion | None = None
 
 
 def parse_director_reply(text: str) -> DirectorReply:
@@ -92,11 +130,13 @@ def parse_director_reply(text: str) -> DirectorReply:
                 except ValueError:
                     continue
     ids = tuple(dict.fromkeys(citations))
-    if set(value) - {"protocol", "answer", "memory_update", "citations"}:
+    if set(value) - {"protocol", "answer", "memory_update", "citations", "question"}:
         return DirectorReply(answer, memory_status="invalid", citation_chunk_ids=ids)
+    # The answer already carries the question, so unusable choices only cost the buttons.
+    question = stored_question(value.get("question"))
     if "memory_update" not in value:
-        return DirectorReply(answer, citation_chunk_ids=ids)
-    return DirectorReply(answer, value["memory_update"], "candidate", ids)
+        return DirectorReply(answer, citation_chunk_ids=ids, question=question)
+    return DirectorReply(answer, value["memory_update"], "candidate", ids, question)
 
 
 class AgentToolCall(BaseModel):

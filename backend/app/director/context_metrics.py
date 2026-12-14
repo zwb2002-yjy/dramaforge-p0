@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from fractions import Fraction
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from app.director.agent_budget import DEFAULT_TOKENS_PER_BYTE
+from app.director.agent_context import estimated_tokens
 from app.providers.contracts.text import (
     TextContextBudgetReceipt,
     TextContextContract,
@@ -42,10 +45,6 @@ class DirectorUsageRead(BaseModel):
 
 def _wire_bytes(value: object) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-
-
-def _estimated_tokens(byte_count: int) -> int:
-    return (byte_count + 2) // 3
 
 
 def _message_bucket(message: TextMessage, *, historical: bool) -> str:
@@ -97,19 +96,27 @@ def measure_context(
     original_messages: list[TextMessage] | None,
     omitted_history_groups: int,
     window_omitted_groups: int | None,
+    tokens_per_byte: Fraction = DEFAULT_TOKENS_PER_BYTE,
 ) -> dict[str, object]:
     buckets = _prompt_buckets(messages, tools)
     prompt_bytes = sum(buckets.values())
-    after = 4 + _estimated_tokens(prompt_bytes)
+    after = 4 + estimated_tokens(prompt_bytes, tokens_per_byte)
     before = after
     if original_messages is not None:
-        before = 4 + _estimated_tokens(sum(_prompt_buckets(original_messages, tools).values()))
-    bucket_tokens = {name: _estimated_tokens(count) for name, count in buckets.items()}
+        before = 4 + estimated_tokens(
+            sum(_prompt_buckets(original_messages, tools).values()), tokens_per_byte,
+        )
+    bucket_tokens = {
+        name: estimated_tokens(count, tokens_per_byte) for name, count in buckets.items()
+    }
     return {
         "step": step,
         "window_tokens": budget.context_window_tokens if budget is not None else None,
         "reserved_output_tokens": budget.reserved_output_tokens if budget is not None else None,
         "estimated_prompt_tokens": after,
+        # The ratio this pass was planned with, so the estimate can be compared
+        # with the counted or reported tokens of the same request.
+        "tokens_per_byte": round(tokens_per_byte.numerator / tokens_per_byte.denominator, 4),
         "counted_input_tokens": receipt.input_tokens if receipt is not None else None,
         "counting_mode": receipt.counting_mode if receipt is not None else "unknown",
         "prompt_bytes": prompt_bytes,
