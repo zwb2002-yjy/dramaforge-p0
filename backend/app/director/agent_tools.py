@@ -22,7 +22,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project
 from app.assets.agent_read_service import AgentReadService
 from app.assets.models import Asset, Episode, Scene, Shot
-from app.contracts.agent import AgentMessage
 from app.contracts.director_model_tools import (
     ModelCapabilitiesInput,
     ModelCapabilitiesRead,
@@ -42,13 +41,11 @@ from app.contracts.film_story_updates import (
 from app.contracts.production_facts import ExecutionDiagnosticsInput, ExecutionDiagnosticsRead
 from app.director.agent_facts import (
     DirectorLedgerRead,
-    FilmMaterialsRead,
     GoalExecutionRead,
     GoalStateFact,
     ProjectIntentFact,
     project_intent_fact,
     read_director_ledger,
-    read_film_materials,
     read_goal_execution,
     read_goal_state,
 )
@@ -59,6 +56,7 @@ from app.director.agent_history import (
     HistorySearchRead,
     load_agent_history,
 )
+from app.director.agent_paging import PageChanged, PageFits, PageTooLarge, fits_receipt
 from app.director.agent_proposals import (
     AgentProposalRead,
     DeliveryPlanProposalInput,
@@ -72,7 +70,9 @@ from app.director.creative_capabilities.agent_skills import (
     SkillProductTooLarge,
     compile_skill_product,
 )
+from app.director.film_materials import FilmMaterialsInput, FilmMaterialsRead, read_film_materials
 from app.director.film_revision import FilmPlanSectionInput, FilmPlanSectionRead
+from app.director.history_pages import HistoryRangeInput, HistoryRangeRead, history_page
 from app.director.library_tools import (
     LIBRARY_TOOLS,
     KnowledgeReadInput,
@@ -316,21 +316,6 @@ class CreativeMethodRead(_Strict):
     allowed_tools: list[str]
 
 
-class HistoryRangeInput(_Strict):
-    offset_groups: int = Field(default=0, ge=0, le=100_000, strict=True)
-    limit_groups: int = Field(default=2, ge=1, le=4, strict=True)
-
-
-class HistoryRangeRead(_Strict):
-    thread_id: UUID
-    messages: list[AgentMessage]
-    selected_turn_ids: list[UUID]
-    source_range_hash: str
-    source_evidence: dict[str, object]
-    omitted_groups: int
-    next_offset_groups: int | None
-
-
 class SkillMethodsRead(_Strict):
     methods: list[dict[str, object]]
 
@@ -532,7 +517,9 @@ _DEFINITIONS = (
     ),
     _Definition(
         "director_history_read",
-        "Read advisory excerpts from this thread's history. Protected replies are excluded.",
+        "Read advisory history. Keep offset_groups and limit_groups while following next_cursor "
+        "(join text by message_id and character range), then use next_offset_groups. "
+        "If evidence is too large, request fewer groups.",
         HistoryRangeInput,
         HistoryRangeRead,
     ),
@@ -612,8 +599,9 @@ _EPISODE_GET = _Definition(
 
 _FILM_MATERIALS = _Definition(
     "film_materials_list", "Read only fixed project pictures/video eligible for this film draft. "
-    "Copy one of the returned exact source pointers into the plan; never guess a member ID.",
-    EmptyInput, FilmMaterialsRead, ("project",),
+    "Follow next_cursor with unchanged limit for [start,end). Restart if content changes. "
+    "Copy the exact source into the plan. Never guess a member ID.",
+    FilmMaterialsInput, FilmMaterialsRead, ("project",),
 )
 
 _MODEL_DEFINITIONS = (
@@ -835,9 +823,17 @@ class ToolExecutor:
                     recoverable=False,
                     retry_class="none",
                 )
+
+            def fits(page: BaseModel) -> bool:
+                assert spec is not None
+                return fits_receipt(
+                    page, call_id=call_id, provenance=provenance, observed=observed,
+                    schema_hash=spec.schema_hash, max_bytes=spec.max_result_bytes,
+                )
+
             async with asyncio.timeout(timeout):
                 try:
-                    output = await self._read(definition, inputs, context, observed)
+                    output = await self._read(definition, inputs, context, observed, fits)
                 except DBAPIError as exc:
                     sqlstate = getattr(exc.orig, "sqlstate", None)
                     if name in LIBRARY_TOOLS or recheck is None or not (
@@ -850,7 +846,7 @@ class ToolExecutor:
                         raise _ReadFenceFailed(fence_error) from fence_error
                     observed.clear()
                     provenance["read_attempts"] = "2"
-                    output = await self._read(definition, inputs, context, observed)
+                    output = await self._read(definition, inputs, context, observed, fits)
             result = ToolResult(
                 call_id=call_id,
                 ok=True,
@@ -871,6 +867,19 @@ class ToolExecutor:
                         retry_class="correct_input",
                     ),
                 )
+        except (PageChanged, PageTooLarge) as exc:
+            stale = isinstance(exc, PageChanged)
+            result = ToolResult(
+                call_id=call_id, ok=False, provenance=provenance,
+                error=ToolError(
+                    code="ContextStale" if stale else "ToolResultTooLarge",
+                    message="内容已变化，请重新读取。" if stale else (
+                        "单项或证据超过工具上限，请缩小范围或减少请求的轮次。"
+                    ),
+                    recoverable=not stale,
+                    retry_class="refresh_context" if stale else "correct_input",
+                ),
+            )
         except _ReadFenceFailed as exc:
             raise exc.cause from None
         except _ToolFailure as exc:
@@ -954,6 +963,7 @@ class ToolExecutor:
         inputs: BaseModel,
         context: ToolContext,
         observed: dict[str, int],
+        fits: PageFits,
     ) -> BaseModel:
         if isinstance(inputs, (ModelCapabilitiesInput, ModelCompilePreviewInput)):
             if self._model_tools is None:
@@ -1081,15 +1091,23 @@ class ToolExecutor:
                 return HistorySearchRead(
                     thread_id=context.thread_id, hits=list(history.search_hits),
                 )
-            if isinstance(inputs, HistoryRangeInput):
+            if isinstance(inputs, (HistoryRangeInput, FilmMaterialsInput)):
+                scope = _hash([
+                    definition.name, str(context.actor_id), str(context.workspace_id),
+                    str(project.id), project.version, str(context.thread_id), str(context.turn_id),
+                    context.scope_type, str(context.scope_entity_id), context.goal_planning,
+                    context.goal_revision,
+                ])
+                if isinstance(inputs, FilmMaterialsInput):
+                    return await read_film_materials(
+                        session, project=project, actor_id=context.actor_id, scope=scope,
+                        request=inputs, fits=fits,
+                    )
                 try:
                     if self._history_reader is None:
                         history = await load_agent_history(
-                            session,
-                            project_id=project.id,
-                            thread_id=context.thread_id,
-                            max_turn_groups=inputs.limit_groups,
-                            offset_groups=inputs.offset_groups,
+                            session, project_id=project.id, thread_id=context.thread_id,
+                            max_turn_groups=inputs.limit_groups, offset_groups=inputs.offset_groups,
                             model_visible=True,
                         )
                     else:
@@ -1098,22 +1116,9 @@ class ToolExecutor:
                             offset_groups=inputs.offset_groups,
                         )
                 except AgentHistoryInvalid as exc:
-                    raise _failure(
-                        "ContextStale", "The source history range is unavailable."
-                    ) from exc
-                offset = inputs.offset_groups + history.scanned_turn_count
-                return HistoryRangeRead(
-                    thread_id=context.thread_id,
-                    messages=list(history.messages),
-                    selected_turn_ids=list(history.selected_turn_ids),
-                    source_range_hash=history.source_range_hash,
-                    source_evidence=history.audit,
-                    omitted_groups=history.window_omitted_groups,
-                    next_offset_groups=offset if offset < history.total_completed_groups else None,
-                )
-            if definition.name == "film_materials_list":
-                return await read_film_materials(
-                    session, project=project, actor_id=context.actor_id
+                    raise PageChanged from exc
+                return history_page(
+                    history, thread_id=context.thread_id, request=inputs, scope=scope, fits=fits,
                 )
             if isinstance(inputs, CreativeMethodInput):
                 return self._skill_method(inputs)

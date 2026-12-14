@@ -10,15 +10,12 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 
-from app.access.models import Project, User
+from app.access.models import Project
 from app.access.project_intent import ProjectIntent
-from app.assets.private_edit_media import list_private_edit_media, read_private_edit_media
-from app.assets.public_assets import ProjectPublicAssetLinkService, PublicAssetService
-from app.assets.public_edit_media import read_public_edit_media
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.master_run_models import DirectorMasterRun
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
-from app.shared.errors import NotFoundError, ValidationAppError
+from app.shared.errors import NotFoundError
 
 _RECEIPT_IDS = frozenset(
     {
@@ -147,110 +144,6 @@ class GoalExecutionRead(BaseModel):
     current_plan_id: UUID | None
     items: list[dict[str, JsonValue]]
     next_offset: int | None
-
-
-class FilmMaterialsRead(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    items: list[dict[str, JsonValue]]
-    more_private_members: bool
-    omitted_public_links: int
-    omitted_public_items: int
-
-
-async def read_film_materials(
-    session: AsyncSession,
-    *,
-    project: Project,
-    actor_id: UUID,
-) -> FilmMaterialsRead:
-    """Return exact source pointers with current creation/export eligibility, never media URLs."""
-    actor = await session.get(User, actor_id)
-    if actor is None:
-        raise NotFoundError("Director actor is unavailable")
-    private = await list_private_edit_media(
-        session, project.id, slot="visual", limit=6, cursor=None
-    )
-    rows: list[dict[str, JsonValue]] = []
-    for item in private.items:
-        try:
-            await read_private_edit_media(
-                session,
-                project_id=project.id,
-                reference_id=item.asset_version_reference_id,
-                media_kinds=("image", "video"),
-                purpose="export",
-                asset_id=item.asset_id,
-                version_id=item.asset_version_id,
-            )
-        except ValidationAppError:
-            continue
-        rows.append(
-            {
-                "name": item.asset_name,
-                "media_kind": item.media_kind,
-                "duration_seconds": item.duration_seconds,
-                "version": item.version_number,
-                "source": {
-                    "kind": "asset_version",
-                    "asset_id": str(item.asset_id),
-                    "asset_version_id": str(item.asset_version_id),
-                    "asset_version_reference_id": str(item.asset_version_reference_id),
-                },
-            }
-        )
-    links, count = await ProjectPublicAssetLinkService(
-        session, actor=actor, project_id=project.id
-    ).list(limit=6)
-    library = PublicAssetService(session, actor=actor)
-    omitted = 0
-    for link in links:
-        if link.availability != "available":
-            continue
-        card = await library.read(link.publication_id)
-        visual = [
-            item
-            for item in card.items
-            if item.preview_available and item.media_kind in {"image", "video"}
-        ]
-        omitted += max(0, len(visual) - 3)
-        for member in visual[:3]:
-            ids = {
-                "project_id": project.id,
-                "link_id": link.id,
-                "publication_id": card.id,
-                "item_id": member.id,
-            }
-            if not await read_public_edit_media(
-                session, **ids, purpose="creation"
-            ) or not await read_public_edit_media(
-                session,
-                **ids,
-                purpose="export",
-            ):
-                continue
-            rows.append(
-                {
-                    "name": link.local_label or card.safe_name,
-                    "media_kind": member.media_kind,
-                    "version": link.version,
-                    "duration_seconds": member.duration_ms / 1000
-                    if member.duration_ms is not None
-                    else None,
-                    "source": {
-                        "kind": "public_material",
-                        "publication_id": str(card.id),
-                        "publication_item_id": str(member.id),
-                        "public_asset_link_id": str(link.id),
-                    },
-                }
-            )
-    return FilmMaterialsRead(
-        items=rows,
-        more_private_members=private.next_cursor is not None,
-        omitted_public_links=max(0, count - len(links)),
-        omitted_public_items=omitted,
-    )
 
 
 def _ids(value: object) -> str | None:

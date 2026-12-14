@@ -402,6 +402,25 @@ async def test_revision_tools_freeze_and_send_the_same_compact_contract(world: W
         registry.frozen_specs(context, snapshot)
 
 
+async def test_material_continuations_stay_inside_the_frozen_goal_grant(world: World):
+    tool = "film_materials_list"
+    registry = world.executor.registry
+    context = world.context.model_copy(update={"goal_planning": True})
+    spec = next(item for item in registry.specs(context) if item.name == tool)
+    assert set(spec.input_schema["properties"]) == {"cursor", "limit"}
+    assert spec.risk == "READ" and spec.side_effect == "none"
+    assert registry.frozen_specs(context, [spec.model_dump(mode="json")]) == (spec,)
+    for scope in (world.context, context.model_copy(update={"scope_type": "story"})):
+        assert registry.resolve(tool, scope) is None
+        with pytest.raises(ValueError, match="frozen|Frozen"):
+            registry.frozen_specs(scope, [spec.model_dump(mode="json")])
+    for args in ({"offset": 1}, {"limit": True}, {"limit": 51}, {"cursor": "broken"}):
+        result = await world.executor.execute(
+            name=tool, context=context, call_id="invalid", arguments=args,
+        )
+        assert result.error and result.error.code == "ToolInputInvalid" and result.data is None
+
+
 async def test_frozen_scope_does_not_expand_when_registry_has_extra_tools(world: World) -> None:
     registry = ToolRegistry(include_model_tools=True)
     base = next(spec for spec in registry.specs(world.context) if spec.name == "project_get")
@@ -419,6 +438,7 @@ async def test_tool_result_budgets_are_frozen_per_read_type(world: World) -> Non
     specs = {spec.name: spec for spec in registry.specs(context)}
     assert specs["project_get"].max_result_bytes == 8192
     assert specs["history_search"].max_result_bytes == 16384
+    assert specs["director_history_read"].max_result_bytes == 16384
     assert specs["knowledge_search"].max_result_bytes == 24576
     assert specs["knowledge_search"].timeout_ms == 15000
     snapshot = [spec.model_dump(mode="json") for spec in specs.values()]
