@@ -18,6 +18,22 @@ from app.shared.story_provenance import (
 
 SOURCE_BASIS_VERSION: Final = "agent_source_basis_v1"
 SourceKind = Literal["research", "vision"]
+
+
+class MaterialRead(BaseModel):
+    """A reference to a journaled page, never another copy of its contents."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    origin_turn_id: UUID
+    call_id: str = Field(min_length=1, max_length=200)
+    result_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def _material_key(ref: MaterialRead) -> tuple[UUID, str]:
+    return ref.origin_turn_id, ref.call_id
+
+
 class AgentSourceOrigin(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -51,10 +67,13 @@ class AgentSourceBasis(BaseModel):
     asset_reads: tuple[AssetSourceRead, ...] = Field(
         default=(), max_length=128, exclude_if=lambda ids: not ids,
     )
+    material_reads: tuple[MaterialRead, ...] = Field(
+        default=(), max_length=128, exclude_if=lambda refs: not refs,
+    )
 
     @property
     def has_sources(self) -> bool:
-        return bool(self.origins or self.library_refs or self.asset_reads)
+        return bool(self.origins or self.library_refs or self.asset_reads or self.material_reads)
 
     def includes_library_reference(self, ref: LibraryReference) -> bool:
         return any(current.same_source(ref) for current in self.library_refs)
@@ -69,6 +88,9 @@ class AgentSourceBasis(BaseModel):
             raise ValueError("Library references must be unique and in canonical order")
         if self.asset_reads != tuple(sorted(set(self.asset_reads), key=asset_source_key)):
             raise ValueError("Asset reads must be unique and in canonical order")
+        pages = [_material_key(ref) for ref in self.material_reads]
+        if pages != sorted(set(pages)):
+            raise ValueError("Material reads must be unique and in canonical order")
         hashes: dict[tuple[UUID, SourceKind], str] = {}
         for source in self.origins:
             if hashes.setdefault((source.turn_id, source.kind), source.snapshot_hash) != (
@@ -98,8 +120,10 @@ def merge_source_bases(*bases: AgentSourceBasis) -> AgentSourceBasis:
     origins: dict[tuple[UUID, SourceKind, str], AgentSourceOrigin] = {}
     library: dict[tuple[str, str, UUID, UUID, str], LibraryReference] = {}
     assets: set[AssetSourceRead] = set()
+    materials: set[MaterialRead] = set()
     for basis in bases:
         assets.update(basis.asset_reads)
+        materials.update(basis.material_reads)
         for source in basis.origins:
             key = _source_key(source)
             if key in origins and origins[key] != source:
@@ -117,6 +141,7 @@ def merge_source_bases(*bases: AgentSourceBasis) -> AgentSourceBasis:
             origins=tuple(origins[key] for key in sorted(origins)),
             library_refs=tuple(library[ref_key] for ref_key in sorted(library)),
             asset_reads=tuple(sorted(assets, key=asset_source_key)),
+            material_reads=tuple(sorted(materials, key=_material_key)),
         )
     except ValidationError as exc:
         raise _unproven() from exc

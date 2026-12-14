@@ -24,9 +24,10 @@ from app.director.agent_audit import AgentToolAudit, result_fingerprint
 from app.director.agent_history import load_agent_history
 from app.director.agent_paging import digest, encoded
 from app.director.agent_proposals import DeliveryPlanProposalInput
-from app.director.agent_sources import AgentSourceBasis
+from app.director.agent_source_basis import MaterialRead
+from app.director.agent_sources import AgentSourceBasis, merge_source_bases, require_source_basis
 from app.director.agent_tools import ToolExecutor, _Definition
-from app.director.assistant_models import DirectorMessage
+from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.film_materials import require_film_materials_page
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ValidationAppError
@@ -319,6 +320,56 @@ async def test_changed_private_facts_forbid_old_pages_even_without_project_bump(
             await require_film_materials_page(
                 session, project=project, actor_id=w.context.actor_id, data=first.data,
             )
+
+
+async def test_recalled_materials_recheck_the_journal_and_actual_destination(planning):
+    w = planning
+    ctx = w.context
+    await _private(w, 2)
+    page = await _journal(w, {"limit": 1}, 1)
+    external = ctx.model_copy(update={"external_materials": True})
+    hidden = await _read(w, {}, context=external)
+    assert hidden.ok and hidden.data["items"] == []
+    changed = await _read(w, {"cursor": page["next_cursor"], "limit": 1}, context=external)
+    assert not changed.ok and changed.error.code == "ContextStale"
+    async with w.factory() as session:
+        row = await session.scalar(select(DirectorToolCall).where(
+            DirectorToolCall.turn_id == ctx.turn_id,
+        ))
+        ref = MaterialRead(origin_turn_id=ctx.turn_id, call_id=row.call_id,
+                           result_hash=row.result["result_hash"])
+    basis = AgentSourceBasis(material_reads=(ref,))
+    assert basis.has_sources and merge_source_bases(basis, basis) == basis
+
+    async def check(scope=basis, *, outbound=False):
+        async with w.factory() as session:
+            await require_source_basis(
+                session, basis=scope, project=await session.get(Project, ctx.project_id),
+                actor_id=ctx.actor_id, thread_id=ctx.thread_id, model_resolution={},
+                library_uses=frozenset(
+                    {"research", "external_processing"} if outbound else {"research"},
+                ),
+            )
+
+    await check()
+    with pytest.raises(ValidationAppError, match="许可已变化"):
+        await check(outbound=True)
+    with pytest.raises(ValidationAppError, match="许可已变化"):
+        unknown = ref.model_copy(update={"call_id": "unknown"})
+        await check(AgentSourceBasis(material_reads=(unknown,)))
+    for index in (2, 1):
+        async with w.factory() as session:
+            item = await session.scalar(select(Asset).where(
+                Asset.project_id == ctx.project_id, Asset.name == f"私有{index}",
+            ))
+            item.allow_ai = False
+            item.ai_permission_revision += 1
+            await session.commit()
+        if index == 2:
+            await check()
+        else:
+            with pytest.raises(ValidationAppError, match="许可已变化"):
+                await check()
 
 
 async def test_empty_creation_batch_advances_to_the_next_raw_member(planning):

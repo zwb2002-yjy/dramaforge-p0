@@ -471,7 +471,8 @@ class ContextAssembler:
             query = select(DirectorToolCall).where(
                 DirectorToolCall.turn_id == turn.id, DirectorToolCall.project_id == project.id,
                 DirectorToolCall.tool_name.in_(
-                    FORMAL_STORY_READ_TOOLS | LIBRARY_TOOLS | ASSET_READ_TOOLS | {"history_search"}
+                    FORMAL_STORY_READ_TOOLS | LIBRARY_TOOLS | ASSET_READ_TOOLS
+                    | {"history_search", "director_history_read", "film_materials_list"}
                 ),
                 DirectorToolCall.status == "completed",
             ).order_by(DirectorToolCall.id).execution_options(yield_per=32)
@@ -490,6 +491,7 @@ class ContextAssembler:
                             for ref in read_basis.library_refs
                         )
                         or any(asset not in basis.asset_reads for asset in read_basis.asset_reads)
+                        or not set(read_basis.material_reads).issubset(basis.material_reads)
                     ):
                         raise self._sources.unproven_tool_source()
             finally:

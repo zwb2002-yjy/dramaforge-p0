@@ -19,6 +19,7 @@ from app.director.agent_harness import (
     AgentHalt,
 )
 from app.director.agent_sessions import AgentSessions
+from app.director.agent_source_basis import MaterialRead
 from app.director.agent_sources import (
     AgentSourceBasis,
     formal_story_source_basis,
@@ -121,6 +122,10 @@ class TurnSources:
         basis = read_source_basis(record.get("source_basis"))
         if not set(asset_reads(name, receipt, turn_id=turn.id)).issubset(basis.asset_reads):
             raise self.unproven_tool_source()
+        if name == "film_materials_list" and MaterialRead(
+            origin_turn_id=turn.id, call_id=call_id, result_hash=receipt["result_hash"],
+        ) not in basis.material_reads:
+            raise self.unproven_tool_source()
         if name not in FORMAL_STORY_READ_TOOLS:
             return basis
         data, versions = receipt.get("data"), receipt.get("observed_versions")
@@ -167,6 +172,7 @@ class TurnSources:
             any(origin not in basis.origins for origin in recorded.origins)
             or any(not basis.includes_library_reference(ref) for ref in recorded.library_refs)
             or any(asset not in basis.asset_reads for asset in recorded.asset_reads)
+            or not set(recorded.material_reads).issubset(basis.material_reads)
         ):
             raise self.unproven_tool_source()
         return basis

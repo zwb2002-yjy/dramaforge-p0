@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
@@ -16,6 +17,7 @@ from app.assets.models import Asset
 from app.assets.private_edit_media import list_private_edit_media, read_private_edit_media
 from app.assets.public_assets import ProjectPublicAssetLinkService, PublicAssetService
 from app.assets.public_edit_media import read_public_edit_media
+from app.assets.source_use import vision_source_revisions
 from app.assets.vision_public import public_visual_source
 from app.director.agent_paging import (
     PageChanged,
@@ -29,6 +31,9 @@ from app.director.agent_paging import (
 )
 from app.shared.errors import NotFoundError, ValidationAppError
 from app.shared.vision import PublicVisionInput
+
+if TYPE_CHECKING:
+    from app.director.agent_source_basis import MaterialRead
 
 
 class FilmMaterialsInput(BaseModel):
@@ -46,6 +51,7 @@ class FilmMaterialsRead(BaseModel):
     end: int
     total: int
     revision: str
+    page_hash: str
     has_more: bool
     next_cursor: str | None
 
@@ -54,7 +60,9 @@ class FilmMaterialsRead(BaseModel):
 type _Member = tuple[dict[str, JsonValue], object]
 
 
-async def _private(session: AsyncSession, project_id: UUID) -> AsyncIterator[_Member]:
+async def _private(
+    session: AsyncSession, project_id: UUID, *, external: bool,
+) -> AsyncIterator[_Member]:
     cursor = None
     while True:
         # The edit list applies creation permission BEFORE returning the visible rows.
@@ -80,6 +88,10 @@ async def _private(session: AsyncSession, project_id: UUID) -> AsyncIterator[_Me
                         media_kinds=("image", "video"), purpose="export",
                         asset_id=item.asset_id, version_id=item.asset_version_id,
                     )
+                    if external:
+                        await vision_source_revisions(
+                            session, project_id=project_id, artifact_ids=[media.artifact.id],
+                        )
                 except ValidationAppError:
                     continue
                 if media.artifact.id != item.artifact_id:
@@ -106,7 +118,9 @@ async def _private(session: AsyncSession, project_id: UUID) -> AsyncIterator[_Me
         cursor = page.next_cursor
 
 
-async def _public(session: AsyncSession, project_id: UUID, actor: User) -> AsyncIterator[_Member]:
+async def _public(
+    session: AsyncSession, project_id: UUID, actor: User, *, external: bool,
+) -> AsyncIterator[_Member]:
     links = ProjectPublicAssetLinkService(session, actor=actor, project_id=project_id)
     library = PublicAssetService(session, actor=actor)
     offset = 0
@@ -139,9 +153,9 @@ async def _public(session: AsyncSession, project_id: UUID, actor: User) -> Async
                             kind="public_asset", public_asset_link_id=link.id,
                             publication_item_id=member.id,
                             expected_content_hash=creation.content_hash,
-                        ), preview=True,
+                        ), preview=not external, lock=external,
                     )
-                except NotFoundError:
+                except (NotFoundError, ValidationAppError):
                     continue
                 if not (
                     creation.id == export.id == visible.id
@@ -167,46 +181,58 @@ async def _public(session: AsyncSession, project_id: UUID, actor: User) -> Async
             raise PageChanged
 
 
-async def _window(
-    session: AsyncSession, project: Project, actor_id: UUID, start: int, limit: int,
-) -> tuple[list[dict[str, JsonValue]], int, str]:
+async def _members(
+    session: AsyncSession, project: Project, actor_id: UUID, *, external: bool,
+) -> AsyncIterator[_Member]:
     actor = await session.get(User, actor_id)
     if actor is None or not actor.is_active:
         raise NotFoundError("Director actor is unavailable")
+    async for member in _private(session, project.id, external=external):
+        yield member
+    async for member in _public(session, project.id, actor, external=external):
+        yield member
+
+
+async def _window(
+    session: AsyncSession, project: Project, actor_id: UUID, start: int, limit: int,
+    *, external: bool,
+) -> tuple[list[_Member], int, str]:
     # Project.version alone does not change on link, adoption or declaration changes.
     # Fold the ordered, authorized projection in batches. Retain at most one result page.
     fingerprint = hashlib.sha256(encoded([
         "film-materials-v1:private-reference-id,link-created-id,member-created-id",
         str(project.workspace_id), str(project.id), project.version,
         project.allow_external_cloud, project.external_cloud_revision,
-        str(actor.id), actor.version,
+        str(actor_id), external,
     ]))
-    rows: list[dict[str, JsonValue]] = []
+    rows: list[_Member] = []
     total = 0
-    for source in (_private(session, project.id), _public(session, project.id, actor)):
-        async for item, authority in source:
-            fingerprint.update(encoded([item, authority]))
-            if start <= total < start + limit:
-                rows.append(item)
-            total += 1
+    async for member in _members(session, project, actor_id, external=external):
+        fingerprint.update(encoded(member))
+        if start <= total < start + limit:
+            rows.append(member)
+        total += 1
     return rows, total, fingerprint.hexdigest()
 
 
 async def read_film_materials(
     session: AsyncSession, *, project: Project, actor_id: UUID, scope: str,
-    request: FilmMaterialsInput, fits: PageFits,
+    request: FilmMaterialsInput, fits: PageFits, external: bool = False,
 ) -> FilmMaterialsRead:
     """Return a zero-based, half-open page of whole, currently authorized sources."""
     # The untrusted hint only controls which bounded slice is held, never a DB offset or grant.
     start = int(request.cursor.split(":")[1]) if request.cursor else 0
-    rows, total, revision = await _window(session, project, actor_id, start, request.limit)
+    rows, total, revision = await _window(
+        session, project, actor_id, start, request.limit, external=external,
+    )
     binding = digest([scope, request.limit, revision])
     if position(request.cursor, binding) != (start, 0) or (request.cursor and not rows):
         raise PageChanged
     while True:
         end = start + len(rows)
         page = FilmMaterialsRead(
-            items=rows, start=start, end=end, total=total, revision=revision, has_more=end < total,
+            items=[item for item, _ in rows], page_hash=digest(rows),
+            start=start, end=end, total=total, revision=revision, has_more=end < total,
             next_cursor=continuation(binding, end) if end < total else None,
         )
         if fits(page):
@@ -218,6 +244,7 @@ async def read_film_materials(
 
 async def require_film_materials_page(
     session: AsyncSession, *, project: Project, actor_id: UUID, data: object,
+    external: bool = False,
 ) -> None:
     """Recheck a journaled page before reuse. The journal owns call identity and result hash."""
     try:
@@ -228,11 +255,69 @@ async def require_film_materials_page(
             project.id, actor_id, workspace_id=project.workspace_id,
         )
         rows, total, revision = await _window(
-            session, authorized, actor_id, page.start, len(page.items),
+            session, authorized, actor_id, page.start, len(page.items), external=external,
         )
-        if (rows, total, revision) != (page.items, page.total, page.revision):
+        if (
+            ([item for item, _ in rows], total, revision) != (page.items, page.total, page.revision)
+            or digest(rows) != page.page_hash
+        ):
             raise PageChanged
     except (PageChanged, ValidationError) as exc:
+        raise ValidationAppError(
+            "素材内容或许可已变化，请重新读取。", details={"code": "CONTEXT_STALE"},
+        ) from exc
+
+
+async def require_material_reads(
+    session: AsyncSession, *, project: Project, actor_id: UUID, reads: tuple[MaterialRead, ...],
+    external: bool,
+) -> None:
+    """Check only the members actually sent. A new, unrelated asset is not a revocation."""
+    from app.director.agent_audit import result_fingerprint
+    from app.director.assistant_models import DirectorToolCall
+    from app.director.turn_models import DirectorTurn
+
+    try:
+        authorized = await ProjectAccessGuard(session).project(
+            project.id, actor_id, workspace_id=project.workspace_id,
+        )
+        records = await session.execute(select(
+            DirectorToolCall.turn_id, DirectorToolCall.call_id, DirectorToolCall.result,
+        ).join(DirectorTurn, DirectorTurn.id == DirectorToolCall.turn_id).where(
+            DirectorToolCall.project_id == authorized.id, DirectorTurn.project_id == authorized.id,
+            DirectorTurn.workspace_id == authorized.workspace_id, DirectorTurn.actor_id == actor_id,
+            DirectorTurn.turn_kind == "agent", DirectorToolCall.tool_name == "film_materials_list",
+            DirectorToolCall.turn_id.in_({ref.origin_turn_id for ref in reads}),
+            DirectorToolCall.call_id.in_({ref.call_id for ref in reads}),
+            DirectorToolCall.status == "completed",
+        ))
+        receipts = {(turn_id, key): result for turn_id, key, result in records}
+        pages = []
+        needed: set[str] = set()
+        for ref in reads:
+            receipt = receipts.get((ref.origin_turn_id, ref.call_id))
+            if (
+                not isinstance(receipt, dict) or receipt.get("ok") is not True
+                or receipt.get("call_id") != ref.call_id
+                or receipt.get("result_hash") != ref.result_hash
+                or result_fingerprint(receipt) != ref.result_hash
+            ):
+                raise PageChanged
+            page = FilmMaterialsRead.model_validate(receipt.get("data"))
+            pages.append(page)
+            needed.update(digest(item) for item in page.items)
+        current: dict[str, _Member] = {}
+        if needed:
+            async for member in _members(session, authorized, actor_id, external=external):
+                key = digest(member[0])
+                if key in needed:
+                    current[key] = member
+                    if current.keys() == needed:
+                        break
+        for page in pages:
+            if digest([current[digest(item)] for item in page.items]) != page.page_hash:
+                raise PageChanged
+    except (KeyError, PageChanged, ValidationError) as exc:
         raise ValidationAppError(
             "素材内容或许可已变化，请重新读取。", details={"code": "CONTEXT_STALE"},
         ) from exc

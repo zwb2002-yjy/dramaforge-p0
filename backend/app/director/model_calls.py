@@ -368,6 +368,7 @@ class AgentModelCalls:
                     ),
                     library_refs=sources.library_refs,
                     asset_reads=sources.asset_reads,
+                    material_reads=sources.material_reads,
                 )
                 source_admissions: list[dict[str, object]] = []
                 attached = AgentSourceBasis()

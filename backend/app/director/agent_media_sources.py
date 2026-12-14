@@ -36,6 +36,7 @@ from app.director.agent_source_basis import (
     read_source_basis,
 )
 from app.director.asset_sources import require_asset_reads
+from app.director.film_materials import require_material_reads
 from app.director.library_citations import validate_library_references
 from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.research_discussion import (
@@ -103,6 +104,11 @@ async def _origin_snapshots(
     frozen_render: bool = False,
 ) -> list[tuple[AgentSourceOrigin, dict[str, object]]]:
     await require_asset_reads(session, project.id, basis.asset_reads)
+    if basis.material_reads:
+        await require_material_reads(
+            session, project=project, actor_id=actor_id, reads=basis.material_reads,
+            external="external_processing" in library_uses,
+        )
     if basis.library_refs:
         await validate_library_references(
             session, actor_id=actor_id, workspace_id=project.workspace_id, project_id=project.id,

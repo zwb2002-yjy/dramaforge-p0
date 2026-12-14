@@ -86,8 +86,8 @@ async def _seed_film_projects() -> None:
             session.add(artifact)
             await session.flush()
             await SourceUseService(session, actor=actor, project=project).declare(
-                artifact_id=artifact.id, allowed_uses=["creation", "export"],
-                statement="合成测试色卡，许可制作和本地导出。",
+                artifact_id=artifact.id, allowed_uses=["creation", "export", "external_processing"],
+                statement="合成测试色卡，许可隔离测试上游处理、制作和本地导出。",
                 request_key="institution-film-still",
             )
             await AssetFromArtifactService(session).create_with_receipt(

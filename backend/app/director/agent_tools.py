@@ -171,6 +171,7 @@ class ToolContext(_Strict):
     goal_planning: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     goal_revision: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     typed_result_limits: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+    external_materials: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
 
 
 class GoalFilmPlanInput(_Strict):
@@ -973,6 +974,9 @@ class ToolExecutor:
                     exclude={
                         "turn_id",
                         "goal_planning",
+                        "goal_revision",
+                        "typed_result_limits",
+                        "external_materials",
                         "thread_id",
                         "deadline",
                     }
@@ -1101,7 +1105,7 @@ class ToolExecutor:
                 if isinstance(inputs, FilmMaterialsInput):
                     return await read_film_materials(
                         session, project=project, actor_id=context.actor_id, scope=page_scope,
-                        request=inputs, fits=fits,
+                        request=inputs, fits=fits, external=context.external_materials,
                     )
                 try:
                     if self._history_reader is None:
@@ -1118,7 +1122,8 @@ class ToolExecutor:
                 except AgentHistoryInvalid as exc:
                     raise PageChanged from exc
                 return history_page(
-                    history, thread_id=context.thread_id, request=inputs, scope=page_scope, fits=fits,
+                    history, thread_id=context.thread_id, request=inputs,
+                    scope=page_scope, fits=fits,
                 )
             if isinstance(inputs, CreativeMethodInput):
                 return self._skill_method(inputs)
