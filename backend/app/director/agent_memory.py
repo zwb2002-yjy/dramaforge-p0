@@ -74,6 +74,9 @@ __all__ = [
 ]
 
 
+_INHERITABLE_KINDS = frozenset({"preference", "constraint", "rejection"})
+
+
 def _fits(entries: tuple[MemoryEntry, ...]) -> bool:
     return len(entries) <= 16 and len(_json([
         item.visible_note() for item in entries
@@ -142,7 +145,7 @@ async def select_memory(
                 model_resolution=model_resolution,
             )
             inherited.extend(item for item in notes.entries if (
-                item.kind in {"preference", "constraint", "rejection"}
+                item.kind in _INHERITABLE_KINDS
                 and not item.sources.has_sources and all(r.role == "user" for r in item.roots)
                 and item.scope_type and chain.path.get(item.scope_type) == item.scope_entity_id
             ))
@@ -163,9 +166,7 @@ async def select_memory(
             return True
         if not item.scope_type or focus.path.get(item.scope_type) != item.scope_entity_id:
             return False
-        return item.scope_type == focus.leaf or item.kind in {
-            "preference", "constraint", "rejection", "accepted_discussion",
-        }
+        return item.scope_type == focus.leaf or item.kind in _INHERITABLE_KINDS
 
     candidates = [*inherited, *(i for i in local.entries if applies(i))]
     stale = [i for i in local.stale_entries if applies(i)]

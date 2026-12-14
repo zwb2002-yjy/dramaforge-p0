@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from app.assets.models import Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
 from app.director.assistant_models import DirectorMessage
@@ -56,6 +57,50 @@ async def _recall(world, thread, query, *, ui=None):
     else:
         assert receipts["search"]["ok"] and receipts["search"]["data"]["hits"] == []
     return model
+
+
+async def test_accepted_discussion_stays_on_its_object_in_the_project_thread(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    async with world.factory() as session:
+        shot = await session.get(Shot, world.shot_id)
+        scene_ui = {"selected_refs": [{"kind": "scene", "id": shot.scene_id}]}
+    shot_ui = {"selected_refs": [{"kind": "shot", "id": world.shot_id}]}
+
+    suggestion = "可以用空桥作为转场。"
+    proposed = await submit(world, thread.id, AgentRequest(
+        content="给我一个转场建议", request_key="scene-suggest", ui_context=scene_ui,
+    ), model=ScriptedModel(AgentModelResponse(text=suggestion)))
+    assert proposed.status == "completed"
+    acceptance = "同意本场用这个建议"
+    accepted = await submit(world, thread.id, AgentRequest(
+        content=acceptance, request_key="scene-accept", ui_context=scene_ui,
+    ), model=ScriptedModel(_memory_reply("已记录本场的讨论决定。", [{
+        "kind": "accepted_discussion", "evidence": [
+            {"source": "h1", "quote": suggestion},
+            {"source": "current_user", "quote": acceptance},
+        ],
+    }])))
+    assert accepted.memory_status == "updated"
+    rule = "本场禁止苦情结尾"
+    assert (await _pin(world, thread, "scene-rule", rule, ui=scene_ui)).memory_status == "updated"
+
+    child = await _recall(world, thread, "空桥", ui=shot_ui)
+    assert [(note["kind"], note["quotes"]) for note in _visible_memory(child)["items"]] == [
+        ("constraint", [rule]),
+    ]
+    assert all(suggestion not in m.content and acceptance not in m.content
+               for call in child.calls for m in call["messages"])
+
+    same_object = ScriptedModel(AgentModelResponse(text="继续讨论本场。"))
+    result = await submit(world, thread.id, AgentRequest(
+        content="回看本场决定", request_key="scene-revisit", ui_context=scene_ui,
+    ), model=same_object)
+    assert result.status == "completed"
+    assert [(note["kind"], note["quotes"]) for note in _visible_memory(same_object)["items"]] == [
+        ("accepted_discussion", [suggestion, acceptance]),
+        ("constraint", [rule]),
+    ]
 
 
 @pytest.mark.parametrize("origin", ["current_answer", "h1"])

@@ -618,7 +618,8 @@ class AgentModelCalls:
                     not sources.has_sources
                     and PERSONAL_SKILL_VERSION not in turn.intent_snapshot
                     and isinstance(memory, dict)
-                    and not memory.get("inherited_ids")
+                    # Active notes include local and inherited dependencies.
+                    and not memory.get("active_ids")
                 ),
             )
 

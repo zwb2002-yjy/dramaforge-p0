@@ -10,10 +10,12 @@ from uuid import UUID, uuid4
 import pytest
 from app.access.models import Workspace
 from app.api.v1 import events
+from app.assets.models import Shot
 from app.contracts.agent import AgentModelResponse
 from app.director import stream_emitter
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
 from app.director.assistant_models import DirectorMessage, DirectorThread
+from app.director.invocation_models import DirectorInvocation
 from app.director.personal_skill import DirectorPersonalSkillSave
 from app.director.research_discussion import ResearchDiscussionRef
 from app.director.stream_emitter import TurnStreamEmitter, TurnStreamScope
@@ -27,6 +29,7 @@ from tests.unit.test_director_agent_service import (
     _memory_reply,
     _note,
     _selected_research_fixture,
+    _visible_memory,
     accept_turn,
     submit,
 )
@@ -47,7 +50,7 @@ class _Redis:
             self.first_delta.set()
 
 
-@pytest.mark.parametrize("context", ["plain", "inherited", "skill", "research"])
+@pytest.mark.parametrize("context", ["plain", "local", "inherited", "skill", "research"])
 async def test_live_model_text_requires_unrestricted_inputs(agent_world, monkeypatch, context):
     world = agent_world
     service = world.service
@@ -71,6 +74,18 @@ async def test_live_model_text_requires_unrestricted_inputs(agent_world, monkeyp
         thread = await service.open_thread(AgentThreadCreate(
             scope_type="shot", scope_entity_id=world.shot_id,
         ))
+    elif context == "local":
+        thread = await service.open_thread(AgentThreadCreate(
+            scope_type="shot", scope_entity_id=world.shot_id,
+        ))
+        quote = "这个镜头采用克制构图"
+        saved = await submit(world, thread.id, AgentRequest(
+            content=quote, request_key="save-local-style",
+            expected_versions={f"shot:{world.shot_id}": 1},
+        ), model=ScriptedModel(_memory_reply("已记下。", [
+            _note("preference", "current_user", quote),
+        ])))
+        assert saved.memory_status == "updated"
     elif context == "research":
         _selected_research_fixture(monkeypatch)
         research = ResearchDiscussionRef(
@@ -85,6 +100,15 @@ async def test_live_model_text_requires_unrestricted_inputs(agent_world, monkeyp
             response = await super().generate(**kwargs)
             if context == "skill":
                 await service.update_personal_creative_skill(expected_version=1)
+            if context == "local":
+                memory = _visible_memory(self)
+                assert [item["quotes"] for item in memory["items"]] == [[quote]]
+                assert memory["inherited_read_only"] == []
+                async with world.factory.begin() as session:
+                    turn = await session.get(DirectorTurn, kwargs["turn_id"])
+                    assert turn.transport_status == "submission_started"
+                    shot = await session.get(Shot, world.shot_id)
+                    shot.version += 1
             await kwargs["on_answer_delta"](response.text)
             if context == "plain":
                 # The user must see unrestricted text while the provider is still running.
@@ -103,7 +127,14 @@ async def test_live_model_text_requires_unrestricted_inputs(agent_world, monkeyp
     )
     await stream.notify_changed()
     assert len(model.calls) == 1
-    assert result.status == ("stale" if context == "skill" else "completed")
+    assert result.status == ("stale" if context in {"local", "skill"} else "completed")
+    if context == "local":
+        assert result.stop_reason == "context_stale" and result.assistant_message_id is None
+        async with world.factory() as session:
+            invocation = await session.get(DirectorInvocation, model.calls[0]["invocation_id"])
+            assert invocation.status == "completed" and invocation.turn_id == accepted.turn_id
+            assert invocation.validated_output["text"] == answer
+            assert invocation.response_summary["context_metrics"]["ttfb_ms"] >= 0
     frames = [redis.frames.get_nowait() for _ in range(redis.frames.qsize())]
     assert frames[-1]["kind"] == "state_changed"
     deltas = [frame["text"] for frame in frames if frame["kind"] == "token_delta"]
