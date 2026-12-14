@@ -398,7 +398,8 @@ async def _check_story(world, ids, cast, tracks, last, document_id):
 
 
 async def _revision(world, shot_id):
-    goal = await film._command(world, "pause")
+    await film._command(world, "pause")
+    goal = await film._goal(world)
     assert goal["status"] == "paused" and goal["current_plan_id"] == world.original_plan["id"]
     base = {
         "kind": "accepted", "plan_id": world.original_plan["id"],
