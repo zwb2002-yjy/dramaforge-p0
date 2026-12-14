@@ -171,6 +171,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_quality_in_doc
 - LiteLLM 集成（固定 digest 官方 Proxy + 独立数据库、内核 namespace ACL、计数 Mock
   上游；覆盖重试覆盖、同名创建竞争、凭据覆盖、重定向及 metadata 拒绝，无外部 Provider 调用）。
 
+有状态依赖就绪后，Full 先执行一次 `image_pull`，拉取认证网关与 LiteLLM 阶段使用的三个
+第三方镜像（`auth-gateway-quality`、`litellm-quality`、`litellm-db-quality`）；此后的阶段一律以
+`--pull never` 启动，运行中不再重新解析可变标签，全新运行器也不会因本地缺少这些镜像而失败。
+拉取失败记为 `image_pull` 阶段失败并结束本次 Full，不回退到其他标签。质量输出生命周期测试
+断言该拉取位于第一个 `--pull never` 阶段之前。
+
 `scripts/check_litellm_runtime_contract.py` 对同一 synthetic quality stack 自动演练 Proxy
 DB 备份/恢复与 guard/Proxy namespace 重建，保留同一部署 ID、SALT 和上游请求计数证据。
 它只允许专属 quality 服务和合成管理 Key，所有数据库/Provider 请求仍在容器内执行；

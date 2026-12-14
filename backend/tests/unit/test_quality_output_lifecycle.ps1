@@ -976,6 +976,14 @@ try {
                 if (-not $match.Success -or $match.Index -le $position) { throw "${name}: missing or reordered stage $stage" }
                 $position = $match.Index
             }
+            # Stages that never pull need the third-party images fetched once, before them.
+            $pulls = [regex]::Matches($calls, 'compose [^\r\n]* pull [^\r\n]*')
+            $firstNever = [regex]::Match($calls, '--pull never')
+            if ($pulls.Count -ne 1 -or
+                $pulls[0].Value -notmatch ' pull auth-gateway-quality litellm-quality litellm-db-quality$' -or
+                -not $firstNever.Success -or $pulls[0].Index -gt $firstNever.Index) {
+                throw "${name}: third-party images were not fetched before the stages that never pull."
+            }
             # Another gate can re-point the shared `:local` tags mid-run. Each build
             # therefore also carries a tag unique to this run, dropped only at the end.
             foreach ($target in @('backend', 'frontend')) {

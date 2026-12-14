@@ -245,6 +245,11 @@ try {
     }
     Complete-FullStage 'stateful_ready' 0
 
+    # Every later stage starts with --pull never, so a mutable tag is never
+    # re-resolved mid-run. The third-party images those stages need are fetched
+    # once here: a fresh runner holds none of them.
+    Invoke-FullCompose 'image_pull' @('pull', 'auth-gateway-quality', 'litellm-quality', 'litellm-db-quality')
+
     # Backend publishes the OpenAPI contract into the shared contract directory.
     Invoke-FullCompose 'backend_quality' @('run', '--rm', '--no-deps', 'backend-quality')
 
