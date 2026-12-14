@@ -39,6 +39,7 @@ from app.providers.contracts.text import (
     TextGenerateRequest,
     TextToolCall,
     openai_chat_message,
+    supports_parallel_calls,
     text_request_hash,
 )
 from app.providers.errors import ProviderError
@@ -412,6 +413,15 @@ class LiteLLMModelAdapter:
         if request.tool_choice is not None:
             payload["tool_choice"] = request.tool_choice
         if request.parallel_tool_calls is not None:
+            if request.parallel_tool_calls and (
+                not request.tools
+                or not supports_parallel_calls(self.manifest.metadata.get("text_capabilities"))
+            ):
+                from app.providers.errors import InvalidOptionCombinationError
+
+                raise InvalidOptionCombinationError(
+                    "parallel calls require tools and an explicit connection capability"
+                )
             payload["parallel_tool_calls"] = request.parallel_tool_calls
         if request.response_format:
             payload["response_format"] = request.response_format

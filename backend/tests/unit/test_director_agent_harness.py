@@ -71,12 +71,27 @@ async def _allow() -> None:
 
 
 async def test_independent_reads_overlap_and_messages_keep_requested_order() -> None:
-    second_started = asyncio.Event()
+    ready = asyncio.Barrier(3)
+    release = [asyncio.Event() for _ in range(2)]
     completion_order: list[str] = []
+    progress = []
+
+    class Stream:
+        async def thinking(self, step):
+            pass
+
+        async def tool_call(self, step, name):
+            progress.append(step)
+
+        async def tool_result(self, step, name, *, ok):
+            assert ok
+            progress.append(-step)
+
     calls = [
         _call("project_get", "read-project"),
         _call("shot_get", "read-shot"),
-        _call("shot_prompt_propose", "propose"),
+        _call("assets_list", "read-assets"),
+        _call("scenes_list", "next-batch"),
     ]
     model = FakeModel([
         AgentModelResponse(tool_calls=calls),
@@ -84,25 +99,127 @@ async def test_independent_reads_overlap_and_messages_keep_requested_order() -> 
     ])
 
     async def tool(call: AgentToolCall, step: int) -> dict[str, Any]:
-        if call.call_id == "read-project":
-            async with asyncio.timeout(2):
-                await second_started.wait()
-        elif call.call_id == "read-shot":
-            second_started.set()
+        if step <= 3:
+            assert progress == [1, 2, 3]
+            await ready.wait()
+            if step < 3:
+                await release[step - 1].wait()
+            if step > 1:
+                release[step - 2].set()
         else:
-            assert completion_order == ["read-shot", "read-project"]
+            assert completion_order == ["read-assets", "read-shot", "read-project"]
         completion_order.append(call.call_id)
         return {"call_id": call.call_id, "ok": True, "data": {}}
 
     harness = DirectorAgentHarness(
         checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+        parallel_reads=frozenset(call.name for call in calls), stream=Stream(),
+    )
+    async with asyncio.timeout(3):
+        state = await harness.run(messages=_inputs(), checkpoint_key="parallel-read-order")
+    assert state["stop_reason"] == "completed"
+    assert progress == [1, 2, 3, -1, -2, -3, 4, -4]
+    assert [m.tool_call_id for m in model.inputs[1] if m.role == "tool"] == [
+        call.call_id for call in calls
+    ]
+
+
+@pytest.mark.parametrize("last", ["shot_prompt_propose", "history_search", "assets_list"])
+async def test_mixed_or_duplicate_message_keeps_even_leading_reads_serial(last):
+    calls = [
+        _call("project_get", "first"), _call("assets_list", "second", offset=2, limit=1),
+        _call("scenes_list", "third"), _call(last, "fourth", limit=1, offset=2),
+    ]
+    model = FakeModel([AgentModelResponse(tool_calls=calls), AgentModelResponse(text="done")])
+    events = []
+
+    async def tool(call, step):
+        events.append(step)
+        await asyncio.sleep(0)
+        events.append(-step)
+        return {"call_id": call.call_id, "ok": True, "data": {}}
+
+    state = await DirectorAgentHarness(
+        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+        parallel_reads=frozenset(call.name for call in calls),
+    ).run(messages=_inputs(), checkpoint_key="mixed-batch")
+    assert state["stop_reason"] == "completed"
+    assert events == [1, -1, 2, -2, 3, -3, 4, -4]
+
+
+@pytest.mark.parametrize(("failure", "reason"), [
+    ("ToolPermissionDenied", "permission_denied"), ("ContextStale", "context_stale"),
+    ("guard", "cancelled"), ("halt", "context_stale"), ("deadline", "deadline_exceeded"),
+])
+async def test_parallel_halt_withholds_batch_and_accounts_for_tail(failure, reason):
+    calls = [_call(name, f"r{i}") for i, name in enumerate((
+        "project_get", "scenes_list", "assets_list", "shot_get",
+    ))]
+    model = FakeModel([AgentModelResponse(tool_calls=calls)])
+    started = set()
+    clock = 0
+
+    async def guard():
+        if failure == "guard" and started:
+            raise AgentHalt("cancelled")
+
+    async def tool(call, step):
+        nonlocal clock
+        started.add(step)
+        if step == 2:
+            if failure == "halt":
+                raise AgentHalt("context_stale")
+            if failure == "deadline":
+                clock = 2
+            elif failure != "guard":
+                return {"ok": False, "error": {"code": failure}}
+        return {"ok": True, "data": {"text": "withheld-content"}}
+
+    state = await DirectorAgentHarness(
+        checkpointer=MemorySaver(), limits=AgentLimits(deadline_seconds=1), model=model,
+        tool=tool, guard=guard, parallel_reads=frozenset(call.name for call in calls),
+        clock=lambda: clock,
+    ).run(messages=_inputs(), checkpoint_key="halted-batch")
+    assert state["stop_reason"] == reason and len(model.inputs) == 1
+    assert started == {1, 2, 3} and state["tool_calls"] == 3
+    assert "withheld-content" not in json.dumps(state["messages"])
+    _paired(state["messages"])
+    receipts = [row for row in state["messages"] if row["role"] == "tool"]
+    assert [row["tool_call_id"] for row in receipts] == [call.call_id for call in calls]
+    assert [json.loads(row["content"])["execution_status"] for row in receipts] == [
+        "not_completed", "not_completed", "not_completed", "not_executed",
+    ]
+    assert state["halt_receipt"]["not_executed"] == 1
+    assert state["halt_receipt"]["not_completed"] == 3
+
+
+async def test_worker_cancellation_drains_parallel_reads_without_starting_tail():
+    calls = [_call(name, f"r{i}") for i, name in enumerate((
+        "project_get", "scenes_list", "assets_list", "shot_get",
+    ))]
+    model = FakeModel([AgentModelResponse(tool_calls=calls)])
+    ready = asyncio.Event()
+    started, closed = set(), set()
+
+    async def tool(call, step):
+        started.add(step)
+        if len(started) == 3:
+            ready.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            closed.add(step)
+
+    harness = DirectorAgentHarness(
+        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
         parallel_reads=frozenset(call.name for call in calls),
     )
-    state = await harness.run(messages=_inputs(), checkpoint_key="parallel-read-order")
-    assert state["stop_reason"] == "completed"
-    assert [message.tool_call_id for message in model.inputs[1] if message.role == "tool"] == [
-        "read-project", "read-shot", "propose",
-    ]
+    async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+        worker = group.create_task(harness.run(messages=_inputs(), checkpoint_key="cancel"))
+        await ready.wait()
+        worker.cancel()
+    assert worker.cancelled() and started == closed == {1, 2, 3}
+    assert len(model.inputs) == 1
 
 
 def _inputs(content: str = "读取当前项目后回答。") -> list[AgentMessage]:

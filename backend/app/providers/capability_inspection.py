@@ -17,6 +17,7 @@ from app.providers.catalog_publication import (
     catalog_new_create_blocker,
     effective_publication_lifecycle,
 )
+from app.providers.contracts.text import supports_parallel_calls
 from app.providers.knowledge_projection import (
     ModelKnowledgeRead,
     knowledge_for_model,
@@ -102,7 +103,10 @@ def inspect_manifest(
         controls.update({
             "tool_calling": "native",
             "tool_results": "native",
-            "parallel_calls": "unsupported",
+            "parallel_calls": (
+                "native" if supports_parallel_calls(manifest.metadata.get("text_capabilities"))
+                else "unsupported"
+            ),
             "structured_output": "native",
         })
     if not media:
@@ -147,6 +151,7 @@ def inspect_manifest(
                 },
                 **({"contract_profile": manifest.metadata["contract_profile"]}
                    if "contract_profile" in manifest.metadata else {}),
+                **({"parallel_calls": True} if controls["parallel_calls"] == "native" else {}),
             }
         ),
         catalog_lifecycle=effective_publication_lifecycle(

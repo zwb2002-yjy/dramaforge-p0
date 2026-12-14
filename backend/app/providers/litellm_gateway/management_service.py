@@ -215,6 +215,7 @@ class GatewayModelService:
             request_fingerprint=fingerprint,
             state="reserved",
             contract_profile=body.contract_profile,
+            parallel_calls=body.parallel_calls,
             context_budget=body.context_budget,
         )
         if connection is None:
@@ -309,6 +310,7 @@ class GatewayModelService:
             and info.get("df_connection_id") == str(connection.id)
             and info.get("df_config_hash") == reference.config_hash
             and info.get("df_contract_profile") == reference.contract_profile
+            and info.get("df_parallel_calls", False) is reference.parallel_calls
             and (
                 info.get("df_context_budget") == reference.context_budget.model_dump(mode="json")
                 or (
@@ -451,5 +453,6 @@ class GatewayModelService:
             deployment_id=reference.deployment_id,
             key_revision=reference.key_revision,
             contract_profile=reference.contract_profile,
+            parallel_calls=reference.parallel_calls,
             context_budget=reference.context_budget,
         )

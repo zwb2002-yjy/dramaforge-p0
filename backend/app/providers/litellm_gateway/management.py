@@ -6,12 +6,12 @@ import hashlib
 import ipaddress
 import json
 import re
-from typing import Any, Literal
+from typing import Any, Literal, Self
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from app.config import Settings
 from app.providers.contracts.text import TextContextContract
@@ -26,7 +26,19 @@ def is_managed_alias(value: str) -> bool:
 GatewayContractProfile = Literal["chat_text_v1", "chat_tools_v1", "chat_tools_vision_v1"]
 
 
-class GatewayModelWrite(BaseModel):
+class _GatewayToolContract(BaseModel):
+    contract_profile: GatewayContractProfile = "chat_text_v1"
+    # Omit the default so existing request fingerprints and revisions stay identical.
+    parallel_calls: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def require_tools_for_parallel_calls(self) -> Self:
+        if self.parallel_calls and self.contract_profile == "chat_text_v1":
+            raise ValueError("Parallel calls require a tool-result conversation contract")
+        return self
+
+
+class GatewayModelWrite(_GatewayToolContract):
     model_config = ConfigDict(extra="forbid")
 
     request_id: UUID
@@ -34,7 +46,6 @@ class GatewayModelWrite(BaseModel):
     base_url: str = Field(min_length=1, max_length=240)
     model_id: str = Field(min_length=1, max_length=160)
     api_key: SecretStr = Field(min_length=1, max_length=4096)
-    contract_profile: GatewayContractProfile = "chat_text_v1"
     context_budget: TextContextContract = Field(
         default_factory=TextContextContract,
         exclude_if=lambda value: value == TextContextContract(),
@@ -53,10 +64,11 @@ class GatewayConfigurationRead(BaseModel):
     deployment_id: UUID
     key_revision: int
     contract_profile: GatewayContractProfile
+    parallel_calls: bool = False
     context_budget: TextContextContract = Field(default_factory=TextContextContract)
 
 
-class GatewayReference(BaseModel):
+class GatewayReference(_GatewayToolContract):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     deployment_id: UUID
@@ -70,7 +82,6 @@ class GatewayReference(BaseModel):
     request_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     state: Literal["reserved", "submission_started", "ready", "unknown", "rejected"]
     operation: Literal["create", "rotate_key"] = "create"
-    contract_profile: GatewayContractProfile = "chat_text_v1"
     context_budget: TextContextContract = Field(
         default_factory=TextContextContract,
         exclude_if=lambda value: value == TextContextContract(),
@@ -87,6 +98,8 @@ class GatewayReference(BaseModel):
         }
         if self.context_budget.mode == "strict":
             result["context_budget_hash"] = self.context_budget.fingerprint()
+        if self.parallel_calls:
+            result["parallel_calls"] = True
         return result
 
 
@@ -231,6 +244,7 @@ class GatewayManagementClient:
                 "df_key_revision": 1,
                 "df_request_id": str(reference.request_id),
                 "df_contract_profile": reference.contract_profile,
+                **({"df_parallel_calls": True} if reference.parallel_calls else {}),
                 "df_context_budget": reference.context_budget.model_dump(mode="json"),
             },
         }
