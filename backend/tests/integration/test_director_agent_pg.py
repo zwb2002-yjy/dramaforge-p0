@@ -6,7 +6,7 @@ import asyncio
 import importlib.util
 import json
 from collections.abc import AsyncIterator, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import perf_counter
@@ -18,6 +18,7 @@ from app.assets.knowledge import KnowledgeService
 from app.assets.knowledge_models import KnowledgeEntry
 from app.assets.models import Episode, Scene, Shot
 from app.assets.source_retrieval import SourceRetrieval
+from app.config import Settings
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_audit import AgentToolAudit
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate, AgentTurnResult
@@ -34,6 +35,7 @@ from app.director.assistant_models import DirectorMessage, DirectorThread, Direc
 from app.director.effect_metrics import percentile95
 from app.director.invocation_models import DirectorInvocation
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.runtime.checkpoint import scoped_checkpointer
 from app.director.runtime.models import DirectorRuntimeControl
 from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
@@ -48,7 +50,7 @@ from pg_support import (
     _sync_url,
 )
 from pg_support import pytestmark as pytestmark
-from sqlalchemy import create_engine, event, func, select
+from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import (
@@ -58,6 +60,12 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import Session
+from tests.unit.test_director_agent_service import (
+    ScriptedModel,
+    _memory_reply,
+    _note,
+    _visible_memory,
+)
 
 
 @dataclass(frozen=True)
@@ -569,6 +577,372 @@ async def _submit(
     )
 
 
+@pytest.fixture(scope="module")
+def memory_pg_settings(agent_database: AgentDatabase) -> Iterator[Settings]:
+    # The quality database creator owns the schema. Give the worker and the checkpoint
+    # store the same disposable, non-owner login for this module's isolated database.
+    dbname = agent_database.engine.url.database
+    assert dbname is not None
+    role = f"df_memory_{uuid4().hex}"
+    password = uuid4().hex
+    grants = (
+        "USAGE ON SCHEMA public, app, director_runtime_checkpoints",
+        "SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public",
+        "USAGE ON ALL SEQUENCES IN SCHEMA public",
+        "SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA director_runtime_checkpoints",
+    )
+    with agent_database.engine.begin() as connection:
+        connection.exec_driver_sql(
+            f"CREATE ROLE {role} LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT PASSWORD '{password}'"
+        )
+        for grant in grants:
+            connection.exec_driver_sql(f"GRANT {grant} TO {role}")
+    try:
+        target = _async_url(dbname).rsplit("@", 1)[-1]
+        yield Settings(database_url=f"postgresql+asyncpg://{role}:{password}@{target}")
+    finally:
+        with agent_database.engine.begin() as connection:
+            for grant in reversed(grants):
+                connection.exec_driver_sql(f"REVOKE {grant} FROM {role}")
+            connection.exec_driver_sql(f"DROP ROLE {role}")
+
+
+@pytest.fixture
+async def memory_runtime(agent_runtime, memory_pg_settings) -> AsyncIterator[AgentRuntime]:
+    engine = create_async_engine(memory_pg_settings.database_url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with factory() as session:
+            assert await session.scalar(text("""
+                SELECT NOT r.rolsuper AND NOT r.rolbypassrls AND r.oid <> d.datdba
+                   AND r.oid <> (SELECT relowner FROM pg_class
+                                  WHERE oid = 'public.director_turns'::regclass)
+                  FROM pg_roles r, pg_database d
+                 WHERE r.rolname = current_user AND d.datname = current_database()
+            """)) is True
+        yield replace(agent_runtime, engine=engine, factory=factory)
+    finally:
+        await engine.dispose()
+
+
+_FILM_RULE = "全片禁用钟楼航拍"
+_NEW_RULE = "全片改为禁用俯拍水面"
+
+
+async def _inherit_film_rule(runtime: AgentRuntime):
+    shot_id = _seed_proposal_shot(runtime)
+    service = runtime.service()
+    child = await service.open_thread(AgentThreadCreate(scope_type="shot", scope_entity_id=shot_id))
+    result = await _submit(service, runtime.thread_id, AgentRequest(
+        content=_FILM_RULE, request_key="pin-rule",
+        ui_context={"selected_refs": [{"kind": "shot", "id": shot_id}]},
+    ), model=ScriptedModel(_memory_reply("已记下", [
+        _note("constraint", "current_user", _FILM_RULE),
+    ])))
+    assert result.status == "completed" and result.memory_status == "updated"
+    [rule] = (await service.read_thread(runtime.thread_id))["memory"].items
+    assert (rule.status, rule.scope_type, rule.scope_entity_id) == (
+        "active", "project", runtime.project_id,
+    )
+    assert rule.source_thread_id == runtime.thread_id and rule.quotes == [_FILM_RULE]
+    return child.id, rule
+
+
+async def _change_film_rule(runtime: AgentRuntime, item_id: str, change: str) -> None:
+    if change == "forget":
+        wording = "忘记钟楼的限制"
+        response = _memory_reply("已忘记", forget=[{
+            "item_id": item_id, "evidence": {"source": "current_user", "quote": wording},
+        }])
+    else:
+        wording = _NEW_RULE
+        response = _memory_reply("已替换", [
+            _note("constraint", "current_user", wording, replaces=[item_id]),
+        ])
+    result = await _submit(runtime.service(), runtime.thread_id, AgentRequest(
+        content=wording, request_key=f"parent-{change}",
+    ), model=ScriptedModel(response))
+    assert result.status == "completed" and result.memory_status == "updated"
+
+
+def _read_response(tool: str, call_id: str, **arguments) -> AgentModelResponse:
+    return AgentModelResponse(tool_calls=[
+        AgentToolCall(name=tool, call_id=call_id, arguments=arguments),
+    ])
+
+
+async def _assert_fenced(runtime, turn_id, result, *, calls, reads):
+    assert result.status == "stale" and result.stop_reason == "context_stale"
+    assert not result.assistant_message_id and not result.proposal_ids
+    async with runtime.factory() as session:
+        turn = await session.get(DirectorTurn, turn_id)
+        assert turn.status == "stale" and "assistant_message_id" not in turn.output_snapshot
+        assert await session.scalar(select(func.count(DirectorMessage.id)).where(
+            DirectorMessage.turn_id == turn_id, DirectorMessage.role == "assistant",
+        )) == 0
+        for record, count in ((DirectorInvocation, calls), (DirectorToolCall, reads)):
+            statuses = list(await session.scalars(select(record.status).where(
+                record.turn_id == turn_id,
+            )))
+            assert statuses == ["completed"] * count
+
+
+@pytest.mark.parametrize(("boundary", "change"), [
+    ("accepted", "replace"), ("inflight", "forget"), ("read", "replace"),
+])
+async def test_inherited_rule_change_fences_shot_turn(
+    memory_runtime, monkeypatch, boundary, change,
+):
+    runtime = memory_runtime
+    child, rule = await _inherit_film_rule(runtime)
+    ready, release = asyncio.Event(), asyncio.Event()
+
+    class ChildModel(ScriptedModel):
+        async def generate(self, **kwargs):
+            answer = await super().generate(**kwargs)
+            if boundary == "inflight":
+                ready.set()
+                await release.wait()
+            return answer
+
+    if boundary == "read":
+        step = DirectorAgentHarness._tool_step
+
+        async def pause_after_commit(self, state):
+            result = await step(self, state)
+            ready.set()
+            await release.wait()
+            return result
+
+        monkeypatch.setattr(DirectorAgentHarness, "_tool_step", pause_after_commit)
+    late = AgentModelResponse(text=f"迟到的答复包含{_FILM_RULE}")
+    model = ChildModel(
+        _read_response("history_search", "read-rule", query="钟楼") if boundary == "read" else late,
+        late,
+    )
+    accepted, created = await runtime.service().accept(child, AgentRequest(
+        content="核对本镜限制", request_key="child-turn",
+    ), model=model)
+    assert created
+    async with runtime.factory() as session:
+        turn = await session.get(DirectorTurn, accepted.turn_id)
+        assert turn.intent_snapshot["conversation_memory_selection"]["inherited_ids"] == [rule.id]
+
+    async def execute():
+        return await runtime.service().execute_queued(
+            accepted.turn_id, model=model, checkpointer=MemorySaver(),
+        )
+
+    if boundary == "accepted":
+        await _change_film_rule(runtime, rule.id, change)
+        result = await execute()
+    else:
+        running = asyncio.create_task(execute())
+        try:
+            async with asyncio.timeout(20):
+                await ready.wait()
+                memory = _visible_memory(model)
+                assert memory["inherited_read_only"] == [rule.id]
+                [note] = memory["items"]
+                assert note["id"] == rule.id and note["quotes"] == [_FILM_RULE]
+                if boundary == "read":
+                    async with runtime.factory() as session:
+                        row = await session.scalar(select(DirectorToolCall).where(
+                            DirectorToolCall.turn_id == accepted.turn_id,
+                            DirectorToolCall.call_id == "read-rule",
+                        ))
+                        assert row.status == "completed" and row.result["ok"]
+                        [hit] = row.result["data"]["hits"]
+                        assert hit["excerpt"] == _FILM_RULE
+                        assert hit["scope_type"] == "project"
+                        assert hit["scope_entity_id"] == str(runtime.project_id)
+                        assert hit["source_thread_id"] == str(runtime.thread_id)
+                        assert hit["message_id"] == str(rule.evidence_message_ids[0])
+                await _change_film_rule(runtime, rule.id, change)
+                release.set()
+                result = await running
+        finally:
+            release.set()
+            await _cancel_pending(running)
+    # A fresh worker observing the stale turn cannot publish or resubmit it.
+    assert await execute() == result
+    assert len(model.calls) == (0 if boundary == "accepted" else 1)
+    await _assert_fenced(
+        runtime, accepted.turn_id, result, calls=len(model.calls), reads=int(boundary == "read"),
+    )
+    fresh = ScriptedModel(
+        _read_response("history_search", "search-again", query="钟楼"),
+        AgentModelResponse(text="已重新核对"),
+    )
+    followup = await _submit(runtime.service(), child, AgentRequest(
+        content="重新核对本镜要求", request_key="reread",
+    ), model=fresh)
+    assert followup.status == "completed" and len(fresh.calls) == 2
+    assert all(_FILM_RULE not in row.content for call in fresh.calls for row in call["messages"])
+    receipt = json.loads(fresh.calls[-1]["messages"][-1].content)
+    assert receipt["ok"] and receipt["data"]["hits"] == []
+    expected = [] if change == "forget" else [[_NEW_RULE]]
+    assert [note["quotes"] for note in _visible_memory(fresh)["items"]] == expected
+
+
+async def _halt_after_reads(runtime, settings, thread_id, *responses):
+    # A known refusal after completed reads is resumable with no ambiguous submission.
+    model = ScriptedModel(*responses, ValidationAppError("synthetic rejection", details={
+        "code": "DIRECTOR_AGENT_MODEL_FAILED", "provider_code": "quota_exhausted",
+    }))
+    service = runtime.service()
+    accepted, created = await service.accept(thread_id, AgentRequest(
+        content="查阅后继续讨论", request_key="checkpoint-source",
+    ), model=model)
+    assert created
+    async with scoped_checkpointer(settings, project_id=runtime.project_id) as saver:
+        halted = await service.execute_queued(accepted.turn_id, model=model, checkpointer=saver)
+    assert halted.stop_reason == "quota_exhausted" and len(model.calls) == len(responses) + 1
+    assert halted.halt_receipt and halted.halt_receipt.can_resume and halted.retry_candidate
+    return halted, model
+
+
+@pytest.mark.parametrize("when", ["before_retry", "before_restore"])
+async def test_forgotten_ancestor_cannot_return_from_checkpoint(
+    memory_runtime, memory_pg_settings, when,
+):
+    runtime = memory_runtime
+    child, rule = await _inherit_film_rule(runtime)
+    halted, source = await _halt_after_reads(
+        runtime, memory_pg_settings, child,
+        _read_response("history_search", "find-rule", query="钟楼"),
+    )
+    [hit] = json.loads(source.calls[-1]["messages"][-1].content)["data"]["hits"]
+    assert hit["excerpt"] == _FILM_RULE and hit["message_id"] == str(rule.evidence_message_ids[0])
+    resumed = ScriptedModel(AgentModelResponse(text="不应收到旧回执"))
+
+    async def retry():
+        return await runtime.service().retry_failed(
+            halted.turn_id, expected_revision=halted.version, request_key="checkpoint-retry",
+            model=resumed,
+        )
+
+    if when == "before_retry":
+        await _change_film_rule(runtime, rule.id, "forget")
+        with pytest.raises(ConflictError) as refusal:
+            await retry()
+        assert refusal.value.details["code"] == "CONTEXT_STALE"
+        assert refusal.value.details["request_accepted"] is False
+        async with runtime.factory() as session:
+            assert await session.scalar(select(DirectorTurn.id).where(
+                DirectorTurn.thread_id == child, DirectorTurn.request_key == "checkpoint-retry",
+            )) is None
+    else:
+        retry_turn, created = await retry()
+        assert created and retry_turn.turn_id != halted.turn_id
+        await _change_film_rule(runtime, rule.id, "forget")
+        async with scoped_checkpointer(memory_pg_settings, project_id=runtime.project_id) as saver:
+            result = await runtime.service().execute_queued(
+                retry_turn.turn_id, model=resumed, checkpointer=saver,
+            )
+        await _assert_fenced(runtime, retry_turn.turn_id, result, calls=0, reads=0)
+    assert not resumed.calls
+    async with runtime.factory() as session:
+        original = await session.get(DirectorTurn, halted.turn_id)
+        assert original.status == "failed" and original.revision == halted.version
+        assert await session.scalar(select(func.count(DirectorToolCall.id)).where(
+            DirectorToolCall.turn_id == halted.turn_id,
+        )) == 1
+
+
+@pytest.mark.parametrize("when", ["after_read", "inflight", "before_restore"])
+async def test_revoked_library_passage_never_reaches_another_model_call(
+    memory_runtime, memory_pg_settings, monkeypatch, when,
+):
+    runtime = memory_runtime
+    passage = "老桥修缮档案记载，隐蔽的燕尾榫上刻有松纹。"
+    async with runtime.factory.begin() as session:
+        actor = await session.get(User, runtime.actor_id)
+        receipt = await KnowledgeService(session, actor=actor).create_entry(
+            workspace_id=runtime.workspace_id, kind="summary", title="老桥修缮纪要",
+            body={"text": passage}, allowed_uses=None, public_source_notes=[], source_links=[],
+            operation="publish", request_key="checkpoint-library", allow_ai=True,
+        )
+
+    async def revoke(turn_id):
+        # Check a separately committed receipt, then change the original authorization.
+        async with runtime.factory.begin() as session:
+            row = await session.scalar(select(DirectorToolCall).where(
+                DirectorToolCall.turn_id == turn_id, DirectorToolCall.call_id == "lookup",
+            ))
+            assert row.status == "completed" and row.result["ok"]
+            [found] = row.result["data"]["items"]
+            assert found["text"] == passage
+            assert found["citation"]["doc_id"] == str(receipt.entry_id)
+            entry = await session.get(KnowledgeEntry, receipt.entry_id)
+            assert entry.allow_ai
+            entry.allow_ai = False
+
+    lookup = _read_response("knowledge_search", "lookup", query="老桥", scope="institution", top_k=1)
+    if when != "before_restore":
+        service = runtime.service()
+
+        class LibraryModel(ScriptedModel):
+            async def generate(self, **kwargs):
+                response = await super().generate(**kwargs)
+                if when == "inflight" and len(self.calls) == 2:
+                    await revoke(accepted.turn_id)
+                return response
+
+        model = LibraryModel(lookup, AgentModelResponse(text=f"根据资料，{passage}"))
+        accepted, created = await service.accept(runtime.thread_id, AgentRequest(
+            content="查阅老桥修缮档案", request_key="library-before-send",
+        ), model=model)
+        assert created
+        step = DirectorAgentHarness._tool_step
+
+        async def revoke_after_commit(self, state):
+            result = await step(self, state)
+            await revoke(accepted.turn_id)
+            return result
+
+        if when == "after_read":
+            monkeypatch.setattr(DirectorAgentHarness, "_tool_step", revoke_after_commit)
+        result = await service.execute_queued(
+            accepted.turn_id, model=model, checkpointer=MemorySaver(),
+        )
+        assert len(model.calls) == (1 if when == "after_read" else 2)
+        if when == "inflight":
+            assert passage in model.calls[1]["messages"][-1].content
+        await _assert_fenced(runtime, accepted.turn_id, result, calls=len(model.calls), reads=1)
+        return
+
+    halted, source = await _halt_after_reads(
+        runtime, memory_pg_settings, runtime.thread_id,
+        _read_response("project_get", "safe-project"), lookup,
+    )
+    assert passage in source.calls[-1]["messages"][-1].content
+    model = ScriptedModel(AgentModelResponse(text="仅根据当前仍然允许的项目回执继续。"))
+    retry, created = await runtime.service().retry_failed(
+        halted.turn_id, expected_revision=halted.version, request_key="library-restore",
+        model=model,
+    )
+    assert created
+    await revoke(halted.turn_id)
+    async with scoped_checkpointer(memory_pg_settings, project_id=runtime.project_id) as saver:
+        result = await runtime.service().execute_queued(
+            retry.turn_id, model=model, checkpointer=saver,
+        )
+    assert result.status == "completed" and len(model.calls) == 1
+    messages = model.calls[0]["messages"]
+    assert all(passage not in row.content for row in messages)
+    [safe] = json.loads(messages[0].content)["completed_reads"]
+    assert safe["tool"] == "project_get" and safe["result"]["id"] == str(runtime.project_id)
+    async with runtime.factory() as session:
+        assert await session.scalar(select(func.count(DirectorToolCall.id)).where(
+            DirectorToolCall.turn_id == retry.turn_id,
+        )) == 0
+        invocation = await session.scalar(select(DirectorInvocation).where(
+            DirectorInvocation.turn_id == retry.turn_id,
+        ))
+        assert not read_source_basis(invocation.request_snapshot["source_basis"]).library_refs
+
+
 async def test_history_search_recalls_chinese_transcript_outside_the_prompt(agent_runtime):
     runtime = agent_runtime
     service = runtime.service()
@@ -608,6 +982,8 @@ async def test_history_search_recalls_chinese_transcript_outside_the_prompt(agen
                 assert result["ok"], result
                 assert result["data"]["hits"] == [{
                     "turn_id": str(expected_turn), "message_id": str(expected_message),
+                    "source_thread_id": str(runtime.thread_id),
+                    "scope_type": None, "scope_entity_id": None,
                     "role": "user", "excerpt": "上一轮我否决了航拍镜头，请保留石桥原有拱洞。",
                     # A hit also says when its turn started.
                     "at": expected_at.astimezone(UTC).isoformat(),
