@@ -25,21 +25,29 @@ Harness、遥测与测试夹具拆分，集成候选为 `3159e504`，其验证�
 [DIRECTOR_RUNTIME](../DIRECTOR_RUNTIME.md) 与 [ARCHITECTURE_MAPPING](../ARCHITECTURE_MAPPING.md)。
 
 ## 验证状态与证据入口
-### Director 机构版当前源码候选 `codex/director-final` (`6fb5855c`)
+### Director 机构版当前源码候选 `codex/director-final` (`bb920028`)
 
-当前源码候选为 `6fb5855ceed66198c1f608aaaeafea5f6e110c49`，基于 `6a3cb51b`。范围记忆、受限问答与恢复、资料和素材续页、按连接声明的只读并行、首次使用讨论、单集对白改稿以及项目对话历史边界已整合。已核对现有并行候选，剩余分支成果均有祖先提交或等价补丁进入本候选。当前成果位于本地候选分支，日常集成与发布的身份分别按其实际提交核对。
+当前源码候选为 `bb920028`，基于 `6a3cb51b`。运行时修复位于 `6fb5855c`，`bb920028` 继续整合了灯会交付回归 `220128d7`。范围记忆、受限问答与恢复、资料和素材续页、按连接声明的只读并行、首次使用讨论、单集对白改稿以及项目对话历史边界已整合。已核对现有并行候选，剩余分支成果均有祖先提交或等价补丁进入本候选。当前成果位于本地候选分支，日常集成与发布的身份分别按其实际提交核对。
 
 本轮修复了浏览器夹具的轮次身份回执、记忆范围按钮尺寸和成片来源冻结。素材列表回执经哈希及成员许可重核后，冻结既有 `MediaContextSourceGrant`，供待确认方案和后续渲染使用。定向回归共 20 项通过，覆盖私有与公共素材的本地导出、冻结身份以及创作或导出许可撤回。
 
-- 同一源码候选的未过滤归档 Full 已执行，最终退出 75，结果为 `inconclusive`。结构、canonical/provider authority、架构、Ruff、mypy、API 生成、后端单测与 golden 3264 项、PG/Redis/MinIO 集成 333 项、迁移及 `alembic check`、媒体资源 16 项、认证网关 1 项和 LiteLLM 集成 45 项通过。摘要位于 `tmp/quality-contract/df-quality-6fb5855c-full-4d313d8623/summary.json`，总日志位于 `D:/dramaforge/tmp/director-1214-coord/director-final-full-6fb5855c.log`。
+- 运行时候选 `6fb5855c` 的未过滤归档 Full 已执行，最终退出 75，结果为 `inconclusive`。结构、canonical/provider authority、架构、Ruff、mypy、API 生成、后端单测与 golden 3264 项、PG/Redis/MinIO 集成 333 项、迁移及 `alembic check`、媒体资源 16 项、认证网关 1 项和 LiteLLM 集成 45 项通过。摘要位于 `tmp/quality-contract/df-quality-6fb5855c-full-4d313d8623/summary.json`，总日志位于 `D:/dramaforge/tmp/director-1214-coord/director-final-full-6fb5855c.log`。
 - 这次 Full 的前端组两次启动探测为 1424/1411 MiB，机构组两次入口探测为 1855/1875 MiB，均低于 2048 MiB 门槛，浏览器未启动。Full 起止提交均为上述 SHA，工作树起止均干净，镜像身份检查和资源回收通过，剩余容器、卷、网络均为 0。
-- 同一源码候选的 `complete-film.spec.ts` 专项退出 75。机构内网和低权数据库角色通过，首次进入机构服务时为 2142 MiB，浏览器启动前降至 541 MiB，重试入口为 948 MiB。摘要位于 `tmp/quality-contract/df-quality-6fb5855c-spec-64f450d357cb/summary.json`，清理退出 0。修复后的三类完整成片浏览器旅程仍待验证。
+- 运行时候选 `6fb5855c` 的 `complete-film.spec.ts` 专项退出 75。机构内网和低权数据库角色通过，首次进入机构服务时为 2142 MiB，浏览器启动前降至 541 MiB，重试入口为 948 MiB。摘要位于 `tmp/quality-contract/df-quality-6fb5855c-spec-64f450d357cb/summary.json`，清理退出 0。修复后的三类完整成片浏览器旅程仍待验证。
 - 前端源码候选 `2e40c0d4` 的完整单测 842 项通过，`director-agent`、`director-workbench`、`web-workbench` 共 22 条浏览器回归在禁用重试时通过。该候选 Full 中机构旅程 10 项通过，三类成片旅程失败于待确认方案出现前，轮次记录为 `permission_denied`。其原始失败摘要保留于 `tmp/quality-contract/df-quality-f33422b0c4244f11a01a2de25f1d1e27/summary.json`。后续 PG 复现定位到 `RENDER_CONTEXT_SOURCE_UNAVAILABLE`，本轮来源冻结修复已在新候选验证。旧的产品失败与新的环境阻断分别保留原结果。
 - 原候选 `70cdcbb7` 的 Full 摘要仍位于 `tmp/quality-contract/df-quality-70cdcbb7-full-d760b408/summary.json`，当次后端与集成阶段通过，浏览器受内存阻断。当前候选尚未取得一次完整 Full 通过记录。
 
-执行方案 F 仍有两项作品覆盖缺口。灯会日期表已覆盖解析失败、单文件修复与读回，两份日期冲突资料经用户纠正后进入正式剧本和 SRT 的完整链路尚缺证据。单集漫剧已覆盖结局否决、仅改指定角色对白、旧配音失效、原媒体可回读以及修订字幕交付。当前该样例导出为带字幕的静图成片，时间线无新配音，新配音续做及其与角色、字幕的成片一致性仍待完成。
+2026-12-15，`bb920028` 的灯会日期、单集对白与在制改稿三组 PG/Redis/MinIO 回归共 10 项通过，Alembic upgrade/check 通过。新增灯会回归的 Ruff 与源码结构检查通过。使用独立 Compose project `df-quality-director-722e001885`，后端质量镜像为 `sha256:34ed768b9687e3846845978b048e57ff669e742563066b0e1d899fbfe7607e20`。日志为 `D:/dramaforge/tmp/director-1214-coord/festival-integrated-bb920028.log`，结束后容器、卷、网络均为 0。
 
-Python 整锁依赖审计仍缺通过记录。PyPI 本轮返回锁定 `orjson 3.12.0` 与最新 `3.13.0` 均列出 PYSEC-2026-4403 至 4406，`fixed_in` 均为空，发布阻塞保留。成功读取的上游元数据保存在 `D:/dramaforge/tmp/director-1214-coord/orjson-upstream-current.json`。真实模型效果、作品观感、目标实例交接及发布按各自授权和验收要求继续推进。
+灯会旅程已覆盖两份日期冲突资料、用户纠正及宣传重点选择，正式 ScriptDocument 和 SRT 使用修订公告的正月十五，两份资料均保留来源边。原 MP4/SRT 交付后只修改片尾字幕再导出，原导出仍按原身份与哈希回读，媒体 Provider Create 为 0，两次本地 final_film.compose 成功。该结果来自真实隔离 API、PG、对象存储和 Worker 的合成回归，机构浏览器旅程仍待执行。
+
+`3aea7fa5` 于 2026-12-15 再次执行 `complete-film.spec.ts` 专项，机构内网与低权数据库检查通过。首次机构入口为 2995 MiB，服务启动后的浏览器前探测为 684 MiB，重试入口为 1026 MiB，仍未达到 2048 MiB 门槛。浏览器 0 项执行，退出 75，清理退出 0，起止 HEAD 相同且工作树干净。摘要为 `tmp/quality-contract/df-quality-3aea7fa5-spec-124dfc20a379/summary.json`，日志为 `D:/dramaforge/tmp/director-1214-coord/complete-film-resume-3aea7fa5.log`。此前专项摘要保留于 `tmp/quality-contract/df-quality-3aea7fa5-spec-bad9b3c42115/summary.json`。
+
+执行方案 F 的单集配音交付仍有缺口。当前回归已覆盖结局否决、仅改指定角色对白、旧配音失效、原媒体可回读以及修订字幕交付。该样例导出为带字幕的静图成片，时间线无新配音。完整制作计划尚无语音生成槽与音轨绑定，现有 Final Film 类型化时间线准备入口直接返回零操作。配音续做及其与角色、字幕的成片一致性仍待实现和验证。交付回归工作树中仅移动语音值对象及导入的未验证探索已撤回，两个工作树均已清理到已提交状态。
+
+本轮尝试联系 Owner 指定的配对 Chat 时，安全连接启动超时，未取得新的配对决定。连接配置保持原状态，语音缺口与机构浏览器环境结果继续保留。
+
+2026-12-15 按当前 CI 命令在 `python:3.14-slim-bookworm` 容器完成 Python 整锁依赖审计，退出 1，报告 `orjson 3.12.0` 的 PYSEC-2026-4403 至 4406，修复版本列为空。日志为 `D:/dramaforge/tmp/director-1214-coord/python-audit-resume-bb920028.log`。此前读取的 `3.12.0` 与 `3.13.0` 上游元数据保存在 `D:/dramaforge/tmp/director-1214-coord/orjson-upstream-current.json`。发布阻塞保留，未采用安全例外。真实模型效果、作品观感、目标实例交接及发布按各自授权和验收要求继续推进。
 
 ### Director 机构版源码候选 `codex/director-candidate`
 
