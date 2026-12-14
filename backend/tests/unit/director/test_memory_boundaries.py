@@ -267,7 +267,10 @@ async def test_denied_or_questioned_correction_cannot_replace_a_rule(agent_world
     world = agent_world
     thread, ui, film, scene = await _rules(world)
     result = await _pin(world, thread, "denied", wording, ui=ui, replaces=[scene.id])
-    assert result.memory_issue == "replacement_unavailable"
+    assert result.memory_status == "invalid"
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, result.turn_id)
+        assert turn.response_summary["memory_update"]["reasons"] == ["replacement_unavailable"]
     assert (await world.service.read_thread(thread.id))["memory"].items == [film, scene]
 
 
@@ -280,7 +283,10 @@ async def test_replacement_evidence_must_come_from_the_correction(agent_world):
     ), model=ScriptedModel(_memory_reply("收到。", [
         _note("constraint", "current_user", unrelated, replaces=[scene.id]),
     ])))
-    assert result.memory_issue == "replacement_unavailable"
+    assert result.memory_status == "invalid"
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, result.turn_id)
+        assert turn.response_summary["memory_update"]["reasons"] == ["replacement_unavailable"]
     assert (await world.service.read_thread(thread.id))["memory"].items == [film, scene]
 
 
