@@ -177,6 +177,7 @@ async def require_source_basis(
     session: AsyncSession, *, basis: AgentSourceBasis, project: Project, actor_id: UUID,
     thread_id: UUID, model_resolution: dict[str, object],
     library_uses: frozenset[str] = frozenset({"research"}),
+    submission_turn_id: UUID | None = None,
 ) -> list[dict[str, object]]:
     """Restore origin metadata and decide current permission without sending source media."""
     admissions = []
@@ -188,6 +189,9 @@ async def require_source_basis(
             proof = await require_discussion_source(
                 session, project=project, actor_id=actor_id,
                 snapshot=snapshot, resolution=model_resolution,
+                current_submission=(
+                    source.turn_id == submission_turn_id and source.formal_read is None
+                ),
             )
         else:
             proof, _ = await _require_vision_source(

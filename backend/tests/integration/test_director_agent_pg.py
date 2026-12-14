@@ -858,7 +858,7 @@ async def test_forgotten_ancestor_cannot_return_from_checkpoint(
 @pytest.fixture
 async def library_lookup(memory_runtime):
     runtime = memory_runtime
-    topic = f"榫卯{runtime.project_id.hex}"
+    topic = "燕尾榫"
     passage = f"{topic}修缮档案记载，隐蔽的燕尾榫上刻有松纹。"
     async with runtime.factory.begin() as session:
         actor = await session.get(User, runtime.actor_id)

@@ -24,7 +24,7 @@ from app.director.agent_sources import (
     require_plan_sources,
     require_source_basis,
 )
-from app.director.assistant_models import DirectorToolCall
+from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.context_assembler import ContextAssembler
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
@@ -1127,6 +1127,7 @@ async def test_research_revocation_orders_with_actual_submission_marker(
     pending = await _accept(agent, thread, {"content": "续谈", "request_key": "race-follow-up"})
     turn_id = UUID(pending["turn_id"])
     requests = []
+    withdrawn = asyncio.Event()
 
     async def follow_up(request):
         body = json.loads(request.content)
@@ -1140,6 +1141,7 @@ async def test_research_revocation_orders_with_actual_submission_marker(
                 )
             )).one()
             assert invocation.status == "submission_started"
+        await asyncio.wait_for(withdrawn.wait(), timeout=10)
         return _chat_text(request, "沿原请求完成答复")
 
     agent.chat.handle = follow_up
@@ -1175,6 +1177,7 @@ async def test_research_revocation_orders_with_actual_submission_marker(
                 writers.put_nowait(await db.scalar(text("SELECT pg_backend_pid()")))
                 result = await revoke(db)
                 await db.commit()
+                withdrawn.set()
                 return result.state
 
         writer = None
@@ -1189,7 +1192,8 @@ async def test_research_revocation_orders_with_actual_submission_marker(
             )
             assert not requests
             unlocked.set()
-            assert (await asyncio.wait_for(worker, timeout=15))["status"] == "completed"
+            # The transport completed, but the revoked answer cannot be published.
+            assert (await asyncio.wait_for(worker, timeout=15))["status"] == "stale"
             assert await asyncio.wait_for(writer, timeout=10) == "revoked"
         finally:
             unlocked.set()
@@ -1200,7 +1204,17 @@ async def test_research_revocation_orders_with_actual_submission_marker(
             await asyncio.gather(*tasks, return_exceptions=True)
         assert len(requests) == 1
         replay = await _execute(agent, pending["turn_id"])
-        assert replay["status"] == "completed" and len(requests) == 1
+        assert replay["status"] == "stale" and len(requests) == 1
+        async with agent.factory() as db:
+            await _agent_scope(agent, db)
+            sent = (await db.scalars(select(DirectorInvocation).where(
+                DirectorInvocation.turn_id == turn_id,
+            ))).one()
+            assert sent.status == "completed" and sent.invocation_key == "agent:model:1"
+            assert sent.validated_output["text"] == "沿原请求完成答复"
+            assert await db.scalar(select(DirectorMessage.id).where(
+                DirectorMessage.turn_id == turn_id, DirectorMessage.role == "assistant",
+            )) is None
     else:
         waiting = asyncio.Queue()
         guard = ContextAssembler.guard

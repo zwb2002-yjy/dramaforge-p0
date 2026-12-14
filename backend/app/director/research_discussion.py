@@ -144,6 +144,7 @@ async def require_discussion_source(
     actor_id: UUID,
     snapshot: dict[str, object],
     resolution: dict[str, object],
+    current_submission: bool = False,
 ) -> dict[str, object]:
     """Reauthorize text derived from an exact source without preparing an attachment."""
     raw = snapshot.get("ref")
@@ -160,11 +161,17 @@ async def require_discussion_source(
     basis, decision, _ = await read_discussion(
         session, project, ref, resolution, actor_id=actor_id,
     )
-    if (
-        decision.destination_revision_id is None
-        or decision.processing_location not in {"local", "external"}
-        or basis["source_grants"] != snapshot.get("source_grants")
-    ):
+    # The original invocation must still match its complete, admitted evidence.
+    # Reuse in any other turn additionally requires a registered destination.
+    if current_submission:
+        valid = basis == snapshot
+    else:
+        valid = (
+            decision.destination_revision_id is not None
+            and decision.processing_location in {"local", "external"}
+            and basis["source_grants"] == snapshot.get("source_grants")
+        )
+    if not valid:
         raise ValidationAppError(
             "派生文本的研究来源或目的地无法核对",
             details={"code": "CONTEXT_SOURCE_UNPROVEN"},

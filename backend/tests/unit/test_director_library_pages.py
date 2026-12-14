@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from app.access.models import Project, User

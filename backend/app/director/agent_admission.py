@@ -6,9 +6,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from pydantic import (
-    ValidationError,
-)
+from pydantic import ValidationError
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,12 +25,8 @@ from app.director.agent_contracts import (
     fingerprint,
     retry_candidate,
 )
-from app.director.agent_facts import (
-    goal_state_fact,
-)
-from app.director.agent_harness import (
-    AgentHalt,
-)
+from app.director.agent_facts import goal_state_fact
+from app.director.agent_harness import AgentHalt
 from app.director.agent_leases import recover_expired
 from app.director.agent_queue import (
     WAITING_PREDECESSOR,
@@ -40,9 +34,7 @@ from app.director.agent_queue import (
 )
 from app.director.agent_sessions import AgentSessions
 from app.director.assistant_models import DirectorMessage
-from app.director.film_revision import (
-    FilmRevisionBase,
-)
+from app.director.film_revision import FilmRevisionBase
 from app.director.invocation_models import DirectorInvocation
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import (
@@ -57,9 +49,7 @@ from app.director.personal_skill import PERSONAL_SKILL_VERSION
 from app.director.runtime.checkpoint_refs import read_reference
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.versions import AGENT_V2, engine_version
-from app.director.text_transport import (
-    ResolvedAgentTextModel,
-)
+from app.director.text_transport import ResolvedAgentTextModel
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import TERMINAL_TURN_STATUSES
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError

@@ -75,6 +75,7 @@ class TurnSources:
         return await require_source_basis(
             session, basis=basis, project=project, actor_id=self._sessions.actor_id,
             thread_id=turn.thread_id, model_resolution=dict(turn.model_resolution),
+            submission_turn_id=turn.id,
             library_uses=(
                 frozenset({"research", "external_processing"})
                 if external_processing else frozenset({"research"})
