@@ -1,4 +1,4 @@
-"""Replace one episode of an in-progress film on PostgreSQL with real media receipts."""
+"""Revise an in-progress or delivered episode with real PostgreSQL and media receipts."""
 
 import asyncio
 import base64
@@ -20,6 +20,7 @@ from app.access.models import Project, User, Workspace
 from app.access.work_scopes import list_pending_business_flow_scopes
 from app.assets.models import Episode, Scene, ScriptDocument, Shot
 from app.config import clear_settings_cache, get_settings
+from app.contracts.delivered_film import DeliveredEpisodeEvidence
 from app.delivery.models import Export
 from app.director.business_flow_models import (
     DirectorBusinessFlowInstance,
@@ -37,6 +38,7 @@ from app.execution import media_io
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.execution.runtime_invariants import evaluate_required_dependencies
 from app.production import timeline_renderer
+from app.production.series_delivery import read_original_film_delivery
 from app.providers import agnes, connection_service
 from app.providers.availability_models import ProviderModelAvailability
 from app.providers.destinations import DestinationService, destination_configuration_hash
@@ -44,6 +46,7 @@ from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.models import ProviderConnection, ProviderModelBinding
 from app.providers.workspace_credentials import configured_byok_keyring
 from app.runtime.scheduler import NodeRunScheduler, RedisStreamPublisher
+from app.shared.errors import ConflictError
 from app.storage import minio_store
 from app.workers import director, jobs
 from arq import Retry
@@ -1209,6 +1212,174 @@ async def test_in_progress_revision_updates_one_episode_and_preserves_another(
         )
 
 
+async def test_delivered_series_new_goal_changes_only_second_caption(revision_world, tmp_path):
+    world = revision_world
+    original = world.original_plan
+
+    async def first_delivered(steps):
+        return _receipt(steps, film_episode_key(1), "deliver") is not None
+
+    finished = await _drain(world, original["id"], {film_episode_key(1)}, first_delivered)
+    goal = await _goal(world)
+    assert goal["status"] == "succeeded" and goal["current_plan_id"] == original["id"]
+    first = _receipt(finished, film_episode_key(1), "deliver")
+    second = _receipt(finished, film_episode_key(2), "deliver")
+    before = await _state(world)
+    assert len(before["renders"]) == 2
+    origin = {
+        "master_run_id": str(world.original_goal),
+        "plan_id": original["id"],
+        "plan_revision": original["revision"],
+        "plan_hash": original["plan_hash"],
+    }
+    caption = "纸灯映亮了桥栏上的旧纹样。"
+    message = {
+        "intent": "create_goal",
+        "content": f"仅把第二集片尾字幕改为「{caption}」，沿用画面，保留第一集，不生成素材。",
+        "delivered_film_base": origin,
+        "request_key": "second-caption-after-delivery",
+    }
+
+    async def goal_ids():
+        response = await world.agent.client.get(f"{world.project_path}/director/master-runs")
+        assert response.status_code == 200, response.text
+        return {run["id"] for run in response.json()["items"]}
+
+    existing = await goal_ids()
+    stale = await _accept(
+        world.agent,
+        world.thread,
+        {
+            **message,
+            "request_key": "wrong-delivery-version",
+            "delivered_film_base": {**origin, "plan_revision": original["revision"] + 1},
+        },
+        expected_status=409,
+    )
+    assert stale["details"]["code"] == "DELIVERED_FILM_INPUT_STALE"
+    assert await goal_ids() == existing
+    assert await _state(world) == before
+    base = {
+        "kind": "delivered",
+        "plan_id": original["id"],
+        "plan_revision": original["revision"],
+        "plan_hash": original["plan_hash"],
+        "run_revision": goal["revision"],
+    }
+
+    async def revise_caption(request):
+        messages = json.loads(request.content)["messages"]
+        last = messages[-1]
+        if last["role"] == "user":
+            assert last["content"] == message["content"]
+            assert any(
+                base in json.loads(row["content"])["recorded_facts"].get("film_revision_bases", [])
+                for row in messages
+                if row["role"] == "system" and '"recorded_facts"' in row["content"]
+            )
+            return _tool_reply(
+                request,
+                "project_film_plan_section_get",
+                {"base": base, "section": "clips", "episode_number": 2, "clip_ordinal": 0},
+                "read-delivered-caption",
+            )
+        assert last["tool_call_id"] == "read-delivered-caption"
+        receipt = json.loads(last["content"])
+        assert receipt["ok"] and receipt["data"]["base"] == base
+        [item] = receipt["data"]["items"]
+        clip = json.loads(item["fragment"])
+        assert clip["subtitle"] == STATIC_CAPTION and clip["source"]["kind"] == "asset_version"
+        change = {
+            "kind": "replace_clip",
+            "episode_number": 2,
+            "clip_ordinal": 0,
+            "expected_hash": item["item_hash"],
+            "clip": {**clip, "subtitle": caption},
+        }
+        return _chat_tool(
+            request,
+            "project_delivery_plan_propose",
+            {
+                "revision": {"base": base, "changes": [change], "max_total_provider_calls": 0},
+                "max_provider_calls": 0,
+            },
+        )
+
+    world.agent.chat.handle = revise_caption
+    accepted = await _accept(world.agent, world.thread, message)
+    assert accepted["master_run_id"] != origin["master_run_id"]
+    assert await goal_ids() == existing | {accepted["master_run_id"]}
+    receipt = await world.agent.client.get(accepted["read_url"])
+    assert receipt.status_code == 200 and receipt.json()["acceptance"] == accepted, receipt.text
+    successor = replace(world, original_goal=UUID(accepted["master_run_id"]))
+    proposed = (await _settle(world.agent, world.thread, accepted))["turn"]
+    assert proposed["status"] == "completed" and proposed["plan_id"], await _turn_failure(
+        world.agent, proposed
+    )
+    assert proposed["model_calls"] == 2
+    pending = await _plan(successor, proposed["plan_id"])
+    assert pending["delivered_film_base"] == origin and pending["decision_status"] == "pending"
+    assert pending["film_revision"]["preserved_episode_numbers"] == [1]
+    assert pending["film_revision"]["provider_calls"]["after_new"] == 0
+    assert pending["complete_film"]["max_provider_calls"] == 0
+    kept, changed = pending["complete_film"]["episodes"]
+    retained = kept["retained_delivery"]
+    assert retained["export_id"] == first["export_id"]
+    assert retained["mp4_content_hash"] == first["mp4_content_hash"]
+    assert retained["srt_content_hash"] == first["srt_content_hash"]
+    assert changed["changes"]["editing"] == "replace" and changed["changes"]["story"] == "retain"
+    assert changed["clips"][0]["subtitle"] == caption
+    assert changed["source_facts"] == original["complete_film"]["episodes"][1]["source_facts"]
+    assert await _state(world) == before
+    assert (await _goal(successor))["current_plan_id"] is None
+    applied = await _apply(successor, pending)
+    assert applied.status_code == 200 and applied.json()["accepted"] == [pending["decision_ref"]], (
+        applied.text
+    )
+    flows = await _flows(successor, pending["id"])
+    assert set(flows) == {STORY_FLOW_KEY, film_episode_key(2)}
+
+    async def second_delivered(steps):
+        return _receipt(steps, film_episode_key(2), "deliver") is not None
+
+    revised = await _drain(successor, pending["id"], set(flows), second_delivered)
+    assert (await _goal(successor))["status"] == "succeeded"
+    current = _receipt(revised, film_episode_key(2), "deliver")
+    assert current["episode_id"] == second["episode_id"]
+    assert current["edit_session_id"] == second["edit_session_id"]
+    assert current["timeline_version"] == second["timeline_version"] + 1
+    for key in ("node_run_id", "export_id", "timeline_hash", "mp4_content_hash",
+                "srt_content_hash"):
+        assert current[key] != second[key]
+    await _export_files(world, first, tmp_path, "retained-one", "从石桥的入口讲起。")
+    await _export_files(world, second, tmp_path, "original-two", STATIC_CAPTION)
+    await _export_files(successor, current, tmp_path, "new-two", caption)
+    after = await _state(world)
+    assert after["episodes"][1] == before["episodes"][1]
+    assert after["episodes"][2]["shots"] == before["episodes"][2]["shots"]
+    assert after["documents"] == before["documents"] and after["media"] == before["media"]
+    assert len(after["renders"]) == len(before["renders"]) + 1
+    assert [call["kind"] for call in world.media.media_calls] == ["image", "video"]
+    prior = await _goal(world)
+    assert prior["status"] == "succeeded" and prior["revision"] == goal["revision"]
+    assert prior["current_plan_id"] == original["id"]
+
+    # The earlier export stays readable, but carrying it into a new delivery needs current rights.
+    evidence = DeliveredEpisodeEvidence.model_validate(retained)
+    await _set_file_use(world.agent, world.source_id, state="revoked", key="revoke-after-film")
+    async with world.agent.factory() as db:
+        await _agent_scope(world.agent, db)
+        historic = await read_original_film_delivery(
+            db, project_id=world.agent.project_id, evidence=evidence,
+        )
+        assert historic.evidence.export_id == UUID(first["export_id"])
+        with pytest.raises(ConflictError) as blocked:
+            await read_original_film_delivery(
+                db, project_id=world.agent.project_id, evidence=evidence, require_current_use=True,
+            )
+        assert blocked.value.details["code"] == "SOURCE_USE_BLOCKED"
+
+
 @pytest.mark.parametrize("blocking", ["concurrent_save", "pause", "cancel"])
 async def test_in_progress_revision_rejects_stale_inputs_and_prior_stops(revision_world, blocking):
     world = revision_world
@@ -1261,6 +1432,18 @@ async def test_in_progress_revision_keeps_unknown_provider_slot_without_another_
     before = await _state(world)
     original_video = next(item for item in before["media"] if item[2] == "video.generate")
     assert original_video[3] == "unknown_submission" and original_video[4] is None
+    async with world.agent.factory() as db:
+        await _agent_scope(world.agent, db)
+        node = await db.get(NodeRun, original_video[1])
+        assert node.status == "failed" and node.finished_at is not None
+        failure = node.finished_at.isoformat()
+    refused = await world.agent.client.post(
+        f"/api/v1/maintenance/media-node-runs/{original_video[1]}/replay",
+        headers=world.agent.headers,
+        json={"project_id": str(world.agent.project_id), "expected_failed_at": failure},
+    )
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["details"]["code"] == "RECOVERY_NOT_RESUMABLE"
     proposed = await _propose_revision(world, key="revise-occupied-slot")
     assert not proposed["plan_id"], await _turn_failure(world.agent, proposed)
     captured = world.agent.captured_failures
@@ -1323,6 +1506,15 @@ async def test_download_recovery_wakes_original_film_without_another_create(
         },
     )
     assert resumed.status_code == 200 and resumed.json()["applied"], resumed.text
+    duplicate = await world.agent.client.post(
+        f"/api/v1/maintenance/media-node-runs/{node_id}/replay",
+        headers=world.agent.headers,
+        json={
+            "project_id": str(world.agent.project_id),
+            "expected_failed_at": recovery["failed_at"],
+        },
+    )
+    assert duplicate.status_code == 200 and duplicate.json()["applied"] is False, duplicate.text
     async with world.agent.factory() as db:
         await _agent_scope(world.agent, db)
         generations = list(await db.scalars(select(
@@ -1332,7 +1524,7 @@ async def test_download_recovery_wakes_original_film_without_another_create(
             OutboxEvent.topic == "node_run.enqueue",
             OutboxEvent.payload["node_run_id"].as_string() == str(node_id),
         )))
-        assert any(":recovery-" in value for value in generations)
+        assert sum(":recovery-" in value for value in generations) == 1
         assert any(":recovery-" not in value for value in generations)
     result = await jobs.execute_node_run({}, str(node_id))
     assert result["status"] == "completed", result

@@ -41,7 +41,150 @@ async function expectNoExternalDispatch(request: APIRequestContext) {
   expect(await upstream.json()).toEqual([]);
 }
 
-// Both journeys use the real application role, object store and dispatcher.
+test("空项目缺少导演模型时保留一句创意，查看项目配置后不自动重发", async ({ page }) => {
+  const { project, workspace, headers } = await createInstitutionProject(page.request);
+  await page.addInitScript(
+    (id) => sessionStorage.setItem("dramaforge.selected-workspace-id", id),
+    workspace.id,
+  );
+  const root = `/api/v1/projects/${project.id}`;
+  const messages: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      request.method() === "POST" &&
+      path.startsWith(`${root}/director/threads/`) &&
+      path.endsWith("/messages")
+    ) {
+      messages.push(request.postDataJSON().content);
+    }
+  });
+  await page.goto(`/projects/${project.id}`);
+  const idea = "为本地家庭做一部元宵灯会宣传片。";
+  const panel = page.getByRole("complementary", { name: "项目导演对话" });
+  const draft = panel.getByRole("textbox", { name: "给导演的想法" });
+  await draft.fill(idea);
+  const sending = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname.endsWith("/messages"),
+  );
+  await panel.getByRole("button", { name: "发送给导演", exact: true }).click();
+  const refusal = await sending;
+  expect(refusal.status()).toBe(422);
+  expect(await refusal.json()).toMatchObject({ details: { request_accepted: false } });
+  await expect(panel.getByRole("alert").filter({ hasText: "没有可用的导演文本模型" })).toBeVisible();
+  await expect(draft).toHaveValue(idea);
+  await panel.getByRole("link", { name: "配置项目模型" }).click();
+  const settings = page.getByTestId("global-settings-drawer");
+  await settings.getByTestId("model-profile-settings").getByRole("button", { name: "语言模型", exact: true }).click();
+  await expect(settings.getByRole("button", { name: "保存语言模型" })).toBeVisible();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(settings).toBeHidden();
+  await page.reload();
+  await expect(draft).toHaveValue(idea);
+  await expect(panel.getByRole("button", { name: "发送给导演", exact: true })).toBeEnabled();
+  expect(messages).toEqual([idea]);
+  const script = await page.request.get(`${root}/script`, { headers });
+  expect(script.ok()).toBe(true);
+  expect(await script.json()).toMatchObject({ document: null, episodes: [] });
+  await expectNoExternalDispatch(page.request);
+});
+
+test("灯会日期表解析失败后只重试该文件，修复新版并保留原件和独立资料", async ({ page }) => {
+  const request = page.request;
+  const { project, workspace, headers, files } = await createInstitutionProject(request);
+  const root = `/api/v1/projects/${project.id}`;
+  const materials = `/projects/${project.id}?tool=materials`;
+  const broken = '活动,日期\n灯会,"正月十四';
+  const corrected = "活动,日期\n灯会,正月十五";
+  async function upload(filename: string, data: string, replace?: { id: string; version: number }) {
+    const csrf = await request.get("/api/v1/auth/csrf");
+    expect(csrf.ok()).toBe(true);
+    const response = await request.post(files, {
+      params: {
+        filename,
+        request_key: randomUUID(),
+        ...(replace && { file_id: replace.id, expected_version: replace.version }),
+      },
+      headers: {
+        ...headers,
+        "X-CSRF-Token": (await csrf.json()).csrf_token,
+        "Content-Type": filename.endsWith(".csv") ? "text/csv" : "text/plain",
+      },
+      data: Buffer.from(data),
+    });
+    expect(response.status()).toBe(201);
+    return response.json();
+  }
+  async function current(id: string) {
+    const response = await request.get(`${files}/${id}`, { headers });
+    expect(response.ok()).toBe(true);
+    return response.json();
+  }
+  const table = await upload("festival.csv", broken);
+  const note = await upload("notice.txt", "灯会以公告日期为准。");
+  await page.addInitScript(
+    (id) => sessionStorage.setItem("dramaforge.selected-workspace-id", id),
+    workspace.id,
+  );
+  async function openTable() {
+    await page.goto(materials);
+    await page.getByRole("button", { name: /festival\.csv/ }).click();
+    await page.getByRole("button", { name: "解析记录", exact: true }).click();
+  }
+  await openTable();
+  await expect(page.getByText(/解析失败：source_table_invalid。原件仍保留/)).toBeVisible({
+    timeout: 45_000,
+  });
+  await expect.poll(async () => (await current(note.id)).status, { timeout: 45_000 }).toBe("parsed");
+  const independent = await current(note.id);
+  expect(independent.current_extraction_id).toEqual(expect.any(String));
+  const revision = `${root}/file-revisions/${table.revision_id}`;
+  const retried = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `${revision}/retry`,
+  );
+  await page.getByRole("button", { name: "重试解析", exact: true }).click();
+  const accepted = await retried;
+  expect(accepted.status()).toBe(202);
+  expect(await accepted.json()).toMatchObject({
+    file_revision_id: table.revision_id,
+    accepted_attempt: 2,
+  });
+  await expect.poll(() => current(table.id), { timeout: 45_000 }).toMatchObject({
+    revision_id: table.revision_id,
+    attempt: 2,
+    status: "failed",
+    error_code: "source_table_invalid",
+    current_extraction_id: null,
+  });
+  const repaired = await upload("festival.csv", corrected, table);
+  expect(repaired).toMatchObject({ id: table.id, content_version: 2 });
+  expect(repaired.revision_id).not.toBe(table.revision_id);
+  await openTable();
+  const date = page.getByTestId("source-fragment").filter({ hasText: "正月十五" });
+  await expect(date).toContainText("第 2 行 · 第 2 列", { timeout: 45_000 });
+  expect(await current(table.id)).toMatchObject({
+    revision_id: repaired.revision_id,
+    status: "parsed",
+    attempt: 1,
+    current_extraction_id: expect.any(String),
+  });
+  const original = await request.get(`${revision}/original`, { headers });
+  expect(original.status()).toBe(200);
+  expect(await original.text()).toBe(broken);
+  const failedVersion = await request.get(revision, { headers });
+  expect(failedVersion.ok()).toBe(true);
+  expect(await failedVersion.json()).toMatchObject({
+    source: { revision_number: 1, status: "failed", attempt: 2, error_code: "source_table_invalid" },
+    extraction: null,
+  });
+  expect(await current(note.id)).toEqual(independent);
+  await expectNoExternalDispatch(request);
+});
+
 test("real source upload, local analysis preview and owner isolation", async ({
   page,
   playwright,
