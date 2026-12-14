@@ -242,9 +242,14 @@ def _director_directory(
                 "items": retained, "total": section["total"],
                 "omitted": section["total"] - len(retained),
             }
-        entries["director_ledger"] = ledger
-        compact[index] = AgentMessage(role="system", content=_canonical_json(payload))
-    if "director_ledger" not in entries:
+        if ledger_reduced:
+            entries["director_ledger"] = ledger
+            compact[index] = AgentMessage(role="system", content=_canonical_json(payload))
+        else:
+            # With at most one row per category the original is already the smallest
+            # complete ledger. Keep its exact bytes across strict count projections.
+            entries["ledger_ref"] = "recorded_facts.director_ledger"
+    if "director_ledger" not in entries and "ledger_ref" not in entries:
         return None
     available = {tool.get("function", {}).get("name") for tool in tools}
     entries["read_with"] = [

@@ -125,6 +125,8 @@ class AgentRequest(BaseModel):
     expected_run_revision: int | None = Field(default=None, ge=1, strict=True)
     purpose: Literal["discussion"] | None = None
     ui_context: AgentUIContext | None = None
+    question_message_id: UUID | None = None
+    memory_scope: Literal["project", "episode", "scene", "shot"] | None = None
     research_ref: ResearchDiscussionRef | None = None
     knowledge_ref: KnowledgeDiscussionRef | None = None
     media_parts: list[SourceMediaInput] = Field(default_factory=list, max_length=MAX_VISION_PARTS)
@@ -161,6 +163,10 @@ class AgentRequest(BaseModel):
         omit = set()
         if self.ui_context is None:
             omit.add("ui_context")
+        if self.question_message_id is None:
+            omit.add("question_message_id")
+        if self.memory_scope is None:
+            omit.add("memory_scope")
         if self.knowledge_ref is None:
             omit.add("knowledge_ref")
         if self.research_ref is None:
@@ -193,6 +199,14 @@ class AgentRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_intent_binding(self) -> Self:
+        if self.question_message_id is not None and (
+            self.intent != "conversation" or self.memory_scope or self.research_ref
+            or self.knowledge_ref or self.media_parts or self.resume_policy != "manual"
+            or self.skill_ids
+        ):
+            raise ValueError("A question answer requires a standalone conversation")
+        if self.memory_scope is not None and self.intent != "conversation":
+            raise ValueError("A memory scope applies only to a discussion")
         if self.resume_policy == "auto_on_checkpoint" and (
             self.intent != "conversation" or self.media_parts or self.research_ref
             or self.knowledge_ref or self.master_run_id
@@ -276,6 +290,9 @@ class AgentTurnResult(BaseModel):
     halt_receipt: AgentHaltReceipt | None = None
     context_usage: AgentContextUsage | None = None
     memory_status: Literal["updated", "invalid", "missing"] | None = None
+    memory_issue: Literal[
+        "memory_budget_exceeded", "scope_unconfirmed", "exception_unconfirmed",
+    ] | None = None
     version: int
 
 
@@ -438,6 +455,9 @@ def turn_result(turn: DirectorTurn) -> AgentTurnResult:
     memory_status = memory.get("status") if isinstance(memory, dict) else None
     if turn.status != "completed" or memory_status not in {"updated", "invalid", "missing"}:
         memory_status = None
+    reasons = memory.get("reasons") if isinstance(memory, dict) else None
+    issue = (reasons[0] if memory_status == "invalid" and isinstance(reasons, list) and reasons
+             else None)
     return AgentTurnResult.model_validate(
         {
             "turn_id": turn.id,
@@ -465,6 +485,9 @@ def turn_result(turn: DirectorTurn) -> AgentTurnResult:
             "tool_calls": turn.response_summary.get("tool_calls", 0),
             "context_usage": usage,
             "memory_status": memory_status,
+            "memory_issue": issue if issue in (
+                "memory_budget_exceeded", "scope_unconfirmed", "exception_unconfirmed",
+            ) else None,
             "version": turn.revision,
         }
     )

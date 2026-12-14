@@ -617,8 +617,15 @@ repair cannot be abandoned to unlock another submission before reconciliation.
 | `GET /projects/{project_id}/director/proposals/{proposal_id}` | 读取 Agent 轮次实际创建的待采纳提案及其 items；无 Agent 关联的提案不通过此入口访问 |
 | `POST /projects/{project_id}/director/proposals/{proposal_id}/apply` | 用户逐项 accepted/rejected，重验版本并返回实际决定。完整制作计划通过持久业务步骤推进。暂停后的替换计划可明确选择确认并继续。 |
 
-messages 当前输入为 content/request_key/intent/expected_versions/skill_ids/limits；scope 由
-Thread 决定，skill_ids 只能选择项目已选技能的子集。同键异输入返回冲突。
+Thread 决定对话归属，`ui_context` 指明当轮已选对象，`expected_versions` 绑定观察版本。
+`skill_ids` 只能选择项目已选技能的子集。同键异输入返回冲突。
+普通对话可用 `memory_scope` 指定当轮创作参考范围 `project/episode/scene/shot`，对象由服务端解析。
+`question_message_id` 指向当前用户最新完成轮次的 assistant 消息，`content` 必须是该题原选项。
+答题仅接受普通只读讨论，禁止附带草稿资料、目标操作、技能、记忆范围或自动续跑。对象、版本或问题
+过期时返回 409 `DIRECTOR_QUESTION_STALE`，同键重连仍先查原受理。
+记忆读取提供 `scope_type`、`scope_entity_id`、`source_thread_id`、`evidence_message_ids`、
+`exception_to` 和 `stale_reason`。旧记录无可靠适用范围时须重新确认。受理回执中的轮次摘要以
+`memory_issue` 区分容量、适用范围和例外关系无法确认的情况，原话只出现在用户有权读取的记录里。
 受理在短事务内保存 user Message、queued Turn 与 `director.turn.accepted` Outbox 事件；
 不打开 checkpoint、不调用模型、不留内存后台任务，因此 HTTP 断开不撤销已受理工作。
 相同请求先读取受理事实，恢复不依赖模型或 checkpoint 可用性；读取过期 Agent Turn

@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
+from decimal import Decimal
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any
 
@@ -21,6 +22,7 @@ from app.providers.contracts.text import (
 )
 
 if TYPE_CHECKING:
+    from app.director.invocation_models import DirectorInvocation
     from app.director.turn_models import DirectorTurn
 
 _BUCKETS = ("system", "tools_schema", "history", "memory", "sources", "current", "framing")
@@ -204,3 +206,42 @@ def turn_context_metrics(
         "total_completion_tokens": _token_count(usage.get("completion_tokens")),
         **({"ttfb_ms": first_answer} if first_answer is not None else {}),
     }
+
+
+def project_invocation_usage(
+    turn: DirectorTurn, invocations: Sequence[DirectorInvocation], *, update_transport: bool,
+) -> dict[str, object] | None:
+    costs = [item.reported_cost for item in invocations]
+    if costs and all(value is not None for value in costs):
+        turn.provider_cost = sum((value for value in costs if value is not None), Decimal(0))
+        turn.cost_status = "reported"
+    else:
+        turn.provider_cost = None
+        turn.cost_status = "unknown"
+    usage: dict[str, int] = {}
+    passes: list[tuple[int, dict[str, object]]] = []
+    for invocation in invocations:
+        for key, value in invocation.token_usage.items():
+            if type(value) is int and value >= 0:
+                usage[key] = usage.get(key, 0) + value
+        measures = invocation.response_summary.get("context_metrics")
+        if isinstance(measures, dict):
+            step = measures.get("step")
+            if type(step) is int:
+                passes.append((step, context_with_usage(measures, invocation.token_usage)))
+    turn.token_usage = {key: value for key, value in usage.items()}
+    if update_transport:
+        turn.transport_status = "succeeded"
+    if not passes:
+        return None
+    passes.sort(key=lambda item: item[0])
+    metrics = {
+        **turn_context_metrics([row for _, row in passes], usage),
+        "usage": DirectorUsageRead.from_turn(turn).model_dump(mode="json"),
+    }
+    projection = turn.response_summary.get("context")
+    turn.response_summary = {
+        **turn.response_summary,
+        "context": {**(projection if isinstance(projection, dict) else {}), **metrics},
+    }
+    return metrics

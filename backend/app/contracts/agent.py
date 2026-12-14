@@ -55,6 +55,7 @@ class MemoryItemInput(BaseModel):
     ]
     evidence: list[MemoryQuoteInput] = Field(min_length=1, max_length=4)
     replaces: list[str] = Field(default_factory=list, max_length=8)
+    exception_to: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class MemoryForgetInput(BaseModel):

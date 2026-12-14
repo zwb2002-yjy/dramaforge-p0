@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from decimal import Decimal
 from time import monotonic_ns
 from typing import TYPE_CHECKING, TypedDict
 from uuid import UUID
@@ -45,9 +44,9 @@ from app.director.agent_sources import (
 )
 from app.director.context_calibration import model_identity
 from app.director.context_metrics import (
-    DirectorUsageRead,
     context_with_usage,
     measure_context,
+    project_invocation_usage,
     turn_context_metrics,
 )
 from app.director.history_vision import (
@@ -782,37 +781,4 @@ class AgentModelCalls:
             project_id=self._sessions.project_id,
             turn_id=turn.id,
         )
-        costs = [item.reported_cost for item in invocations]
-        if costs and all(value is not None for value in costs):
-            turn.provider_cost = sum((value for value in costs if value is not None), Decimal(0))
-            turn.cost_status = "reported"
-        else:
-            turn.provider_cost = None
-            turn.cost_status = "unknown"
-        usage: dict[str, int] = {}
-        passes: list[tuple[int, dict[str, object]]] = []
-        for invocation in invocations:
-            for key, value in invocation.token_usage.items():
-                if type(value) is int and value >= 0:
-                    usage[key] = usage.get(key, 0) + value
-            measures = invocation.response_summary.get("context_metrics")
-            if isinstance(measures, dict):
-                step = measures.get("step")
-                if type(step) is int:
-                    passes.append((step, context_with_usage(measures, invocation.token_usage)))
-        turn.token_usage = {key: value for key, value in usage.items()}
-        if update_transport:
-            turn.transport_status = "succeeded"
-        if not passes:
-            return None
-        passes.sort(key=lambda item: item[0])
-        metrics = {
-            **turn_context_metrics([row for _, row in passes], usage),
-            "usage": DirectorUsageRead.from_turn(turn).model_dump(mode="json"),
-        }
-        projection = turn.response_summary.get("context")
-        turn.response_summary = {
-            **turn.response_summary,
-            "context": {**(projection if isinstance(projection, dict) else {}), **metrics},
-        }
-        return metrics
+        return project_invocation_usage(turn, invocations, update_transport=update_transport)

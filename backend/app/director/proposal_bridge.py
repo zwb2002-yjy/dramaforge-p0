@@ -34,6 +34,7 @@ from app.director.agent_harness import (
 )
 from app.director.agent_history import AgentHistory, HistorySearchInput, HistorySearchRead
 from app.director.agent_leases import AgentLease
+from app.director.agent_memory import include_memory_hits
 from app.director.agent_sessions import AgentSessions
 from app.director.agent_sources import (
     AgentSourceBasis,
@@ -490,8 +491,8 @@ class ProposalBridge:
             turn = await self._sessions.turn(session, context.turn_id)
             project = await self._sessions.reader(session).project()
             suppressed_messages: frozenset[UUID] = frozenset()
+            memory = await self._context.selected_memory(session, turn=turn, project=project)
             if search is not None:
-                memory = await self._context.selected_memory(session, turn=turn, project=project)
                 if memory.historical_update_restricted or memory.invalidated_reasons.get("record"):
                     raise ValidationAppError(
                         "Historical recall is unavailable for this conversation",
@@ -502,9 +503,14 @@ class ProposalBridge:
                 session, project=project, thread_id=context.thread_id,
                 model_resolution=dict(turn.model_resolution),
                 max_turn_groups=max_turn_groups, offset_groups=offset_groups, search=search,
-                suppressed_messages=suppressed_messages,
+                suppressed_messages=suppressed_messages, memory=memory,
             )
             read_sources = history.source_basis
+            if search is not None:
+                history = await include_memory_hits(
+                    session, history=history, memory=memory, search=search,
+                )
+                read_sources = merge_source_bases(read_sources, memory.sources)
             return history
 
         async def read_execution_diagnostics(

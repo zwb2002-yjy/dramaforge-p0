@@ -52,6 +52,7 @@ from app.director.agent_sessions import AgentSessions
 from app.director.agent_sources import (
     AgentSourceBasis,
     merge_source_bases,
+    read_source_basis,
     require_source_basis,
 )
 from app.director.agent_tools import (
@@ -72,6 +73,7 @@ from app.director.master_runs import (
     latest_pending_film_plan,
     pending_film_basis_matches,
 )
+from app.director.memory_scope import resolve_focus
 from app.director.personal_skill import (
     PERSONAL_SKILL_VERSION,
     DirectorPersonalSkillRead,
@@ -276,23 +278,28 @@ class ContextAssembler:
             request.limits.context_bytes, input_limit, tokens_per_byte,
         )
         replay_vision = agent_binding_supports_images(model.resolution)
+        focus = await resolve_focus(
+            reader, project_id=project.id, scope_type=thread.scope_type,
+            scope_entity_id=thread.scope_entity_id, ui=request.ui_context,
+            requested=request.memory_scope,
+        )
+        memory = await select_memory(
+            session, project=project, actor_id=self._sessions.actor_id, thread_id=thread_id,
+            scope_type=thread.scope_type, scope_entity_id=thread.scope_entity_id,
+            model_resolution=model.resolution, focus=focus,
+        )
         try:
             history = await self.model_history(
                 session,
                 project=project, thread_id=thread_id, model_resolution=model.resolution,
                 max_turn_groups=history_scan_groups(context_bytes, model_budget, tokens_per_byte),
-                replay_vision=replay_vision,
+                replay_vision=replay_vision, memory=memory,
             )
         except AgentHistoryInvalid as exc:
             raise ValidationAppError(
                 "Director conversation history is incomplete",
                 details={"code": "AGENT_HISTORY_INVALID"},
             ) from exc
-        memory = await select_memory(
-            session, project=project, actor_id=self._sessions.actor_id, thread_id=thread_id,
-            scope_type=thread.scope_type, scope_entity_id=thread.scope_entity_id,
-            model_resolution=model.resolution,
-        )
         skill = await read_personal_skill(
             session, project=project, actor_id=self._sessions.actor_id,
         )
@@ -437,6 +444,7 @@ class ContextAssembler:
         search: HistorySearchInput | None = None,
         suppressed_messages: frozenset[UUID] = frozenset(),
         replay_vision: bool = False,
+        memory: MemorySelection | None = None,
     ) -> AgentHistory:
         async def check(basis: AgentSourceBasis) -> None:
             await require_source_basis(
@@ -449,6 +457,8 @@ class ContextAssembler:
 
         async def check_record(turn: DirectorTurn, basis: AgentSourceBasis) -> None:
             nonlocal personal_skill, personal_skill_checked
+            if turn.actor_id != self._sessions.actor_id or (memory and not memory.allows(turn)):
+                raise ConflictError("History outside current discussion scope")
             if PERSONAL_SKILL_VERSION in turn.intent_snapshot:
                 if not personal_skill_checked:
                     personal_skill = await read_personal_skill(
@@ -511,9 +521,11 @@ class ContextAssembler:
         skills = snapshot.get("skills")
         creative_state = snapshot.get("creative_state")
         project = await self._sessions.reader(session).project()
+        memory = await self.selected_memory(session, turn=turn, project=project)
         try:
             history = await self.model_history(
                 session, project=project, thread_id=turn.thread_id,
+                memory=memory,
                 model_resolution=dict(turn.model_resolution),
                 max_turn_groups=frozen_history_scan(snapshot),
                 replay_vision=snapshot.get("history_image_replay") is True,
@@ -526,7 +538,6 @@ class ContextAssembler:
             and selection.get("source_range_hash") != history.source_range_hash
         ):
             raise AgentHalt("context_stale")
-        memory = await self.selected_memory(session, turn=turn, project=project)
         labels = await memory_labels(session, turn=turn, history=history, selected=memory)
         # Relative dates ("tomorrow", "last week") need the current time and the
         # time of each earlier turn. Both are UTC and frozen with the request; the
@@ -652,15 +663,21 @@ class ContextAssembler:
     ) -> MemorySelection:
         if "conversation_memory_selection" not in turn.intent_snapshot or turn.thread_id is None:
             return MemorySelection(None, None, ())
-        selected = await self._memory_cache.select(
-            session, turn_id=turn.id, project=project, actor_id=self._sessions.actor_id,
-            thread_id=turn.thread_id, scope_type=turn.scope_type,
-            scope_entity_id=turn.scope_entity_id,
-            model_resolution=dict(turn.model_resolution),
-        )
         try:
+            request = AgentRequest.from_stored(turn.request_summary["request"])
+            focus = await resolve_focus(
+                self._sessions.reader(session), project_id=project.id, scope_type=turn.scope_type,
+                scope_entity_id=turn.scope_entity_id, ui=request.ui_context,
+                requested=request.memory_scope,
+            )
+            selected = await self._memory_cache.select(
+                session, turn_id=turn.id, project=project, actor_id=self._sessions.actor_id,
+                thread_id=turn.thread_id, scope_type=turn.scope_type,
+                scope_entity_id=turn.scope_entity_id,
+                model_resolution=dict(turn.model_resolution), focus=focus,
+            )
             require_same_selection(turn.intent_snapshot["conversation_memory_selection"], selected)
-        except ConflictError as exc:
+        except (AppError, ValueError, KeyError) as exc:
             raise AgentHalt("context_stale") from exc
         return selected
 
@@ -745,4 +762,22 @@ class ContextAssembler:
         project = await self._sessions.reader(session).project()
         await self.selected_personal_skill(session, turn=turn, project=project)
         await self.selected_memory(session, turn=turn, project=project)
+        # The provider may finish after a grant was withdrawn. The invocation still
+        # owns that response, but no later tool, proposal or message may consume it.
+        if "source_basis" in turn.response_summary:
+            try:
+                basis = read_source_basis(turn.response_summary["source_basis"])
+                if basis.has_sources:
+                    admission = await director_egress_decision(
+                        session, project=project, resolution=dict(turn.model_resolution),
+                        vision=any(source.kind == "vision" for source in basis.origins),
+                    )
+                    if not admission.allowed:
+                        raise AgentHalt("context_stale")
+                    await self._sources.check_turn_sources(
+                        session, turn=turn, project=project, basis=basis,
+                        external_processing=admission.processing_location != "local",
+                    )
+            except AppError as exc:
+                raise AgentHalt("context_stale") from exc
         return turn

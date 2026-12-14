@@ -4450,6 +4450,10 @@ export interface components {
             /** Purpose */
             purpose?: "discussion" | null;
             ui_context?: components["schemas"]["AgentUIContext"] | null;
+            /** Question Message Id */
+            question_message_id?: string | null;
+            /** Memory Scope */
+            memory_scope?: ("project" | "episode" | "scene" | "shot") | null;
             research_ref?: components["schemas"]["ResearchDiscussionRef"] | null;
             knowledge_ref?: components["schemas"]["KnowledgeDiscussionRef"] | null;
             /** Media Parts */
@@ -4568,6 +4572,8 @@ export interface components {
             context_usage?: components["schemas"]["AgentContextUsage"] | null;
             /** Memory Status */
             memory_status?: ("updated" | "invalid" | "missing") | null;
+            /** Memory Issue */
+            memory_issue?: ("memory_budget_exceeded" | "scope_unconfirmed" | "exception_unconfirmed") | null;
             /** Version */
             version: number;
         };
@@ -7669,6 +7675,16 @@ export interface components {
              * @default false
              */
             personal_skill_eligible: boolean;
+            /** Scope Type */
+            scope_type?: ("project" | "episode" | "scene" | "shot") | null;
+            /** Scope Entity Id */
+            scope_entity_id?: string | null;
+            /** Source Thread Id */
+            source_thread_id?: string | null;
+            /** Exception To */
+            exception_to?: string | null;
+            /** Stale Reason */
+            stale_reason?: string | null;
         };
         /** DirectorMemoryRead */
         DirectorMemoryRead: {

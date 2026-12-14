@@ -13,6 +13,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
+from app.contracts.agent import stored_question
 from app.contracts.delivered_film import DELIVERED_FILM_INPUT
 from app.director.agent_budget import (
     frozen_input_limit,
@@ -80,6 +81,38 @@ def master_run_basis(run: DirectorMasterRun) -> dict[str, object]:
         "control_epoch": run.control_epoch,
         "plan_id": str(run.current_plan_id) if run.current_plan_id is not None else None,
     }
+
+
+async def _require_question(
+    session: AsyncSession, request: AgentRequest, latest: DirectorTurn | None,
+) -> None:
+    stale = ConflictError(
+        "问题或当前对象已变化，请查看最新对话。",
+        details={"code": "DIRECTOR_QUESTION_STALE", "request_accepted": False},
+    )
+    if latest is None or latest.status != "completed":
+        raise stale
+    message = await session.scalar(select(DirectorMessage).where(
+        DirectorMessage.id == request.question_message_id,
+        DirectorMessage.thread_id == latest.thread_id,
+        DirectorMessage.project_id == latest.project_id,
+        DirectorMessage.turn_id == latest.id, DirectorMessage.ordinal == 1,
+        DirectorMessage.role == "assistant",
+    ))
+    question = stored_question(message.metadata_json.get("question")) if message else None
+    ui = request.ui_context.model_dump(mode="json") if request.ui_context else None
+    if (question is None or request.content not in question.options
+            or latest.intent_snapshot.get("ui_context") != ui
+            or latest.input_versions != request.expected_versions):
+        raise stale
+    if latest.master_run_id is not None:
+        run = await session.get(DirectorMasterRun, latest.master_run_id)
+        if (run is None or run.project_id != latest.project_id or run.actor_id != latest.actor_id
+                or run.source_thread_id != latest.thread_id
+                or latest.intent_snapshot.get("goal_state") != goal_state_fact(run).model_dump(
+                    mode="json",
+                )):
+            raise stale
 
 
 class AgentAdmission:
@@ -195,7 +228,10 @@ class AgentAdmission:
                     },
                 )
             deferred = active is not None
-            discussion = request.purpose == "discussion" or (
+            if request.question_message_id is not None:
+                await _require_question(session, request, await session.scalar(tail_query))
+            discussion = request.question_message_id is not None or request.purpose == "discussion"
+            discussion = discussion or (
                 request.intent == "supplement"
                 and predecessor is not None
                 and predecessor.intent_snapshot.get("purpose") == "discussion"
@@ -226,6 +262,7 @@ class AgentAdmission:
                     request=request,
                     turn_id=turn_id,
                     deadline=None,
+                    admitted_at=admitted_at,
                     model=model,
                     discussion=discussion,
                 )
@@ -241,6 +278,8 @@ class AgentAdmission:
                             "code": "DIRECTOR_AGENT_RETRY_MODEL_CHANGED",
                         },
                     )
+            if request.question_message_id is not None:
+                snapshot["question_message_id"] = str(request.question_message_id)
             if request.predecessor_turn_id is not None:
                 snapshot["predecessor_turn_id"] = str(request.predecessor_turn_id)
             if retry_source is not None:
@@ -249,6 +288,13 @@ class AgentAdmission:
                     retry_source.intent_snapshot.get("retry_origin_turn_id") or retry_source.id,
                 )
                 if can_resume_turn(retry_source):
+                    if retry_source.intent_snapshot.get("conversation_memory_selection") != (
+                        snapshot.get("conversation_memory_selection")
+                    ):
+                        raise ConflictError(
+                            "对话记忆已变化，请重新读取。",
+                            details={"code": "CONTEXT_STALE", "request_accepted": False},
+                        )
                     if retry_source.intent_snapshot.get(PERSONAL_SKILL_VERSION) != snapshot.get(
                         PERSONAL_SKILL_VERSION,
                     ):
@@ -495,6 +541,7 @@ class AgentAdmission:
             request=request,
             turn_id=turn.id,
             deadline=None,
+            admitted_at=turn.created_at,
             model=model,
             discussion=discussion,
         )

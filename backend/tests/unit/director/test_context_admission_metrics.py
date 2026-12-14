@@ -95,7 +95,9 @@ async def test_project_sample_window_uses_completion_order_at_admission(agent_wo
         assert learned.evidence() == {"tokens": 250, "bytes": 1000, "samples": 6}
 
 
-@pytest.mark.parametrize(("text", "kind"), [("改镜头", "han"), ("cut", "latin"), ("第A镜", "mixed")])
+@pytest.mark.parametrize(("text", "kind"), [
+    ("改镜头", "han"), ("cut", "latin"), ("第A镜", "mixed"),
+])
 def test_receipt_estimate_and_usage_stay_distinct_without_disclosing_content(text, kind):
     budget = TextContextContract(context_window_tokens=8192)
     receipt = TextContextBudgetReceipt(

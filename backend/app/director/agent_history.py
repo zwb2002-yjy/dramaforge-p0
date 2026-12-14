@@ -89,6 +89,9 @@ class HistorySearchHit(BaseModel):
     message_id: UUID
     role: Literal["user", "assistant"]
     excerpt: str
+    source_thread_id: UUID | None = None
+    scope_type: str | None = None
+    scope_entity_id: UUID | None = None
     # When the turn that said it started, so a hit can be told from last week or today.
     at: str
 
@@ -397,6 +400,7 @@ async def load_agent_history(
             assert row.turn_id is not None and row.role in {"user", "assistant"}
             search_hits.append(HistorySearchHit(
                 turn_id=row.turn_id, message_id=row.id,
+                source_thread_id=thread_id,
                 role="user" if row.role == "user" else "assistant",
                 excerpt=_search_excerpt(row.content, search.query),
                 at=started[row.turn_id],

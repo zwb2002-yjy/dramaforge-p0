@@ -493,6 +493,7 @@ class TurnLifecycle:
         try:
             history = await self._context.model_history(
                 session, project=project, thread_id=turn.thread_id,
+                memory=selected,
                 model_resolution=dict(turn.model_resolution),
                 max_turn_groups=frozen_history_scan(turn.intent_snapshot),
             )

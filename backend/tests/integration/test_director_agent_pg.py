@@ -878,7 +878,9 @@ async def test_revoked_library_passage_never_reaches_another_model_call(
             assert entry.allow_ai
             entry.allow_ai = False
 
-    lookup = _read_response("knowledge_search", "lookup", query="老桥", scope="institution", top_k=1)
+    lookup = _read_response(
+        "knowledge_search", "lookup", query="老桥", scope="institution", top_k=1,
+    )
     if when != "before_restore":
         service = runtime.service()
 
