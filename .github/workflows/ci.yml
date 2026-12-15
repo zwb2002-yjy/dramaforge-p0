@@ -279,7 +279,7 @@ jobs:
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace/backend \
             python:3.14-slim-bookworm \
-            sh -ec 'pip install --no-cache-dir uv pip-audit; uv export --locked --no-dev --no-emit-project --output-file /tmp/requirements-audit.txt; pip-audit --requirement /tmp/requirements-audit.txt'
+            sh -ec 'pip install --no-cache-dir uv pip-audit; UV_PROJECT_ENVIRONMENT=/tmp/df-locked-audit-env uv sync --locked --no-dev --no-install-project --directory /workspace/backend; pip-audit --path /tmp/df-locked-audit-env/lib/python3.14/site-packages'
 
   frontend-dependencies:
     name: frontend-dependencies
