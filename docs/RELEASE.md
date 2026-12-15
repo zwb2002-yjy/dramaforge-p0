@@ -4,13 +4,23 @@
 
 ## 分支与质量门
 
-日常开发集成到 dev，稳定版本经受保护的 dev → main PR 发布。仅 @zwb2002-yjy 批准并合并发布 PR。合并前核对标题、正文、作者及署名，合并后检查实际提交。
+日常集成目标是 `dev`。快速开发期间 `dev` 无 PR CI 和生效的分支 Ruleset，推送与合并仍须依照[项目授权](../AGENTS.md#git-and-ownership)。推送到 `dev` 的顶端提交消息含 `[release-candidate]` 时会启动候选构建。分支上的手动运行和候选构建只生成验证材料，不发布版本。
+
+正式发布只接受同仓库 `dev → main` PR。`policy` 检查来源仓库和分支。`main` 的基础 Ruleset 强制 PR、严格必需检查、禁止删除和非快进更新，无豁免。另一个 Ruleset 限制更新，只有 `@zwb2002-yjy` 能通过 PR 更新 `main`。
+
+单 Owner 仓库的必需独立审批数为 0。Owner 亲自核对证据、标题、正文、作者及署名，确认后合并并核对实际提交。必需检查与人工签收分别核验。账号权限无法区分本人和使用同一账号的工具，Agent 禁止代签、合并发布 PR、操作版本标签或发布。
 
 候选须从干净 checkout 运行完整容器门，并核对 Alembic 的唯一头、空库升级、API 契约、工作台和恢复行为。对照 GitHub 的实际分支保护核验 policy、container-gates、secret-scan、python-dependencies、frontend-dependencies 和 filesystem-scan 的状态。
 
 ```powershell
 .\scripts\run_quality_in_docker.ps1 -Stage Full -KeepArtifacts
 ```
+
+## 版本与来源
+
+`v*` 标签的创建、更新和删除限 Owner 账号。Owner 在确认发布后将版本标签指向已核验的合并提交。对版本标签启动或重跑工作流也属于发布操作。确认运行版本已包含[发布检查](../scripts/verify_release_source.sh)，旧提交上的工作流不会自动更新。
+
+[发布工作流](../.github/workflows/release.yml) 在完整门前和推送镜像前分别核验触发人、标签保护、标签对应提交、checkout、关联 PR 和合并人。必须唯一匹配 Owner 已合并的同仓库 `dev → main` PR，且合并 SHA 等于发布 SHA。查询失败或记录不一致时停止。版本号仍须与仓库一致。签收证据分别标明开发候选、合并提交和发布制品的身份，差异按[候选一致性](V1_STATUS.md#尚需闭合的发布条件owner-勾选表)复核。
 
 在线包以 release.env 中的 registry digest 取镜像。离线包使用 release-manifest.json 和 release.env 中的目标平台镜像 ID，核验包校验和与加载后的镜像身份。
 

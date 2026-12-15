@@ -14,12 +14,12 @@
 ## Approval
 
 - [ ] For `main`, `@zwb2002-yjy` has reviewed and approved this PR; agents do not approve or merge it.
-- [ ] For `dev`, integration is within the Owner-authorized task scope; no release approval is inferred.
+- [ ] For `dev`, the user explicitly authorized the integration action and target in this task.
 
 ## Release Evidence
 
-The Docker Compose P0 Gate is run manually before a release or P0 tag. Link the
-commit-bound evidence here when this PR is part of a release:
+For a release PR, link the commit-bound Full results and Owner sign-off under
+[the release checklist](../docs/RELEASE.md).
 
 - Source commit:
 - Evidence path:

@@ -20,8 +20,8 @@ Status: current
 | 真实制作验收 | 宣传片、单集漫剧、多集连续漫剧在同一候选独立留证。隔离演练、实际 Provider 调用和人工作品评审分别记录。 |
 
 当前快速开发模式下，CI 仅监听指向 `main` 的 PR 与手动 dispatch；`dev` push 本身不是
-质量门证明。Owner 授权的开发任务可提交或整合到 `dev`；受保护的 `dev -> main` PR
-只由 Owner 批准和合并。Agent 不自行发布。
+质量门证明。本地提交、推送与合并的权限按[项目规则](../AGENTS.md#git-and-ownership)分别判断。
+仅 Owner 批准并合并同仓库 `dev -> main` PR、管理版本标签和发布，见[发布签收](RELEASE.md)。
 
 ## 当前继续边界
 
@@ -60,7 +60,7 @@ DEVELOPMENT 的生命周期清理；本文的历史验收描述不要求永久�
 指向 `main` 的 PR 自动执行 dependency-review 和完整依赖/安全门；`dev` 快速开发模式
 的 CI 边界及 Dependabot 配置见 [RELEASE.md](RELEASE.md)。
 
-真实 Provider probe/production/repair 每次都需要本任务的 Owner 明确授权（批量须说明允许创建的操作数）。历史授权不延续；可能已计费或 `unknown_submission` 的调用不能盲重试。
+真实模型验收按[调用授权](MODEL_PROVIDER.md#调用授权)核对当前任务、预览、操作上限和外发范围。生成探测仍禁用。
 
 ## 权威与历史
 

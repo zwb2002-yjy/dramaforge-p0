@@ -68,10 +68,10 @@ BackendTests 默认执行后端 unit；FrontendTests 默认执行 Vitest，可�
 
 ### 提交点与阶段终点
 
-连贯批次收口后立即提交到 `dev`，不把多个批次累积成一个工作区：代码、测试、权威文档与
-定向证据同批落地，提交消息说明本批范围与证据编号。未提交成果越大，回滚、定位和交接成本
-越高，一次误操作会连带毁掉此前全部已验证批次；提交前核对没有其他会话的在途改动。本轮
-时间不足时按“保留已验证与在途改动，写清已做/已测/待测/下一步”交接，不回滚重做。
+按[项目授权规则](../AGENTS.md#git-and-ownership)，实现任务可在当前分配的开发分支上本地提交
+已验证的连贯批次。提交前核对暂存区和在途改动，只提交本任务的源码、测试和相关文档，
+在提交说明或对话中记录验证范围。无需为提交切到 `dev`。推送与合并分别需要当前任务对动作和目标的明确授权。
+时间不足时保留已验证与在途改动，交接已做、已测、待测和下一步，不回滚重做。
 
 按上表选择开发期验证。同一用户流程内，先验证后续工作依赖的公共接口，再连续开发并集中运行相关用例、做代码 Review、修复及受影响回归。阶段或切片编号本身不触发 Full。系统性高风险或无法可靠限定影响时按上表执行 Full，并在现有执行状态记下具体风险。正式 CI、发布和 最终候选执行各自要求的完整门。
 
@@ -144,7 +144,7 @@ LangGraph、生产事实链、用户门、执行身份和付费授权不是依�
 
 专项执行聚焦回归，主 Agent 在整合后的当前源码上统一运行受影响门及必要完整门。
 可并行只读审计；有写权的批次必须明确文件清单，共享 fixture 由一个负责人修改。
-并行写入各用独立检出目录，使用 `git worktree add -b codex/<name> tmp/worktrees/<name> <base>`。
+并行写入各用独立检出目录，按当前执行环境管理 worktree 位置与登记。发生冲突时暂停重叠部分。
 同一整合候选的 Full 由一个协调者运行，各 Agent 不各跑一遍；全部修改须冻结后才开始。
 若 Full 失败，先复现/修复受影响阶段，再按合同验证新候选；不得把旧失败改成通过或盲目重跑。
 提交前核对其他会话改动；回滚只还原本切片代码，不删除历史事实、证据或数据卷。
@@ -155,10 +155,10 @@ ARCHITECTURE_MAPPING 只记录长期架构决策、真实结构债务及已授�
 ### 完整验证
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_quality_in_docker.ps1
+pwsh -NoProfile -File .\scripts\run_quality_in_docker.ps1 -Stage Full
 ```
 
-（Linux/macOS 用 scripts/run_quality_in_docker.ps1 中的等价 Docker Compose 命令。）
+使用 PowerShell 7（`pwsh`）运行同一编排入口。手工运行其中的 Compose 步骤只能证明相应分项。
 该门构建 backend 质量容器（Python 3.14.x / Debian Bookworm）与 frontend 质量容器
 （Node 24 LTS + Chromium），执行：
 
@@ -199,8 +199,7 @@ CI/Release 另保留 `always()` 回收以覆盖取消场景；仅当入口通过
 是本地反馈入口。恢复 dev PR CI 须另行决定并同步 workflow、测试、RELEASE 与 Ruleset，
 不把历史方案中的路径分层视为已实现或自动生效。main 的必需检查名称只在 RELEASE 维护。
 
-当前 dev 分支不跑 PR CI（fast-development）；main PR 与 workflow_dispatch 仍执行完整
-`container-gates`。单元测试的共享 SQLite client 夹具只证明功能路径；RLS、迁移和真实
+单元测试的共享 SQLite client 夹具只证明功能路径；RLS、迁移和真实
 并发必须由 `tests/integration` 的 PostgreSQL 套件证明（种子阶段用管理员角色建库/种数据，
 测试主体再 `SET ROLE dramaforge_app`）。Worker 测试中注入 typed error 或 claim 是为了
 隔离编排行为，不替代 PG 的 claim/RLS 语义。
@@ -275,14 +274,14 @@ Owner 发布门禁；不会运行真实 Provider 生成。
 
 [prove_formal_live_chain.py](../scripts/prove_formal_live_chain.py) 用于单镜头诊断，默认地址为
 `http://127.0.0.1:8080`。注册、创建项目和导入会写入目标实例。执行前显式指定已安排的
-隔离实例；`--real` 所触发的 Provider Create 仍须取得当前任务的逐操作授权。
+隔离实例。测试授权不包含停用、重置或写入现用工作台及历史实例。`--real` 须核对下述授权。
 
 ## 真实 Provider 证据（付费边界）
 
-真实 Provider 证明需要当前任务的 Owner 明确授权（含允许创建的操作数；费用由供应商账户结算），且：
+真实 Provider 验收先按[调用授权](MODEL_PROVIDER.md#调用授权)逐项核对当前任务的 Owner 授权，
+再按以下要求留证。
 
-- 优先运行协议明确支持且不计费的认证/目录检查；无此接口时不能伪造通过，按 MODEL_PROVIDER
-  的 MP-04/MP-11 目标完成受控验证合同前，保留现有付费探测拒绝；
+- 优先运行协议明确支持且不计费的认证/目录检查。无此接口时不能伪造通过，生成探测保持禁用。
 - 记录 exact source commit 与脱敏 ProviderOperation 证据；
 - `unknown_submission` 不盲目重试；
 - 证据写入 `tmp/p0-evidence/<source-commit>/`（gitignored，不入库）；
@@ -368,7 +367,7 @@ docker compose --profile maintenance run --rm maintenance restore-verify \
 ### 已核对的执行入口
 
 执行入口来自 `frontend/package.json`、`backend/pyproject.toml`、两个 `Dockerfile.quality`、`docker-compose.quality.yml`、
-`scripts/run_quality_in_docker.ps1` 和当前 CI 定义。脚本支持 `Full`、`BackendTests` 和 `FrontendTests`。
+`scripts/run_quality_in_docker.ps1` 和当前 CI 定义。脚本支持 `Full`、`BackendTests`、`FrontendTests` 和 `DirectorSmoke`。
 `BackendTests` 与 `FrontendTests` 构建当前源码镜像，以固定镜像 ID 和 `network none` 运行。PG 验收使用隔离 Compose 栈。
 
 ```powershell

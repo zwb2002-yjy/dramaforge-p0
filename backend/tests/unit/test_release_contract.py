@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -171,9 +173,31 @@ def test_bundle_checks_installer_references_against_the_manifest(tmp_path, offli
 
 
 def test_release_workflow_cannot_publish_before_verification() -> None:
+    import yaml
+
     workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
         encoding="utf-8"
     )
+    config = yaml.safe_load(workflow)
+    verify = config["jobs"]["verify-release-source"]
+    publish = config["jobs"]["containers-and-sbom"]
+    assert config["permissions"] == {"contents": "read", "pull-requests": "read"}
+    assert publish["needs"] == "verify-release-source"
+    assert publish["if"] == "${{ needs.verify-release-source.result == 'success' }}"
+    for job in (verify, publish):
+        steps = job["steps"]
+        guard = next(s for s in steps if s.get("run") == "bash scripts/verify_release_source.sh")
+        assert guard["if"] == "github.ref_type == 'tag'"
+        assert guard["env"]["GH_TOKEN"] == "${{ github.token }}"
+        assert not guard.get("continue-on-error")
+        if job is verify:
+            identity = next(s for s in steps if s.get("id") == "identity")
+            assert steps.index(guard) < steps.index(identity)
+            continue
+        for index, step in enumerate(steps):
+            if step.get("with", {}).get("push") or step.get("uses", "").startswith("softprops/"):
+                assert step["if"] == "startsWith(github.ref, 'refs/tags/v')"
+                assert steps.index(guard) < index
     assert "verify-release-source:" in workflow
     assert "release-platform-baseline:" not in workflow
     assert "docker-compose.quality.yml" in workflow
@@ -185,6 +209,79 @@ def test_release_workflow_cannot_publish_before_verification() -> None:
     assert "release-manifest.json" in workflow
     assert "actions/setup-python" not in workflow
     assert "actions/setup-node" not in workflow
+
+
+@pytest.mark.parametrize(
+    ("changes", "status"),
+    [
+        ({}, 0),
+        ({"GITHUB_REPOSITORY": "fork/project"}, 1),
+        ({"GITHUB_ACTOR_ID": "2"}, 1),
+        ({"GITHUB_TRIGGERING_ACTOR": "someone-else"}, 1),
+        ({"GITHUB_REF_PROTECTED": "false"}, 1),
+        ({"GITHUB_REF": "refs/heads/dev"}, 1),
+        ({"GITHUB_REF": "refs/tags/other"}, 1),
+        ({"CHECKOUT": "b" * 40}, 1),
+        ({"TAG_SHA": "b" * 40}, 1),
+        ({"PR_NUMBER": ""}, 1),
+        ({"PR_NUMBER": "11\n12"}, 1),
+        ({"MERGED": "false"}, 1),
+        ({"MERGED_BY": "2"}, 1),
+        ({"MERGE_SHA": "b" * 40}, 1),
+        ({"HEAD_REPO": "fork/project"}, 1),
+        ({"BASE": "dev"}, 1),
+        ({"HEAD_REF": "other"}, 1),
+        ({"API_STATUS": "23"}, 23),
+    ],
+)
+def test_release_source_guard(tmp_path: Path, changes: dict[str, str], status: int) -> None:
+    # Exercise the real workflow script, replacing only Git and the three read-only API replies.
+    repo = "zwb2002-yjy/dramaforge-p0"
+    sha = "a" * 40
+    env = {
+        "PATH": f"{tmp_path}:{os.defpath}",
+        "GITHUB_REPOSITORY": repo,
+        "GITHUB_ACTOR_ID": "184346684",
+        "GITHUB_TRIGGERING_ACTOR": "zwb2002-yjy",
+        "GITHUB_REF_PROTECTED": "true",
+        "GITHUB_REF": "refs/tags/v1.0.0",
+        "GITHUB_SHA": sha,
+        "TAG_SHA": sha,
+        "CHECKOUT": sha,
+        "PR_NUMBER": "11",
+        "MERGED": "true",
+        "MERGED_BY": "184346684",
+        "MERGE_SHA": sha,
+        "HEAD_REPO": repo,
+        "BASE": "main",
+        "HEAD_REF": "dev",
+        "API_STATUS": "0",
+        **changes,
+    }
+    (tmp_path / "git").write_text(
+        '#!/bin/sh\n[ "$*" = "rev-parse --verify HEAD" ] && echo "$CHECKOUT"\n'
+    )
+    (tmp_path / "gh").write_text(r'''#!/bin/sh
+set -eu
+[ "$1" = api ] || exit 91
+case "$2" in
+  "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF") echo "$TAG_SHA" ;;
+  "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls") echo "$PR_NUMBER" ;;
+  "repos/$GITHUB_REPOSITORY/pulls/11")
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$MERGED" "$MERGED_BY" "$MERGE_SHA" \
+      "$GITHUB_REPOSITORY" "$BASE" "$HEAD_REPO" "$HEAD_REF"
+    exit "$API_STATUS" ;;
+  *) exit 92 ;;
+esac
+''')
+    for executable in ("gh", "git"):
+        (tmp_path / executable).chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(REPO_ROOT / "scripts/verify_release_source.sh")], cwd=tmp_path,
+        env=env, text=True, capture_output=True, check=False,
+    )
+    assert result.returncode == status, result.stderr
+    assert ("Verified release source" in result.stdout) == (status == 0)
 
 
 def test_release_workflow_packages_installable_online_and_offline_bundles() -> None:

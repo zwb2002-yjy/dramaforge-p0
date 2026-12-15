@@ -22,7 +22,7 @@ related edits before testing and record ordinary results in the conversation.
 The full gate, when required by the affected contract or release, is:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_quality_in_docker.ps1
+pwsh -NoProfile -File .\scripts\run_quality_in_docker.ps1 -Stage Full
 ```
 
 It installs locked Python/Node dependencies inside disposable quality images,

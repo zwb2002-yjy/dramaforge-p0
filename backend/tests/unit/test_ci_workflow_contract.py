@@ -65,18 +65,27 @@ def test_pr_ci_only_listens_on_main_while_dev_is_in_fast_development() -> None:
 
 def test_branch_flow_leaves_dev_open_but_protects_main() -> None:
     step = _step(_WORKFLOW.read_text(encoding="utf-8"), "Enforce integration branch flow")
-    for base, head, allowed in [
-        ("dev", "codex/workbench-optimization", True),
-        ("dev", "unreviewed-feature", True),
-        ("dev", "agent/hotfix-provider", True),
-        ("main", "codex/workbench-optimization", False),
-        ("main", "dependabot/npm_and_yarn/frontend/prettier-3.9.6", False),
-        ("main", "agent/hotfix-provider", False),
-        ("main", "dev", True),
+    repo = "owner/project"
+    assert step["env"]["HEAD_REPO"] == "${{ github.event.pull_request.head.repo.full_name }}"
+    for base, head, source, allowed in [
+        ("dev", "codex/workbench-optimization", repo, True),
+        ("dev", "unreviewed-feature", repo, True),
+        ("dev", "agent/hotfix-provider", repo, True),
+        ("main", "codex/workbench-optimization", repo, False),
+        ("main", "dependabot/npm_and_yarn/frontend/prettier-3.9.6", repo, False),
+        ("main", "agent/hotfix-provider", repo, False),
+        ("main", "dev", "fork/project", False),
+        ("main", "dev", "", False),
+        ("main", "dev", repo, True),
     ]:
         result = subprocess.run(
             ["bash", "-c", step["run"]],
-            env={"BASE_REF": base, "HEAD_REF": head},
+            env={
+                "BASE_REF": base,
+                "HEAD_REF": head,
+                "GITHUB_REPOSITORY": repo,
+                "HEAD_REPO": source,
+            },
             capture_output=True,
             text=True,
             check=False,

@@ -38,16 +38,12 @@ jobs:
         env:
           HEAD_REF: ${{ github.head_ref }}
           BASE_REF: ${{ github.base_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           set -euo pipefail
-          if [ "$BASE_REF" = "main" ]; then
-            case "$HEAD_REF" in
-              dev) ;;
-              *)
-                echo "Stable releases must target main from dev; integrate fixes into dev first."
-                exit 1
-                ;;
-            esac
+          if [[ "$BASE_REF" == main && ( "$HEAD_REF" != dev || "$HEAD_REPO" != "$GITHUB_REPOSITORY" ) ]]; then
+            echo "Stable releases must come from this repository's dev branch."
+            exit 1
           fi
 
       - name: Classify changed paths
