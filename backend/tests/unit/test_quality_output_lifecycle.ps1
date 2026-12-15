@@ -969,7 +969,8 @@ try {
             }
             $position = -1
             foreach ($stage in @('run .* backend-quality', 'run .* frontend-quality',
-                '--exit-code-from media-resource-quality', '--exit-code-from auth-gateway-integration-quality',
+                '--exit-code-from media-resource-quality', 'pull .*auth-gateway-quality',
+                '--exit-code-from auth-gateway-integration-quality',
                 '--exit-code-from litellm-integration-quality',
                 'up .*--wait .*institution-api-quality', 'run .*institution-browser-quality')) {
                 $match = [regex]::Match($calls, $stage)

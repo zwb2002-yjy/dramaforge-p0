@@ -255,6 +255,9 @@ try {
     # Real TLS and MinIO SDK streams; isolated synthetic 256MiB fixtures.
     Invoke-FullCompose 'media_resource' @('up', '--no-build', '--pull', 'never', '--abort-on-container-exit', '--exit-code-from', 'media-resource-quality', 'media-resource-quality')
 
+    # Pull the Nginx fixture explicitly before the following offline Compose run.
+    Invoke-FullCompose 'auth_gateway_image_pull' @('pull', 'auth-gateway-quality')
+
     # Exercise the deployed Nginx config against a synthetic auth upstream.
     Invoke-FullCompose 'auth_gateway' @('up', '--no-build', '--pull', 'never', '--abort-on-container-exit', '--exit-code-from', 'auth-gateway-integration-quality', 'auth-gateway-integration-quality')
 
