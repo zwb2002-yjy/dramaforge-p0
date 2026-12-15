@@ -36,8 +36,10 @@ Use a throwaway `.env` and isolated databases in tests. Pull requests should be
 small, explain user-visible behavior, list exact verification commands, and keep
 generated artifacts out unless the active contract explicitly requires them.
 
-Routine Owner-authorized integration targets `dev`, currently in fast-development
-mode. Protected `dev -> main` releases retain the full checks and Owner-only
+Routine integration targets `dev`, currently in fast-development mode. Push or
+merge only with the user's explicit authorization for that action and target in
+the current task; a request to implement or verify code alone does not authorize
+integration. Protected `dev -> main` releases retain the full checks and Owner-only
 approval/merge boundary; see [RELEASE.md](docs/RELEASE.md).
 
 ## Contributions and licensing

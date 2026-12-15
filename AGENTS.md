@@ -42,15 +42,24 @@
 
 ## Collaboration
 
-- For a concrete blocker, first ask the Owner-designated paired Chat
-  `UI交互改造` using the pairing tool. Briefly state the business goal, exact
-  version or commit, work in progress, expected and observed behavior,
-  attempts and results, applicable constraints, and the specific decision
-  needed. Share readable paths to non-sensitive evidence. Keep credentials
-  and private originals out of the request. Apply the existing decision
-  when the facts are the same and follow up when new facts emerge. Continue
-  feasible work within the current authorization. If Owner approval is needed,
-  present only the specific decision for approval.
+- When a task is blocked, first classify the failure from current state and
+  evidence: product behavior, local environment, tool/service connectivity, or
+  a missing business/architecture decision. Reproduce or inspect the smallest
+  relevant failure before asking another person to diagnose it.
+- A failed tool call means that route failed. Do not infer that the whole
+  integration is disconnected, stop the task, or ask the user to repair it
+  before checking available, already-authorized alternatives. For example, if
+  GitHub MCP fails, check `gh auth status`; when authenticated, use `gh` for the
+  same read-only PR/issue query and verify that it returned the requested
+  object. Report which route failed and which route supplied the evidence.
+  Never print tokens or secrets. A read-only fallback does not authorize writes,
+  broader scopes, product-runtime/model fallback, or a new external operation.
+- Continue work that does not depend on the blocker. Ask the user only when a
+  concrete decision, access step, or approval is required and cannot be completed
+  through an available authorized route. Before asking, exhaust relevant
+  read-only diagnostics and state the exact unresolved action and why it is
+  needed.
+
 
 ## Verification
 
@@ -92,14 +101,19 @@
   `tmp/worktrees/<name>` with `git worktree add -b codex/<name> tmp/worktrees/<name> <base>`.
 - Full and the institution smoke runner require an empty `git status --porcelain`
   before starting. Keep the caller HEAD and worktree unchanged until they finish.
-- Routine integration happens on `dev`, currently in fast-development mode:
-  no dev PR CI and no active dev ruleset, so Owner-authorized tasks may push or merge
-  into `dev` directly. `main` only advances through a protected `dev -> main`
+- Routine integration targets `dev`, currently in fast-development mode with no
+  dev PR CI or active dev ruleset. This describes the allowed integration path;
+  it does not authorize a push or merge. Perform either only when the user
+  explicitly authorizes that action in the current task and identifies its
+  intended target. A request to implement or verify code alone does not imply
+  integration authorization. `main` only advances through a protected `dev -> main`
   PR; only `@zwb2002-yjy` approves and merges it, agents never do.
 - No force push, history rewrite, `reset --hard`, or `clean -fd`. Routine cleanup
-  is limited to the current task's resources. An Owner-authorized historical
-  cleanup may cover explicit batches across old tasks; approval is not required
-  again for each file inside that scope. A reset does not identify active resources.
+  is limited to resources created by the current task and verified as disposable.
+  Historical cleanup requires current-task authorization naming the exact paths
+  or resource set and permitted operation. That authorization covers only the
+  named scope; newly discovered or adjacent resources are excluded. A reset does
+  not identify active resources.
 - When a merge is explicitly authorized, inspect the final commit title, body,
   author and all attribution trailers before merging. For squash merges, provide
   an explicit reviewed title and body; never accept automatically concatenated
