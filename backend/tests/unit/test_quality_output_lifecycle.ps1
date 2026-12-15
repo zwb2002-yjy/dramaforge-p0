@@ -70,6 +70,10 @@ if ($Scenario) {
     function Get-CimInstance {
         return @{ AvailableMBytes = Read-FixtureAvailableMemory }
     }
+    function Start-Sleep {
+        param([int]$Seconds)
+        Add-Content -LiteralPath $global:QualityLifecycleCallsPath -Value "sleep $Seconds"
+    }
     function Get-Content {
         [CmdletBinding()]
         param([string[]]$LiteralPath, [switch]$Raw)
@@ -886,6 +890,9 @@ try {
                 }
             }
             if ($expectedCode -eq 75) {
+                if ([regex]::Matches($calls, '(?m)^sleep 60\r?$').Count -ne 1) {
+                    throw 'Environmental retry did not wait once for resource reclamation.'
+                }
                 $kind = if ($name -eq 'candidate-frontend-memory-low') { 'frontend' } else { 'institution' }
                 $check = if ($kind -eq 'frontend') { 'frontend_quality' } else { 'institution_browser' }
                 $group = $summary.browser_groups.$kind

@@ -246,6 +246,8 @@ function Invoke-QualityBrowserGroup([string]$Kind, [string]$Project, [string]$So
         proxy = $env:QUALITY_PROXY_IMAGE }
     foreach ($number in 1, 2) {
         if ($number -eq 2) {
+            Write-Host 'Waiting 60 seconds for browser resources before the environmental retry.'
+            Start-Sleep -Seconds 60
             $caller = @{ head = $CallerHead }
             try { Assert-QualityCallerUnchanged $CallerRoot $caller }
             catch {
