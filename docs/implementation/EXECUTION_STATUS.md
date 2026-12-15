@@ -29,6 +29,16 @@ Harness、遥测与测试夹具拆分，集成候选为 `3159e504`，其验证�
 
 当前源码候选基于 `6a3cb51b`。运行时修复位于 `6fb5855c`，`bb920028` 整合了灯会交付回归，`9becec96` 增加既有许可音轨的冻结选用，`18173bde` 接通已采用角色镜头的配音生成、改稿与原音轨重交付，后续切片补充过长配音的保存前处理。范围记忆、受限问答与恢复、资料和素材续页、按连接声明的只读并行、首次使用讨论及项目对话历史边界已整合。已有并行成果均有祖先提交或等价补丁进入本候选。当前成果位于本地候选分支，日常集成与发布的身份分别按实际提交核对。
 
+#### 2026-12-15 最终收口候选 `b9510c4a`
+
+配音生成续读补上 `voice_capabilities` 只读入口，返回项目精确 Binding、音色、默认音色、状态及修订身份，不暴露 Provider Create。相关作用域和无凭据/无网络回归通过。质量 Full 顺序调整为先回收有状态服务，再在隔离 Compose 项目运行前端及机构浏览器组；每次环境重试等待 60 秒后重新核对内存、调用工作树和冻结镜像身份。质量输出生命周期模拟的全部场景通过。
+
+候选分支 `codex/director-final` 在此代码提交 `b9510c4a2e0791ac0d1442149ede2b52d082f5aa` 上保持干净。该提交同一归档 Full 的后端结构、canonical/provider authority、架构、Ruff、mypy（539 个源码文件）、3266 项后端单测与 golden、迁移和 `alembic check`、345 项数据库集成、16 项媒体资源、认证网关以及 45 项 LiteLLM 集成全部通过；前端 API 类型/格式/Lint/类型/构建/生产路由检查、845 项单测及 207 项 Chromium 功能和资源旅程也通过。1/30/100 镜头缓存切换 P95 分别为 43.0/73.6/76.0 ms。Full 摘要为 `tmp/quality-contract/df-quality-b9510c4a-full-7fee253356/summary.json`，日志为 `D:/dramaforge/tmp/director-1214-coord/director-final-full-b9510c4a.log`。
+
+Full 最终退出 75（`inconclusive`）。机构内网与低权数据库角色通过，但两次 Chromium 启动探测分别为 1785 MiB、1591 MiB，低于 2048 MiB 门槛；浏览器 0 项执行，资源回收为 0 容器、0 卷、0 网络。以同一候选镜像单独运行 `complete-film.spec.ts` 也退出 75：两次机构入口为 2192/2157 MiB，服务启动后为 1580/1552 MiB，浏览器 0 项，资源清理通过。专项摘要为 `tmp/quality-contract/df-quality-b9510c4a-spec-016d1da2a53c/summary.json`，日志为 `D:/dramaforge/tmp/director-1214-coord/complete-film-final-b9510c4a.log`。此前 `af0ba667` 曾有 13 项机构浏览器旅程通过，但不是本最终 SHA，不能替代这里的机构结果。
+
+外发与发布状态没有变化。2026-12-15 复核 PyPI：锁定 `orjson 3.12.0` 与当时最新 `3.13.0` 均报告相同 4 项 PYSEC（4403–4406）且未列修复版本；整锁依赖审计仍失败。配对 Chat 仍因安全连接启动超时而未取得复核意见。此候选未推送或部署，远端 required checks、真实模型效果/付费调用、作品听感与人工签收、Owner 合并以及制品和安装验收均未完成。
+
 本轮修复了浏览器夹具的轮次身份回执、记忆范围按钮尺寸和成片来源冻结。素材列表回执经哈希及成员许可重核后，冻结既有 `MediaContextSourceGrant`，供待确认方案和后续渲染使用。定向回归共 20 项通过，覆盖私有与公共素材的本地导出、冻结身份以及创作或导出许可撤回。
 
 - 运行时候选 `6fb5855c` 的未过滤归档 Full 已执行，最终退出 75，结果为 `inconclusive`。结构、canonical/provider authority、架构、Ruff、mypy、API 生成、后端单测与 golden 3264 项、PG/Redis/MinIO 集成 333 项、迁移及 `alembic check`、媒体资源 16 项、认证网关 1 项和 LiteLLM 集成 45 项通过。摘要位于 `tmp/quality-contract/df-quality-6fb5855c-full-4d313d8623/summary.json`，总日志位于 `D:/dramaforge/tmp/director-1214-coord/director-final-full-6fb5855c.log`。
