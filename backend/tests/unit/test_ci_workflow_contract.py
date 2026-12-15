@@ -42,8 +42,9 @@ def test_ci_does_not_install_project_toolchains_on_the_runner() -> None:
     workflow = _WORKFLOW.read_text(encoding="utf-8")
     assert "actions/setup-python" not in workflow
     assert "actions/setup-node" not in workflow
-    assert "uv sync" not in workflow
     assert "docker run" in workflow
+    assert "uv sync" not in _job(workflow, "container-gates")
+    assert "uv sync" in _job(workflow, "python-dependencies")
 
 
 def test_policy_checks_run_inside_a_python_container() -> None:
@@ -179,6 +180,17 @@ def test_main_pr_preserves_every_required_check_context() -> None:
         assert "github.base_ref == 'main'" in _job(workflow, name)
 
 
+def test_python_dependency_audit_uses_locked_environment_without_resolution() -> None:
+    workflow = _WORKFLOW.read_text(encoding="utf-8")
+    job = _job(workflow, "python-dependencies")
+
+    assert "uv export --locked --no-dev --no-emit-project" not in job
+    assert "UV_PROJECT_ENVIRONMENT=/tmp/df-locked-audit-env uv sync --locked" in job
+    assert "--no-dev --no-install-project --directory /workspace/backend" in job
+    assert "pip-audit --path /tmp/df-locked-audit-env/lib/python3.14/site-packages" in job
+    assert "pip-audit --requirement" not in job
+
+
 def test_changed_path_classifier_routes_fast_and_full_gates(tmp_path: Path) -> None:
     step = _step(_WORKFLOW.read_text(encoding="utf-8"), "Classify changed paths")
     cases = {
@@ -289,6 +301,12 @@ def test_scheduled_security_workflow_has_no_pr_or_push_duplication() -> None:
         "scheduled-filesystem-scan",
     ):
         assert _job(workflow, job)
+    python_dependencies = _job(workflow, "scheduled-python-dependencies")
+    assert "uv sync --locked --no-dev --no-install-project" in python_dependencies
+    assert (
+        "pip-audit --path /tmp/df-locked-audit-env/lib/python3.14/site-packages"
+        in python_dependencies
+    )
 
 
 def test_litellm_isolated_integration_reuses_built_environment_without_network_sync() -> None:
