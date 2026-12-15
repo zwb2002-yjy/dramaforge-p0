@@ -167,6 +167,9 @@ if ($Scenario) {
             }
             $digit = @{backend = 'a'; frontend = 'b'; proxy = 'd'}[$target]
             $imageId = 'sha256:' + ($digit * 64)
+            if ($target -eq 'backend') {
+                Set-Content -LiteralPath (Join-Path $global:QualityLifecycleOutputPath 'openapi.json') -Value '{}'
+            }
             for ($i = 0; $i -lt $args.Count; $i++) {
                 if ($args[$i] -eq '-t') { $global:QualityLifecycleTags[$args[$i + 1]] = $imageId }
             }
@@ -240,6 +243,9 @@ if ($Scenario) {
             $browserMount = Join-Path $env:QUALITY_CONTRACT_DIR 'playwright-results'
             if (-not (Test-Path -LiteralPath $browserMount -PathType Container)) {
                 throw 'Browser bind source must be created by the caller before Docker runs.'
+            }
+            if ($kind -eq 'frontend' -and -not (Test-Path -LiteralPath (Join-Path $env:QUALITY_CONTRACT_DIR 'openapi.json'))) {
+                throw 'Frontend browser check did not receive the exported OpenAPI contract.'
             }
             $testOutput = Join-Path $env:QUALITY_CONTRACT_DIR 'playwright-results/institution/journey'
             New-Item -ItemType Directory -Path $testOutput -Force | Out-Null

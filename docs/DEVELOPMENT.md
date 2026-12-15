@@ -174,8 +174,9 @@ Full 用 `--pull missing` 启动 PostgreSQL、Redis、MinIO。三者就绪后，
 `auth-gateway-quality`、`litellm-quality`、`litellm-db-quality` 执行一次 `compose pull --policy missing`，
 按当前输入的 Compose 配置补齐缺失镜像，不强制刷新已有镜像，也不连带拉取自建服务。
 随后构建并校验代理镜像，再开始后端测试。此后的 Compose `run` 和 `up` 均使用 `--pull never`。
-媒体资源、认证网关和 LiteLLM 检查完成后，先回收本次质量项目的资源，再运行消费已导出
-OpenAPI 与模拟 API 的前端组。前端与机构组的每次浏览器尝试均核对空环境、接管本次资源并独立回收。
+媒体资源、认证网关和 LiteLLM 检查完成后，先回收本次质量项目的资源。每个浏览器组再由同一冻结镜像
+在独立空 Compose 项目运行；前端组接收已导出 OpenAPI 和可写的 Playwright 结果目录，机构组接收其
+独立服务栈。每次尝试都核对资源归属并独立回收。
 预拉或镜像核验失败时停止，产品检查保留为 `not_run`，只回收本次已接管的资源。摘要分别记录
 失败阶段与回收结果。主项目回收失败时脚本保留首次结果，避免重复执行 `down` 覆盖失败记录。
 
