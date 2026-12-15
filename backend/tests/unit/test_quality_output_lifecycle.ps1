@@ -30,6 +30,7 @@ if ($Scenario) {
     $global:QualityLifecycleScenario = $Scenario
     $global:QualityLifecycleMemoryReads = 0
     $global:QualityLifecycleBrowserExits = @{}
+    $global:QualityLifecycleDown = $false
     $global:QualityLifecycleTags = @{}
     $global:QualityLifecycleImages = @{}
     if ($Scenario -eq 'cached') {
@@ -41,6 +42,10 @@ if ($Scenario) {
         $global:QualityLifecycleMemoryReads++
         switch ($global:QualityLifecycleScenario) {
             'smoke-memory-low' { return 2047 }
+            'frontend-after-main-cleanup' {
+                if ($global:QualityLifecycleDown) { return 2048 }
+                return 2047
+            }
             { $_ -in @('candidate-frontend-memory-low', 'candidate-frontend-memory-low-db-failed') } {
                 if ($global:QualityLifecycleMemoryReads -le 2) { return 2047 }
                 return 2048
@@ -150,6 +155,9 @@ if ($Scenario) {
         $command = $args -join ' '
         Add-Content -LiteralPath $global:QualityLifecycleCallsPath -Value $command
         $global:LASTEXITCODE = 0
+        if ($command -match ' down --volumes --remove-orphans$') {
+            $global:QualityLifecycleDown = $true
+        }
         if ($args[0] -eq 'build') {
             $target = if ($command -match 'infra[\\/]litellm[\\/]Dockerfile') { 'proxy' }
                 elseif ($command -match 'backend/Dockerfile') { 'backend' } else { 'frontend' }
@@ -433,8 +441,9 @@ if ($Scenario) {
         if ($command -match ' down ' -and $global:QualityLifecycleScenario -in @('cleanup-failed', 'pull-cleanup-failed')) {
             $global:LASTEXITCODE = 19
         }
-        if ($command -match ' stop$' -and $global:QualityLifecycleScenario -eq 'services-stop-failed') {
-            $global:LASTEXITCODE = 43
+        if ($command -match ' down ' -and $global:QualityLifecycleScenario -eq 'frontend-cleanup-failed' -and
+            $global:QualityLifecycleBrowserExits.Count -gt 0) {
+            $global:LASTEXITCODE = 44
         }
         if ($global:QualityLifecycleScenario -eq 'institution-start-failed' -and
             $command -match ' up .*--wait .*institution-api-quality') {
@@ -521,7 +530,7 @@ $scenarios += @('smoke-exit0-short-entry', 'smoke-exit0-trace-log',
     'candidate-frontend-memory-low', 'candidate-institution-memory-low', 'candidate-browser-empty',
     'candidate-frontend-memory-low-db-failed')
 $scenarios += @('smoke-retry-stops-earlier', 'smoke-role-env-blocked')
-$scenarios += @('cached', 'stateful-failed', 'services-stop-failed', 'pull-failed', 'pull-cleanup-failed', 'frontend-build-failed', 'tag-reassigned',
+$scenarios += @('cached', 'stateful-failed', 'frontend-after-main-cleanup', 'frontend-cleanup-failed', 'pull-failed', 'pull-cleanup-failed', 'frontend-build-failed', 'tag-reassigned',
     'tag-cleanup-failed', 'candidate-pull-failed', 'candidate-proxy-mismatch', 'candidate-wrong-id', 'candidate-late-conflict')
 try {
     # Exercise source preflight against real Git state, without Docker or bundles.
@@ -1044,12 +1053,11 @@ try {
         $expectedCode = if ($name -eq 'failed') { 17 }
             elseif ($name -eq 'frontend-build-failed') { 18 }
             elseif ($name -eq 'stateful-failed') { 41 }
-            elseif ($name -eq 'services-stop-failed') { 43 }
             elseif ($name -in @('pull-failed', 'pull-cleanup-failed')) { 42 }
             elseif ($name -eq 'institution-start-failed') { 23 }
             elseif ($name -eq 'institution-browser-failed') { 29 }
             elseif ($name -eq 'institution-role-failed') { 37 }
-            elseif ($name -in @('cleanup-failed', 'nonempty', 'child-link', 'owner-changed', 'invalid-id', 'institution-network-failed')) { 1 }
+            elseif ($name -in @('cleanup-failed', 'frontend-cleanup-failed', 'nonempty', 'child-link', 'owner-changed', 'invalid-id', 'institution-network-failed')) { 1 }
             else { 0 }
         if ($resultCode -ne $expectedCode) {
             throw "${name}: expected exit $expectedCode, got $resultCode. $result"
@@ -1086,15 +1094,21 @@ try {
             if ($calls -notmatch '-p dramaforge-install-synthetic down --volumes --remove-orphans') {
                 throw "${name}: owned install resources were not reclaimed."
             }
-        } elseif ($name -in @('stateful-failed', 'services-stop-failed', 'cleanup-failed')) {
+        } elseif ($name -eq 'frontend-cleanup-failed') {
+            $summary = Get-Content -LiteralPath (Join-Path $output 'summary.json') -Raw | ConvertFrom-Json
+            $attempt = $summary.browser_groups.frontend.attempts[0]
+            if ($summary.execution_stages.cleanup -ne 0 -or $attempt.cleanup_exit -ne 44 -or
+                -not $attempt.cleanup_error -or $summary.exit -ne 1 -or
+                [regex]::Matches($calls, ' down --volumes --remove-orphans').Count -ne 2 -or
+                $calls -match 'up .*institution-api-quality') {
+                throw 'Frontend cleanup failure lost its exit, repeated cleanup or started institution checks.'
+            }
+        } elseif ($name -in @('stateful-failed', 'cleanup-failed')) {
             $summary = Get-Content -LiteralPath (Join-Path $output 'summary.json') -Raw | ConvertFrom-Json
             if ($summary.exit -ne $expectedCode -or [regex]::Matches($calls, ' down --volumes --remove-orphans').Count -ne 1 -or
                 'cleanup_owned=true' -notin (Get-Content -LiteralPath $githubOutput) -or
                 ($name -eq 'stateful-failed' -and ($summary.execution_stages.stateful_start -ne 41 -or
                     $summary.execution_stages.cleanup -ne 0 -or $calls -match ' (pull|run) ')) -or
-                ($name -eq 'services-stop-failed' -and ($summary.execution_stages.stateful_stop -ne 43 -or
-                    $summary.execution_stages.cleanup -ne 0 -or
-                    $calls -match 'run .*frontend-quality|up .*institution-api-quality')) -or
                 ($name -eq 'cleanup-failed' -and $summary.execution_stages.cleanup -ne 19)) {
                 throw "${name}: missing or repeated cleanup, or failure exit lost."
             }
@@ -1122,7 +1136,7 @@ try {
             $position = -1
             foreach ($stage in @('run .* backend-quality',
                 '--exit-code-from media-resource-quality', '--exit-code-from auth-gateway-integration-quality',
-                '--exit-code-from litellm-integration-quality', ' stop', 'run .* frontend-quality',
+                '--exit-code-from litellm-integration-quality', ' down --volumes --remove-orphans', 'run .* frontend-quality',
                 'up .*--wait .*institution-api-quality', 'run .*institution-browser-quality')) {
                 $match = [regex]::Match($calls, $stage)
                 if (-not $match.Success -or $match.Index -le $position) { throw "${name}: missing or reordered stage $stage" }

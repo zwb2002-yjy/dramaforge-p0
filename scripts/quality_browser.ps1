@@ -137,9 +137,9 @@ function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$
     try {
         if ($started) {
             Set-Content -LiteralPath (Join-Path $output 'isolated.env') -Value '# Isolated browser attempt' -Encoding ascii
+            Assert-EmptyQualityProject $scope
+            $owned = $true
             if ($institution) {
-                Assert-EmptyQualityProject $scope
-                $owned = $true
                 if ($env:GITHUB_OUTPUT) {
                     Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "institution_project_$Number=$scope" -Encoding utf8
                 }
@@ -202,7 +202,7 @@ function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$
                     }
                 }
                 try { $null = Invoke-QualityBrowserCompose $compose @('logs', '--no-color', '--tail', '100') (Join-Path $output 'services.log') }
-                catch { Write-Warning 'Cannot collect institution service diagnostics.' }
+                catch { Write-Warning 'Cannot collect browser service diagnostics.' }
             }
             $Probe.reasons += @(Get-QualityBrowserFailureSignals $output)
         } catch {
@@ -221,7 +221,7 @@ function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$
                     $attempt.cleanup_exit = Invoke-QualityBrowserCompose $compose @('down', '--volumes', '--remove-orphans') (Join-Path $output 'cleanup.log')
                     $attempt.remaining_resources = Get-QualityProjectResourceCounts $scope
                     if ($attempt.cleanup_exit -ne 0 -or @($attempt.remaining_resources.Values | Where-Object { $_ -gt 0 }).Count) {
-                        throw 'Institution browser scope cleanup failed.'
+                        throw 'Browser scope cleanup failed.'
                     }
                 }
             } catch { $attempt.cleanup_error = $_.Exception.Message }

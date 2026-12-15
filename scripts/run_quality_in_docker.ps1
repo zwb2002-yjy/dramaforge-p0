@@ -280,14 +280,13 @@ try {
     # The integrity-pinned proxy uses only deterministic mock models here.
     Invoke-FullCompose 'litellm_integration' @('up', '--no-build', '--pull', 'never', '--abort-on-container-exit', '--exit-code-from', 'litellm-integration-quality', 'litellm-quality', 'litellm-integration-quality')
 
-    # Frontend uses the exported contract and mock APIs. Release the services'
-    # memory first, retaining ownership of their resources until normal cleanup.
-    Invoke-FullCompose 'stateful_stop' @('stop')
+    # Frontend consumes the exported contract after stateful checks release their
+    # resources. Each browser attempt then owns its own empty Compose scope.
+    Close-FullResources
     $front = Invoke-QualityBrowserGroup 'frontend' $QualityProject $SourceRoot $QualityContractDir $RepoRoot $Summary.head
     Save-FullBrowserGroup 'frontend' $front
 
     # The browser's real writes belong to a fresh institution project on every attempt.
-    Close-FullResources
     $institution = Invoke-QualityBrowserGroup 'institution' $QualityProject $SourceRoot $QualityContractDir $RepoRoot $Summary.head
     Save-FullBrowserGroup 'institution' $institution
     if (@($Summary.browser_groups.Values | Where-Object { $_.outcome -eq 'inconclusive' }).Count) {
