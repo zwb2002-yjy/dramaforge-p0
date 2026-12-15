@@ -75,6 +75,7 @@ if (blob !== process.argv[2]) throw new Error("Institution spec in the image doe
 ' "$1" "$2"
 exec npm run test:e2e -- --config playwright.institution.config.ts "$3"
 '@
+    $checkSpec = $checkSpec.Replace("`r`n", "`n")
     $group = Invoke-QualityBrowserGroup 'institution' $project $repoRoot $output $repoRoot $head @(
         'sh', '-ec', $checkSpec, 'institution-smoke', "/workspace/$relativeSpec", $blob, $filter)
     $result.attempts = $group.attempts

@@ -244,6 +244,9 @@ if ($Scenario) {
                 $args[-2] -cne ('d' * 40) -or $args[-1] -cne '^/workspace/frontend/tests/institution/journey\.spec\.ts$')) {
                 throw 'Smoke failed to anchor the spec selection and image blob.'
             }
+            if ($isSmoke -and $args[-5].Contains("`r")) {
+                throw 'Smoke passed a carriage return to the Linux shell.'
+            }
             $browserMount = Join-Path $env:QUALITY_CONTRACT_DIR 'playwright-results'
             if (-not (Test-Path -LiteralPath $browserMount -PathType Container)) {
                 throw 'Browser bind source must be created by the caller before Docker runs.'
@@ -786,7 +789,13 @@ try {
         $caseRoot = Join-Path $testRoot $name
         New-Item -ItemType Directory -Path (Join-Path $caseRoot 'scripts') -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/run_quality_in_docker.ps1') -Destination (Join-Path $caseRoot 'scripts')
-        Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/run_institution_checks.ps1') -Destination (Join-Path $caseRoot 'scripts')
+        $smokeScript = Join-Path $caseRoot 'scripts/run_institution_checks.ps1'
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/run_institution_checks.ps1') -Destination $smokeScript
+        if ($name -eq 'smoke-success') {
+            # Reproduce a Windows checkout even when this test runs on Linux.
+            $smokeSource = [IO.File]::ReadAllText($smokeScript)
+            [IO.File]::WriteAllText($smokeScript, ($smokeSource -replace '\r?\n', "`r`n"))
+        }
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/quality_output.ps1') -Destination (Join-Path $caseRoot 'scripts')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/quality_browser.ps1') -Destination (Join-Path $caseRoot 'scripts')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/verify_offline_install.ps1') -Destination (Join-Path $caseRoot 'scripts')
