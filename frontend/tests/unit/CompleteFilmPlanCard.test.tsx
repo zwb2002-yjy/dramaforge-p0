@@ -63,10 +63,17 @@ describe("Complete film plan in the project conversation", () => {
   it("explains why an overlong new voice needs an updated plan", () => {
     const plan = fixture();
     plan.episodes[0].steps.unshift({
-      key: "save_edit", flow_key: "episode-1", status: "waiting_user", retryable: false,
+      key: "save_edit",
+      flow_key: "episode-1",
+      status: "waiting_user",
+      retryable: false,
       wait_reason: "COMPLETE_FILM_VOICE_DURATION_MISMATCH",
     });
-    render(<UiProvider><CompleteFilmPlanCard projectId="project-1" plan={plan} /></UiProvider>);
+    render(
+      <UiProvider>
+        <CompleteFilmPlanCard projectId="project-1" plan={plan} />
+      </UiProvider>,
+    );
     fireEvent.click(screen.getByRole("button", { name: "第 1 集 · 灯会1" }));
     expect(screen.getByText("新配音长于片段，请调整片段时长并重新确认方案。")).toBeVisible();
   });
@@ -77,38 +84,64 @@ describe("Complete film plan in the project conversation", () => {
     plan.max_provider_calls = 1;
     const episode = plan.episodes[0];
     episode.clips[0].audio_source = { kind: "generated_media", generation_key: "dialogue" };
-    episode.generations = [{
-      key: "dialogue",
-      draft_shot: { scene_number: 1, shot_number: 1 },
-      after: [],
-      selection_rule: "approved_plan_technical_selection_v1",
-      execution: {
-        stage: "voice", mode_id: "speech", prompt: episode.clips[0].subtitle,
-        requested_binding_id: "voice-binding", voice_id: "narrator-a", rate_percent: 10,
-        speaker_asset_version_id: "speaker-version",
+    episode.generations = [
+      {
+        key: "dialogue",
+        draft_shot: { scene_number: 1, shot_number: 1 },
+        after: [],
+        selection_rule: "approved_plan_technical_selection_v1",
+        execution: {
+          stage: "voice",
+          mode_id: "speech",
+          prompt: episode.clips[0].subtitle,
+          requested_binding_id: "voice-binding",
+          voice_id: "narrator-a",
+          rate_percent: 10,
+          speaker_asset_version_id: "speaker-version",
+        },
       },
-    }];
+    ];
     episode.generation_facts.dialogue = {
-      model_id: "speech-model", model_revision: null, binding_id: "voice-binding",
-      connection_revision_id: "connection-version", credential_revision_id: null,
-      manifest_hash: "a".repeat(64), wire_fingerprint: "b".repeat(64),
+      model_id: "speech-model",
+      model_revision: null,
+      binding_id: "voice-binding",
+      connection_revision_id: "connection-version",
+      credential_revision_id: null,
+      manifest_hash: "a".repeat(64),
+      wire_fingerprint: "b".repeat(64),
       effective_prompt: episode.clips[0].subtitle,
       voice_execution: {
-        engine: "voice_model", voice: "narrator-a", rate_percent: 10, engine_version: "v1",
-        output_format: "audio/wav", binding_id: "voice-binding", model_id: "speech-model",
+        engine: "voice_model",
+        voice: "narrator-a",
+        rate_percent: 10,
+        engine_version: "v1",
+        output_format: "audio/wav",
+        binding_id: "voice-binding",
+        model_id: "speech-model",
       },
       egress: {
-        mode: "current", policy_revision: 1, policy_revision_id: null,
-        actual_processing_location: "external", destination_revision_id: "destination-version",
-        destination_host: "speech.example", purpose: "voice_generation", required_purposes: [],
+        mode: "current",
+        policy_revision: 1,
+        policy_revision_id: null,
+        actual_processing_location: "external",
+        destination_revision_id: "destination-version",
+        destination_host: "speech.example",
+        purpose: "voice_generation",
+        required_purposes: [],
         payload_summary: { text_count: 1, reference_count: 0, file_count: 0, fragment_count: 0 },
         source_eligibility: {
-          allowed: true, status: "no_source_inputs", eligibility_fingerprint: "c".repeat(64),
+          allowed: true,
+          status: "no_source_inputs",
+          eligibility_fingerprint: "c".repeat(64),
         },
         blockers: [],
       },
     };
-    render(<UiProvider><CompleteFilmPlanCard projectId="project-1" plan={plan} /></UiProvider>);
+    render(
+      <UiProvider>
+        <CompleteFilmPlanCard projectId="project-1" plan={plan} />
+      </UiProvider>,
+    );
     fireEvent.click(screen.getByRole("button", { name: "第 1 集 · 灯会1" }));
     fireEvent.click(screen.getByRole("button", { name: "本集故事与片段安排" }));
     expect(screen.getByText("使用本方案批准的新配音。")).toBeVisible();
