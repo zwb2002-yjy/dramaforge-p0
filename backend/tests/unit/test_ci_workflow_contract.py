@@ -294,7 +294,8 @@ def test_scheduled_security_workflow_has_no_pr_or_push_duplication() -> None:
         assert _job(workflow, job)
     python_dependencies = _job(workflow, "scheduled-python-dependencies")
     assert "uv sync --locked --no-dev --no-install-project" in python_dependencies
-    assert "pip-audit --path /tmp/df-locked-audit-env/lib/python3.14/site-packages" in python_dependencies
+    assert ("pip-audit --path /tmp/df-locked-audit-env/lib/python3.14/site-packages"
+            in python_dependencies)
 
 
 def test_litellm_isolated_integration_reuses_built_environment_without_network_sync() -> None:
