@@ -106,6 +106,18 @@ compacted within that budget. Required instructions, the current turn, and match
 receipts stay intact. The preflight of a strictly verified connection still checks its
 exact outgoing request before submission.
 
+Admission freezes an instruction version (`director_v2`), the SHA-256 of the exact UTF-8
+system instruction and separate hashes for base, scope and intent. The model invocation
+records this evidence under `request_snapshot.prompt` after checking the outgoing policy.
+A changed instruction stops execution before submission. Historical evidence keeps its
+original identity. The context format version is independent of the instruction version.
+
+Optional ledger, film revision bases and pending draft blocks share a quarter of the
+byte budget (minimum 1 KiB). The fitter sheds them as whole blocks before dropping
+complete conversation groups. Current intent, confirmed direction and goal state are
+required. Per-bucket limits, measured bytes and omitted blocks accompany each projection.
+Tools, current receipts and active memory cannot be silently truncated to fit a hard cap.
+
 When complete groups are omitted, the frozen prompt version identifies the compaction
 policy. A directory of up to 4 KiB indexes the authorized goal, memory and ledger, including
 the latest veto, pending decision, recovery receipt and omitted counts when present.

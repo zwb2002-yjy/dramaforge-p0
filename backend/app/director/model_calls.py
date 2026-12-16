@@ -26,9 +26,11 @@ from app.director.agent_budget import (
 )
 from app.director.agent_context import (
     DIRECTOR_PROMPT_VERSION,
+    SYSTEM_INSTRUCTION,
     AgentContext,
     fit_agent_context,
     next_omission_after_limit,
+    prompt_evidence,
 )
 from app.director.agent_harness import (
     AgentHalt,
@@ -483,6 +485,12 @@ class AgentModelCalls:
                 for origin, frames in replayed.items()
             }
             version = turn.intent_snapshot.get("prompt_version")
+            prompt = turn.intent_snapshot.get("prompt")
+            if "prompt" in turn.intent_snapshot and (
+                prompt != prompt_evidence() or not messages or messages[0].role != "system"
+                or messages[0].content != SYSTEM_INSTRUCTION
+            ):
+                raise AgentHalt("context_stale")
             if isinstance(model, ResolvedAgentTextModel):
                 prepared_request = model.prepare_request(
                     messages=messages, tools=tools, images=images, history_images=history_images,
@@ -543,6 +551,7 @@ class AgentModelCalls:
                     "messages": [m.model_dump(mode="json") for m in messages],
                     "tools": tools,
                     "context_projection": context_summary,
+                    **({"prompt": prompt} if prompt is not None else {}),
                     "egress_admission": admission.evidence(),
                     "source_basis": sources.model_dump(mode="json"),
                     "source_admissions": source_admissions,

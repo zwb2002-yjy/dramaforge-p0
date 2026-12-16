@@ -20,7 +20,7 @@ from app.director.agent_budget import (
     estimated_input_limit,
     planned_context_bytes,
 )
-from app.director.agent_context import DIRECTOR_PROMPT_VERSION, initial_messages
+from app.director.agent_context import DIRECTOR_PROMPT_VERSION, initial_messages, prompt_evidence
 from app.director.agent_contracts import (
     AgentRequest,
     AgentUIContext,
@@ -304,6 +304,7 @@ class ContextAssembler:
         snapshot: dict[str, object] = {
             "intent": request.intent,
             "prompt_version": DIRECTOR_PROMPT_VERSION,
+            "prompt": prompt_evidence(),
             **_admission_clock(admitted_at, request.utc_offset_minutes),
             **({PERSONAL_SKILL_VERSION: skill.version}
                if skill and skill.status == "active" else {}),
@@ -590,6 +591,8 @@ class ContextAssembler:
         message = await self._sessions.user_message(session, turn)
         snapshot = turn.intent_snapshot or {}
         version = snapshot.get("prompt_version")
+        if "prompt" in snapshot and snapshot["prompt"] != prompt_evidence():
+            raise AgentHalt("context_stale")
         if version is not None and version != DIRECTOR_PROMPT_VERSION:
             raise AgentHalt("context_stale")
         project = await self._sessions.reader(session).project()
