@@ -63,6 +63,7 @@ from app.director.checkpoint_resume import (
     resume_context,
 )
 from app.director.director_telemetry import observe_director_settlement
+from app.director.effect_metrics import runtime_effect_verdict
 from app.director.interjections import consume_interjections
 from app.director.library_citations import select_citations, visible_citations
 from app.director.runtime.checkpoint_refs import CheckpointRef, epoch_key
@@ -665,9 +666,18 @@ class TurnLifecycle:
                 turn.output_snapshot = {
                     **turn.output_snapshot, "halt_receipt": receipt.model_dump(mode="json"),
                 }
+            if turn.status == "completed":
+                effect = runtime_effect_verdict(
+                    turn_status=turn.status,
+                    turn_kind=turn.turn_kind,
+                    intent_snapshot=turn.intent_snapshot,
+                    response_summary=turn.response_summary,
+                )
+                turn.response_summary = {**turn.response_summary, "effect": effect}
             turn.output_hash = fingerprint(turn.output_snapshot)
             await release_agent_successor(session, turn)
             result = turn_result(turn)
             context = turn.response_summary.get("context")
-        observe_director_settlement(result, memory_result.audit, context)
+            effect_summary = turn.response_summary.get("effect")
+        observe_director_settlement(result, memory_result.audit, context, effect_summary)
         return result

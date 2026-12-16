@@ -214,6 +214,23 @@ halt reasons, memory settlement and recall, and model token totals. Metrics cont
 and bounded status labels. Compaction and token totals use completed turns. The worker port
 defaults to disabled and Compose leaves it inside the network.
 
+Completed turns persist a deterministic `response_summary.effect` projection with
+`no_zero_tool_completion`, `utilization_in_band`, and `schema_share_bounded` verdicts. Each
+verdict records `passed` (`true`, `false`, or `null`), applicability, a reason, and bounded
+numeric evidence. Tool necessity comes from the accepted intent and frozen tool contract.
+Discussion turns are inapplicable, and unrecognized contracts have unknown applicability.
+Utilization uses the final model pass's provider-reported prompt tokens and declared context
+window, with an inclusive valid band of 45-85%. Schema share uses final-pass tool schema bytes
+divided by prompt bytes, with a 25% limit. Missing evidence remains unknown.
+
+The worker also exposes `dramaforge_director_no_zero_tool_completion_failed_total`,
+`dramaforge_director_utilization_out_of_band_total`, and
+`dramaforge_director_schema_share_exceeded_total`. They increment for applicable failed
+verdicts after the first terminal completion is committed. Duplicate terminal finishes and
+request replays preserve the original count. The persisted effect summary is authoritative. These
+Prometheus counters are process-local and can miss an increment if a worker exits after the
+database commit and before the counter update.
+
 ## 镜头批量制作提案
 
 在项目目标对话中，导演可以建议同一制作阶段的一组现有镜头，并为每个镜头指定已存在的模型绑定。计划使用镜头已保存的提示词、参考和制作设置。修改这些输入须先采用并保存，再预览批次。预览冻结镜头版本、实际解析的模型、有效输出设置、解析后的参考版本和素材、计划指纹及编译指纹，并显示本次操作数和用户可授权的上限。

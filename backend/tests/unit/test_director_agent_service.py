@@ -910,6 +910,54 @@ async def test_soft_memory_survives_history_window_without_extra_calls_and_keeps
         )) == 1
 
 
+async def test_runtime_effect_is_persisted_and_counted_once_on_terminal_replay(
+    agent_world,
+):
+    from app.director.agent_leases import AgentLease
+    from app.director.director_telemetry import NO_ZERO_TOOL_COMPLETION_FAILED
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    request = AgentRequest(
+        content="整理古城灯会资料", request_key="effect-settlement", intent="create_goal",
+    )
+    model = ScriptedModel(AgentModelResponse(text="Goal recorded."))
+    before = NO_ZERO_TOOL_COMPLETION_FAILED._value.get()
+
+    result = await submit(world, thread.id, request, model=model)
+    assert result.status == "completed"
+    assert NO_ZERO_TOOL_COMPLETION_FAILED._value.get() == before + 1
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, result.turn_id)
+        assert turn is not None
+        assert turn.response_summary["effect"]["no_zero_tool_completion"] == {
+            "passed": False,
+            "applicable": True,
+            "reason": "compared",
+            "evidence": {"calls": 0, "requires_tools": True},
+        }
+        effect = turn.response_summary["effect"]
+        assert set(effect) == {
+            "no_zero_tool_completion", "utilization_in_band", "schema_share_bounded",
+        }
+        assert all(
+            set(value) == {"passed", "applicable", "reason", "evidence"}
+            for value in effect.values()
+        )
+
+    replayed = await world.service._lifecycle.finish(
+        result.turn_id, AgentLease(), "failed", "duplicate terminal settlement",
+    )
+    assert replayed.turn_id == result.turn_id and replayed.status == "completed"
+    assert NO_ZERO_TOOL_COMPLETION_FAILED._value.get() == before + 1
+    _acceptance, request_replay = await replay(
+        world, thread.id, request, model=model,
+    )
+    assert request_replay.turn_id == result.turn_id and request_replay.status == "completed"
+    assert NO_ZERO_TOOL_COMPLETION_FAILED._value.get() == before + 1
+    assert len(model.calls) == 1
+
+
 async def test_history_retains_completed_turn_with_more_than_twelve_source_reads(agent_world):
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())

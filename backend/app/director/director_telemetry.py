@@ -1,5 +1,7 @@
 """Aggregate metrics from committed Director turn and tool receipts."""
 
+from collections.abc import Mapping
+
 from prometheus_client import Counter, Histogram
 
 from app.director.agent_contracts import AgentTurnResult
@@ -36,6 +38,18 @@ TOOL_DENIALS = Counter(
     "Director tool receipts with ToolPermissionDenied",
     ["risk"],
 )
+NO_ZERO_TOOL_COMPLETION_FAILED = Counter(
+    "dramaforge_director_no_zero_tool_completion_failed_total",
+    "Completed applicable Director turns with zero tool calls",
+)
+UTILIZATION_OUT_OF_BAND = Counter(
+    "dramaforge_director_utilization_out_of_band_total",
+    "Completed Director turns whose final model pass is outside 45-85 percent utilization",
+)
+SCHEMA_SHARE_EXCEEDED = Counter(
+    "dramaforge_director_schema_share_exceeded_total",
+    "Completed Director turns whose final prompt exceeds 25 percent tool schema bytes",
+)
 
 _TOOL_RISKS = {"READ": "read", "PROPOSE": "propose"}
 
@@ -52,16 +66,37 @@ def observe_director_tool_denial(risk: str) -> None:
     TOOL_DENIALS.labels(_TOOL_RISKS.get(risk, "unknown")).inc()
 
 
+def _observe_effect_counters(effect: Mapping[str, object]) -> None:
+    for name, counter in (
+        ("no_zero_tool_completion", NO_ZERO_TOOL_COMPLETION_FAILED),
+        ("utilization_in_band", UTILIZATION_OUT_OF_BAND),
+        ("schema_share_bounded", SCHEMA_SHARE_EXCEEDED),
+    ):
+        verdict = effect.get(name)
+        if (
+            isinstance(verdict, Mapping)
+            and verdict.get("applicable") is True
+            and verdict.get("passed") is False
+        ):
+            counter.inc()
+
+
 def observe_director_settlement(
     result: AgentTurnResult, memory_audit: dict[str, object], context_projection: object,
+    effect_summary: object,
 ) -> None:
     if result.halt_receipt is not None:
         reason = result.halt_receipt.reason
         HALTS.labels(reason if reason in _HALT_REASONS else "other").inc()
+    # Effect counters use the persisted terminal summary. The lifecycle only
+    # calls this after the first terminal transition; duplicate finish calls
+    # return before this observer, so a turn cannot increment twice.
     # A halted turn may resume with its existing call evidence. Count cumulative
     # usage and compaction once, at successful completion.
     if result.status != "completed":
         return
+    if isinstance(effect_summary, Mapping):
+        _observe_effect_counters(effect_summary)
     if result.memory_status is not None:
         MEMORY_SETTLEMENTS.labels(result.memory_status).inc()
     items = memory_audit.get("items")

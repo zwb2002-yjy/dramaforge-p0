@@ -38,6 +38,11 @@ class TurnFacts:
     proposal_targets: frozenset[str]
     wait_reason: str | None = None
     requires_tools: bool | None = None
+    tool_call_count: int | None = None
+
+    @property
+    def observed_tool_calls(self) -> int:
+        return len(self.calls) if self.tool_call_count is None else self.tool_call_count
 
     @property
     def read_entities(self) -> frozenset[str]:
@@ -55,6 +60,101 @@ class Verdict:
     evidence: dict[str, object]
 
 
+def _runtime_requires_tools(intent_snapshot: Mapping[str, object]) -> bool | None:
+    """Use only the accepted intent and frozen tool contract for applicability."""
+    intent = intent_snapshot.get("intent")
+    if intent == "conversation" or intent_snapshot.get("purpose") == "discussion":
+        return False
+    if not isinstance(intent, str) or intent not in {
+        "create_goal", "continue_goal", "supplement", "revise_goal",
+    }:
+        return None
+    if intent == "supplement" and not isinstance(intent_snapshot.get("goal_state"), dict):
+        return None
+    tools = intent_snapshot.get("tools")
+    if not isinstance(tools, list):
+        return None
+    return bool(tools)
+
+
+def runtime_turn_facts(
+    *,
+    turn_status: str,
+    turn_kind: str,
+    intent_snapshot: Mapping[str, object],
+    response_summary: Mapping[str, object],
+) -> TurnFacts:
+    context = object_map(response_summary.get("context"))
+    return TurnFacts(
+        turn_status=turn_status,
+        turn_kind=turn_kind,
+        token_usage={},
+        context=context,
+        history={},
+        memory={},
+        calls=(),
+        proposal_targets=frozenset(),
+        requires_tools=_runtime_requires_tools(intent_snapshot),
+        tool_call_count=nonnegative_int(response_summary.get("tool_calls")),
+    )
+
+
+def runtime_effect_verdict(
+    *,
+    turn_status: str,
+    turn_kind: str,
+    intent_snapshot: Mapping[str, object],
+    response_summary: Mapping[str, object],
+) -> dict[str, object]:
+    """Project the runtime-safe P2-P4 verdicts without inferring missing evidence."""
+    turn = runtime_turn_facts(
+        turn_status=turn_status,
+        turn_kind=turn_kind,
+        intent_snapshot=intent_snapshot,
+        response_summary=response_summary,
+    )
+    zero_tool = no_zero_tool_completion(turn)
+    if (
+        turn.turn_status == "completed" and turn.turn_kind == "agent"
+        and turn.requires_tools is True and turn.tool_call_count is None
+    ):
+        zero_tool = Verdict(
+            "P2", None, "missing_tool_call_count", {"requires_tools": True},
+        )
+    elif (
+        turn.turn_status == "completed" and turn.turn_kind == "agent"
+        and turn.requires_tools is None
+    ):
+        zero_tool = Verdict(
+            "P2", None, "tool_applicability_unknown", {"requires_tools": None},
+        )
+    else:
+        # Runtime receives an aggregate call count, not read-entity evidence.
+        zero_tool = Verdict(zero_tool.name, zero_tool.passed, zero_tool.reason, {
+            key: value for key, value in zero_tool.evidence.items() if key != "facts_read"
+        })
+    verdicts = (
+        ("no_zero_tool_completion", zero_tool),
+        ("utilization_in_band", utilization_in_band(turn)),
+        ("schema_share_bounded", schema_share_bounded(turn)),
+    )
+    completed_agent = turn.turn_status == "completed" and turn.turn_kind == "agent"
+    zero_tool_applies = turn.requires_tools if completed_agent else False
+    return {
+        name: {
+            "passed": verdict.passed if (
+                name != "no_zero_tool_completion" or zero_tool_applies is True
+            ) else None,
+            "applicable": (
+                zero_tool_applies if name == "no_zero_tool_completion" else completed_agent
+            ),
+            "reason": verdict.reason,
+            "evidence": verdict.evidence,
+        }
+        for name, verdict in verdicts
+    }
+
+
 def proposal_targets_were_read(turn: TurnFacts) -> Verdict:
     missing = turn.proposal_targets - turn.read_entities
     return Verdict(
@@ -70,9 +170,13 @@ def no_zero_tool_completion(turn: TurnFacts) -> Verdict:
         and turn.requires_tools is True
     )
     return Verdict(
-        "P2", bool(turn.calls) if applies else None,
+        "P2", bool(turn.observed_tool_calls) if applies else None,
         "compared" if applies else "no_completed_task_requiring_tools",
-        {"calls": len(turn.calls), "facts_read": len(turn.read_entities)},
+        {
+            "calls": turn.observed_tool_calls,
+            "facts_read": len(turn.read_entities),
+            "requires_tools": turn.requires_tools,
+        },
     )
 
 
