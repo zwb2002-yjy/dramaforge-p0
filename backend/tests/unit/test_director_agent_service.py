@@ -1229,20 +1229,31 @@ async def test_soft_memory_requires_real_user_acceptance_not_silence(
         assert await session.scalar(select(func.count(NodeRun.id))) == 0
 
 
-async def test_soft_memory_version_change_fences_accepted_turn_before_model_call(agent_world):
+@pytest.mark.parametrize("thread_scope", ["shot", "project"])
+async def test_soft_memory_version_change_fences_accepted_turn_before_model_call(
+    agent_world, thread_scope,
+):
     world = agent_world
-    thread = await world.service.open_thread(AgentThreadCreate(
-        scope_type="shot", scope_entity_id=world.shot_id,
-    ))
-    await submit(world, thread.id, AgentRequest(
-        content="这个镜头采用克制构图", request_key="memory-shot",
+    thread = await world.service.open_thread(
+        AgentThreadCreate(scope_type="shot", scope_entity_id=world.shot_id)
+        if thread_scope == "shot" else AgentThreadCreate(),
+    )
+    ui_context = {"selected_refs": [{"kind": "shot", "id": world.shot_id}]}
+    remembered = await submit(world, thread.id, AgentRequest(
+        content="这个镜头采用克制构图", request_key="memory-shot", ui_context=ui_context,
         expected_versions={f"shot:{world.shot_id}": 1},
     ), model=ScriptedModel(_memory_reply("记下构图偏好。", [
         _note("preference", "current_user", "这个镜头采用克制构图"),
     ])))
+    assert remembered.memory_status == "updated"
+    async with world.factory() as session:
+        message = await session.get(DirectorMessage, remembered.assistant_message_id)
+        [note] = message.metadata_json["conversation_memory"]["entries"]
+        assert note["stability"] == "scoped" and note["scope_type"] == "shot"
+        assert note["observed_versions"][f"shot:{world.shot_id}"] == 1
     next_model = ScriptedModel(AgentModelResponse(text="不应发送。"))
     accepted = await accept_turn(world, thread.id, AgentRequest(
-        content="继续", request_key="memory-version",
+        content="继续", request_key="memory-version", ui_context=ui_context,
     ), model=next_model)
     async with world.factory() as session:
         shot = await session.get(Shot, world.shot_id)
@@ -3378,12 +3389,17 @@ async def test_untrusted_memory_never_reactivates_old_text(agent_world, damage):
         record = dict(message.metadata_json["conversation_memory"])
         identity = record["entries"][0]["id"]
         if damage == "overflow":
-            record["suppressed"] = {f"{uuid4()}:{'0' * 64}": [[0, 1]] for _ in range(128)}
+            keys = [f"{uuid4()}:{'0' * 64}" for _ in range(128)]
+            # A consistent ordered record after its JSONB object keys have been reordered.
+            record["suppression_order"] = keys
+            record["suppressed"] = {key: [[0, 1]] for key in reversed(keys)}
         elif damage == "legacy":
             note = {k: v for k, v in record["entries"][0].items() if k not in {
-                "scope_type", "scope_entity_id", "source_thread_id", "independent_of_profile", "id",
+                "scope_type", "scope_entity_id", "source_thread_id", "independent_of_profile",
+                "stability", "id",
             }}
             record["entries"] = [dict(note, id=_hash(note))]
+            record.pop("suppression_order")
         message.metadata_json = {"conversation_memory": record}
         turn.response_summary = {**turn.response_summary, "memory_update": {
             **turn.response_summary["memory_update"], "record_hash": _hash(record),
@@ -3402,6 +3418,9 @@ async def test_untrusted_memory_never_reactivates_old_text(agent_world, damage):
             else:
                 saved = row.metadata_json["conversation_memory"]
                 assert saved["historical_update_restricted"] and len(saved["suppressed"]) == 128
+                assert saved["history_before"]
+                assert saved["suppression_order"][:-1] == keys[1:]
+                assert set(saved["suppressed"]) == set(saved["suppression_order"])
     model = ScriptedModel(AgentModelResponse(tool_calls=[
         AgentToolCall(name="history_search", call_id="search", arguments={"query": "红石桥"}),
         AgentToolCall(name="director_history_read", call_id="range", arguments={}),

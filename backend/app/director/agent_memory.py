@@ -55,6 +55,7 @@ from app.director.memory_records import (
     _utc,
     _versions_match,
     read_local_record,
+    thread_stability_allowed,
 )
 from app.director.memory_scope import (
     LEVELS,
@@ -244,7 +245,8 @@ class MemorySelectionCache:
     ) -> MemorySelection:
         if (self.turn_id == turn_id and self.selection is not None and scope_type == "project"
                 and not self.selection.sources.has_sources and self.selection.focus == focus
-                and all(i.independent_of_profile for i in self.selection.entries)):
+                and not self.selection.stale_entries
+                and all(i.thread_stable for i in self.selection.entries)):
             return self.selection
         selection = await select_memory(
             session, project=project, actor_id=actor_id, thread_id=thread_id,
@@ -389,6 +391,7 @@ def memory_entry_versions(
     """An explicit project preference need not depend on unrelated inventory reads."""
     if (
         kind in {"preference", "constraint", "rejection"}
+        and (scope != "project" or thread_stability_allowed(turn, scope, focus.path[scope]))
         and turn.scope_type == "project"
         and all(root.turn_id == turn.id and root.role == "user" for root in roots)
         and not sources.has_sources
@@ -577,8 +580,8 @@ async def complete_memory(
         focus = selected.focus
         if not focus:
             raise MemoryRejection("selection_unavailable")
-        # Never reconstruct a damaged record from an earlier one. The first replacement
-        # starts empty, retains the closed history boundary, and needs fresh user evidence.
+        # Carry forward only proven survivors. Repair requires fresh user evidence
+        # and preserves the closed history boundary.
         if selected.invalidated_reasons.get("record") and (
             not selected.historical_update_restricted or not update.items or update.forget
             or any(item.replaces or item.exception_to or any(
@@ -731,12 +734,14 @@ async def complete_memory(
             }
             if (item.kind in {"preference", "constraint", "rejection"}
                     and not entry_sources.has_sources
-                    and all(r.turn_id == turn.id and r.role == "user" for r in roots)
-                    and not any(turn.intent_snapshot.get(k) for k in ("research", "vision"))):
+                    and all(r.turn_id == turn.id and r.role == "user" for r in roots)):
                 raw["independent_of_profile"] = True
-                raw["stability"] = "thread"
-            else:
-                raw["stability"] = "scoped"
+            raw["stability"] = (
+                "thread" if raw.get("independent_of_profile") and not item.exception_to
+                and current is not None and current.message.created_by == turn.actor_id
+                and all(r.message_id == current.message.id for r in roots)
+                and thread_stability_allowed(turn, scope, focus.path[scope]) else "scoped"
+            )
             entry = MemoryEntry.model_validate({"id": _hash(raw), **raw})
             entries[entry.id] = entry
         if any(
@@ -747,10 +752,12 @@ async def complete_memory(
         ):
             raise MemoryRejection("exception_unconfirmed")
         if len(suppressed) > 128:
-            history_before = await _trim_suppression(
+            cutoff = await _trim_suppression(
                 session, turn=turn, suppressed=suppressed, order=suppression_order,
                 history_before=history_before,
             )
+            if not selected.history_closed:
+                history_before = cutoff
             restricted = True
         if not _fits(tuple(entries.values())):
             raise MemoryRejection("memory_budget_exceeded")

@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from app.access.models import Project
 from app.assets.models import Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
@@ -13,6 +14,7 @@ from tests.unit.test_director_agent_service import (
     _memory_reply,
     _note,
     _visible_memory,
+    read_shot,
     submit,
 )
 from tests.unit.test_director_agent_service import agent_world as agent_world
@@ -409,6 +411,87 @@ async def test_parent_correction_expires_only_the_confirmed_exception(agent_worl
     ]
     stale = (await world.service.read_thread(thread.id))["memory"].items[-1]
     assert stale.id == items[-1].id and stale.stale_reason == "exception_parent_changed"
+
+
+@pytest.mark.parametrize("focused", [False, True], ids=["project", "shot-ui"])
+async def test_project_thread_preference_survives_unrelated_shot_edit(agent_world, focused):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    quote = "我偏好全片使用自然光"
+    context = {"selected_refs": [{"kind": "shot", "id": world.shot_id}]} if focused else None
+    remembered = await submit(world, thread.id, AgentRequest(
+        content=quote, request_key="thread-preference", ui_context=context,
+        memory_scope="project" if focused else None,
+        expected_versions={f"shot:{world.shot_id}": 1} if focused else {},
+    ), model=ScriptedModel(
+        read_shot(world.shot_id),
+        _memory_reply("收到。", [_note("preference", "current_user", quote)]),
+    ))
+    assert remembered.memory_status == "updated"
+    async with world.factory.begin() as session:
+        row = await session.get(DirectorMessage, remembered.assistant_message_id)
+        [note] = row.metadata_json["conversation_memory"]["entries"]
+        assert note["stability"] == "thread" and note["scope_type"] == "project"
+        project = await session.get(Project, world.service.project_id)
+        assert note["observed_versions"][f"project:{project.id}"] == project.version
+        shot = await session.get(Shot, world.shot_id)
+        shot.version += 1
+        # Simulate an unrelated edit that also advances the coarse project revision.
+        project.version += 1
+    following = ScriptedModel(AgentModelResponse(text="继续讨论。"))
+    result = await submit(world, thread.id, AgentRequest(
+        content="继续讨论全片风格", request_key="after-edit", ui_context=context,
+    ), model=following)
+    assert result.status == "completed"
+    [visible] = _visible_memory(following)["items"]
+    assert visible["id"] == note["id"] and visible["quotes"] == [quote]
+
+
+@pytest.mark.parametrize(
+    "damage", ["three-records", "four-records", "malformed-order", "missing-message"],
+)
+async def test_fallback_recovers_only_proven_survivors_within_three_records(agent_world, damage):
+    from app.director.memory_records import _hash
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    survivor = "全片使用自然光"
+    secret = "全片禁用旧城钟声"
+    first = await submit(world, thread.id, AgentRequest(
+        content=f"{survivor}，{secret}", request_key="start",
+    ), model=ScriptedModel(_memory_reply("收到。", [
+        _note("constraint", "current_user", survivor),
+        _note("constraint", "current_user", secret),
+    ])))
+    assert first.memory_status == "updated"
+    kept, removed = (await world.service.read_thread(thread.id))["memory"].items
+    forgotten = await _forget(world, thread, removed.id)
+    updates = [forgotten]
+    if damage in {"three-records", "four-records"}:
+        followups = ["全片采用低饱和色调", "全片使用固定机位", "全片保留胶片颗粒"]
+        for index, wording in enumerate(followups[:3 if damage == "four-records" else 2]):
+            update = await _pin(world, thread, f"add-{index}", wording)
+            assert update.memory_status == "updated"
+            updates.append(update)
+    async with world.factory.begin() as session:
+        for update in updates:
+            row = await session.get(DirectorMessage, update.assistant_message_id)
+            if damage == "missing-message":
+                await session.delete(row)
+            elif damage == "malformed-order":
+                raw = {**row.metadata_json["conversation_memory"], "suppression_order": []}
+                row.metadata_json = {"conversation_memory": raw}
+                turn = await session.get(DirectorTurn, update.turn_id)
+                audit = {**turn.response_summary["memory_update"], "record_hash": _hash(raw)}
+                turn.response_summary = {**turn.response_summary, "memory_update": audit}
+            else:
+                row.metadata_json = {}
+    expected_ids = [] if damage == "four-records" else [kept.id]
+    disclosure = (await world.service.read_thread(thread.id))["memory"]
+    assert [item.id for item in disclosure.items] == expected_ids
+    model = await _recall(world, thread, "旧城")
+    assert [item["id"] for item in _visible_memory(model)["items"]] == expected_ids
+    assert all(secret not in m.content for call in model.calls for m in call["messages"])
 
 
 async def test_corrupt_record_restarts_only_from_new_user_evidence(agent_world):

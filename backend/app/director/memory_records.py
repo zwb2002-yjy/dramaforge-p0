@@ -133,7 +133,8 @@ class MemoryEntry(_Frozen):
             and self.independent_of_profile
             and self.kind in {"preference", "constraint", "rejection"}
             and not self.sources.has_sources
-            and bool(self.scope_type and self.scope_entity_id and self.source_thread_id)
+            and self.scope_type == "project" and self.scope_entity_id is not None
+            and self.source_thread_id is not None and self.exception_to is None
             and all(root.role == "user" and root.turn_id == self.producer_turn_id
                     for root in self.roots)
         )
@@ -257,9 +258,6 @@ class MemorySelection:
         return not (
             isinstance(update, dict)
             and update.get("status") == "invalid"
-            and update.get("reasons") in (
-                ["exception_unconfirmed"], ["replacement_unavailable"],
-            )
         )
 
     def allows(self, turn: DirectorTurn) -> bool:
@@ -354,10 +352,29 @@ async def _turn_versions(session: AsyncSession, turn: DirectorTurn) -> dict[str,
     return versions
 
 
+def thread_stability_allowed(turn: DirectorTurn, scope: Scope | None, target: UUID | None) -> bool:
+    selection = turn.intent_snapshot.get("conversation_memory_selection")
+    focus = selection.get("focus") if isinstance(selection, dict) else None
+    path = focus.get("path") if isinstance(focus, dict) else None
+    if (
+        scope != "project" or turn.scope_type != "project"
+        or target != turn.scope_entity_id or target != turn.project_id
+        or not isinstance(path, dict) or path.get("project") != str(turn.project_id)
+        or any(turn.intent_snapshot.get(key) for key in (
+            "research", "vision", "question_message_id",
+        ))
+    ):
+        return False
+    # Workbench sends the focused objects' versions even when pinning a project rule.
+    # A version supplied for an object outside that context is an explicit dependency.
+    context_versions = {f"{level}:{identity}" for level, identity in path.items()}
+    return set(turn.input_versions).issubset(context_versions)
+
+
 async def _versions_match(
     session: AsyncSession, *, reader: AgentReadService, versions: Mapping[str, object],
     project_id: UUID, profile_version: int | None, check_profile: bool = True,
-    check_versions: bool = True,
+    check_project_version: bool = True,
 ) -> bool:
     if check_profile:
         profile = await session.scalar(select(ProjectCreativeProfile).where(
@@ -388,13 +405,16 @@ async def _versions_match(
                 return False
         except (AppError, ValueError):
             return False
-        if row is None or row.id != target or (check_versions and row.version != expected):
+        if row is None or row.id != target:
+            return False
+        if (kind != "project" or check_project_version) and row.version != expected:
             return False
     return True
 
 
 async def _root_dependencies(
     session: AsyncSession, root: MemoryRoot, *, project: Project, actor_id: UUID, thread_id: UUID,
+    direct_user: bool = False,
 ) -> frozenset[str] | None:
     result = await session.execute(select(DirectorMessage, DirectorTurn).join(
         DirectorTurn, DirectorTurn.id == DirectorMessage.turn_id,
@@ -408,6 +428,8 @@ async def _root_dependencies(
     if (source := result.tuples().one_or_none()) is None:
         return None
     row, turn = source
+    if direct_user and (row.role != "user" or row.ordinal != 0 or row.created_by != actor_id):
+        return None
     if row.role != root.role or _hash(row.content) != root.content_hash:
         return None
     if row.content[root.start:root.start + len(root.quote)] != root.quote:
@@ -428,17 +450,37 @@ async def _root_dependencies(
     return frozenset(active)
 
 
+def _record_message_id(message: DirectorMessage | None, turn: DirectorTurn) -> UUID | None:
+    if message is not None:
+        return message.id
+    audit = turn.response_summary.get("memory_update")
+    # Require the turn's independently recorded answer identity to agree with the audit.
+    saved = turn.output_snapshot.get("assistant_message_id")
+    if (not isinstance(saved, str) or not isinstance(audit, dict)
+            or audit.get("message_id") != saved):
+        return None
+    try:
+        return UUID(saved)
+    except ValueError:
+        return None
+
+
 async def read_local_record(
     session: AsyncSession, *, project: Project, actor_id: UUID, thread_id: UUID,
     scope_type: str, scope_entity_id: UUID, model_resolution: dict[str, object] | None,
     preference_only: str | None = None,
 ) -> MemorySelection:
     """Recover at most three predecessors, intersecting every intervening survivor audit."""
-    result = await session.execute(select(DirectorMessage, DirectorTurn).join(
-        DirectorTurn, DirectorTurn.id == DirectorMessage.turn_id,
-    ).where(
-        DirectorMessage.project_id == project.id, DirectorMessage.thread_id == thread_id,
-        DirectorMessage.role == "assistant", DirectorMessage.ordinal == 1,
+    # A successful update receipt still fences its predecessors if the message is lost.
+    result = await session.execute(select(DirectorMessage, DirectorTurn).select_from(
+        DirectorTurn,
+    ).outerjoin(DirectorMessage, (
+        (DirectorTurn.id == DirectorMessage.turn_id)
+        & (DirectorMessage.project_id == project.id)
+        & (DirectorMessage.thread_id == thread_id)
+        & (DirectorMessage.role == "assistant")
+        & (DirectorMessage.ordinal == 1)
+    )).where(
         or_(DirectorMessage.metadata_json[MEMORY_KEY].as_string().is_not(None),
             DirectorTurn.response_summary["memory_update"]["status"].as_string() == "updated"),
         DirectorTurn.project_id == project.id, DirectorTurn.actor_id == actor_id,
@@ -453,21 +495,28 @@ async def read_local_record(
         model_resolution = dict(head_turn.model_resolution)
     summary = head_turn.response_summary.get("memory_update")
     forgotten = summary.get("forgotten") if isinstance(summary, dict) else None
-    digest = _hash(head.metadata_json.get(MEMORY_KEY))
+    head_id = _record_message_id(head, head_turn)
+    digest = _hash(head.metadata_json.get(MEMORY_KEY) if head is not None
+                   and isinstance(head.metadata_json, dict) else None)
     retained: set[str] | None = None
     expected: MemoryRecovery | None = None
     record: MemoryRecord | None = None
     recovered_from: UUID | None = None
     for message, producer in candidates:
+        message_id = _record_message_id(message, producer)
+        if message_id is None:
+            break
         audit = producer.response_summary.get("memory_update")
         if expected is not None and (
-            message.id != expected.parent_message_id or not isinstance(audit, dict)
+            message_id != expected.parent_message_id or not isinstance(audit, dict)
             or audit.get("record_hash") != expected.parent_record_hash
         ):
             break
-        raw = message.metadata_json.get(MEMORY_KEY)
+        metadata = message.metadata_json if message is not None else None
+        raw = metadata.get(MEMORY_KEY) if isinstance(metadata, dict) else None
         try:
-            if not isinstance(audit, dict) or audit.get("record_hash") != _hash(raw):
+            if (message is None or not isinstance(audit, dict)
+                    or audit.get("record_hash") != _hash(raw)):
                 raise ValueError("memory digest changed")
             parsed = MemoryRecord.model_validate(raw)
             for key, ranges in parsed.suppressed.items():
@@ -490,10 +539,10 @@ async def read_local_record(
                 record = parsed.model_copy(update={
                     "entries": tuple(i for i in parsed.entries if i.id in retained),
                     "historical_update_restricted": True,
-                    # The head may have lost tombstones, so close its whole past.
-                    "history_before": _utc(head_turn.created_at),
+                    # The head may have lost tombstones. Keep transcript recall closed.
+                    "history_before": None,
                 })
-                recovered_from = message.id
+                recovered_from = message_id
             break
         except (ValidationError, ValueError):
             # This server-written evidence is separate from the damaged payload.
@@ -509,7 +558,7 @@ async def read_local_record(
                 if (expected.parent_message_id is None or not isinstance(previous, dict)
                         or previous.get("message_id") != str(expected.parent_message_id)
                         or previous.get("record_hash") != expected.parent_record_hash
-                        or audit.get("message_id") != str(message.id)):
+                        or audit.get("message_id") != str(message_id)):
                     raise ValueError("unproven predecessor")
                 keep = set(expected.retained_ids)
                 retained = keep if retained is None else retained & keep
@@ -517,7 +566,7 @@ async def read_local_record(
                 break
     if record is None:
         return MemorySelection(
-            head.id, digest, (), 1, historical_update_restricted=True,
+            head_id, digest, (), 1, historical_update_restricted=True,
             invalidated_reasons={"record": 1},
         )
     reader = AgentReadService(
@@ -525,7 +574,7 @@ async def read_local_record(
     )
     valid = []
     stale: list[MemoryEntry] = []
-    invalid: dict[str, int] = {"record_recovered": 1} if recovered_from else {}
+    invalid: dict[str, int] = {"record": 1} if recovered_from else {}
 
     def invalidate(reason: str) -> None:
         invalid[reason] = invalid.get(reason, 0) + 1
@@ -534,14 +583,15 @@ async def read_local_record(
     root_checks: dict[str, frozenset[str] | None] = {}
     answer_dependencies: dict[str, frozenset[str]] = {}
     source_checks: dict[str, bool] = {}
-    producers: dict[UUID, DirectorTurn | None] = {}
+    producers: dict[tuple[UUID, UUID], DirectorTurn | None] = {}
     entries = record.entries if preference_only is None else tuple(
         item for item in record.entries
         if item.id == preference_only and item.personal_skill_eligible
     )
     for item in entries:
-        if item.producer_invocation_id not in producers:
-            producers[item.producer_invocation_id] = await session.scalar(
+        producer_key = (item.producer_invocation_id, item.producer_turn_id)
+        if producer_key not in producers:
+            producers[producer_key] = await session.scalar(
                 select(DirectorTurn).join(
                     DirectorInvocation, DirectorTurn.id == DirectorInvocation.turn_id,
                 ).where(
@@ -550,37 +600,36 @@ async def read_local_record(
                     DirectorInvocation.turn_id == item.producer_turn_id,
                     DirectorInvocation.status == "completed",
                     DirectorTurn.actor_id == actor_id, DirectorTurn.thread_id == thread_id,
+                    DirectorTurn.workspace_id == project.workspace_id,
                     DirectorTurn.status == "completed",
                 ),
             )
-        if not producers[item.producer_invocation_id] or item.id != _hash(
-            item.model_dump(mode="json", exclude={"id"}),
-        ):
+        origin = producers[producer_key]
+        if origin is None or item.id != _hash(item.model_dump(mode="json", exclude={"id"})):
             invalidate("producer")
             continue
-        origin = producers[item.producer_invocation_id]
-        if item.stability == "thread" and (
-            not item.thread_stable or origin is None
-            or any(origin.intent_snapshot.get(key) for key in ("research", "vision"))
-        ):
-            invalidate("stability_unproven")
-            continue
+        thread_stable = item.thread_stable and thread_stability_allowed(
+            origin, item.scope_type, item.scope_entity_id,
+        )
+        # The explicitly saved personal skill uses its source's original version fence.
+        check_project_version = preference_only is not None or not thread_stable
         version_key = _hash([item.observed_versions, item.profile_version,
-                             item.independent_of_profile, item.thread_stable])
+                             item.independent_of_profile, check_project_version])
         if version_key not in version_checks:
             version_checks[version_key] = await _versions_match(
                 session, reader=reader, versions=item.observed_versions,
                 project_id=project.id, profile_version=item.profile_version,
                 check_profile=not item.independent_of_profile,
-                check_versions=not item.thread_stable,
+                check_project_version=check_project_version,
             )
         roots_valid = True
         dependencies: set[str] = set()
         for root in item.roots:
-            key = _hash(root.model_dump(mode="json"))
+            key = _hash([root.model_dump(mode="json"), thread_stable])
             if key not in root_checks:
                 root_checks[key] = await _root_dependencies(
                     session, root, project=project, actor_id=actor_id, thread_id=thread_id,
+                    direct_user=thread_stable,
                 )
             required = root_checks[key]
             if required is None:
@@ -614,7 +663,7 @@ async def read_local_record(
             invalidate("entity_or_profile_version")
             stale.append(item)
     return MemorySelection(
-        head.id, digest, tuple(valid), len(entries) - len(valid) + bool(recovered_from),
+        head_id, digest, tuple(valid), len(entries) - len(valid) + bool(recovered_from),
         record.suppressed, record.historical_update_restricted, invalid, tuple(stale),
         forgotten if type(forgotten) is int and 0 <= forgotten <= 16 else 0,
         owned=record.entries, answer_dependencies=answer_dependencies,
