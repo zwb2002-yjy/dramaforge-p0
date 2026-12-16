@@ -308,14 +308,16 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
     # One measured rejection: the second count already omits both complete
     # history groups; linear probing would need one round per group.
     assert len(counted) == 2
-    assert _history_notice(counted[0])["omitted_groups"] == 0
-    assert _history_notice(counted[1])["omitted_groups"] == 2
-    # The history conversations are gone; only quoted memory notes remain.
-    assert all(
-        "素雅画风" not in (message.get("content") or "")
-        for message in counted[1]["messages"]
-        if message.get("role") != "system"
-    )
+    assert _history_notice(counted[0]) == {"omitted_groups": 0}
+    notice = _history_notice(counted[1])
+    assert notice["omitted_groups"] == 2
+    root = notice["directory"]["task_root"]
+    assert root["content"] == "第0条偏好原文：素雅画风"
+    assert [message["content"] for message in counted[1]["messages"]
+            if message["role"] != "system"] == ["继续当前方案"]
+    assert len([message for message in counted[1]["messages"]
+                if root["content"] in message["content"]]) == 1
+    assert "第1条偏好原文：素雅画风" not in json.dumps(counted[1], ensure_ascii=False)
     async with world.factory() as session:
         [call] = list(await session.scalars(select(DirectorInvocation).where(
             DirectorInvocation.turn_id == current_turn_id,
@@ -336,7 +338,9 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
         assert identity == submitted[0].wire_identity()
         assert len(identity) == 64 and all(c in "0123456789abcdef" for c in identity)
         context = turn.response_summary["context"]
-        assert all(context[key] == value for key, value in snapshot["context_projection"].items())
+        projection = dict(snapshot["context_projection"])
+        assert context["fitting"]["bucket_bytes"] == projection.pop("bucket_bytes")
+        assert {key: context[key] for key in projection} == projection
         submitted_prompt = {key: counted[-1][key] for key in ("messages", "tools")}
         def compact_bytes(value):
             return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
@@ -357,6 +361,7 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
 
 @pytest.mark.parametrize("outcome", [
     "fits_after_omission", "unknown_after_omission", "required", "exhausted", "unavailable",
+    "fits_after_facts", "unknown_after_facts", "facts_then_omission",
 ])
 async def test_token_window_refits_only_complete_history_and_records_the_actual_input(
     agent_world, monkeypatch, outcome,
@@ -388,7 +393,30 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
     generated = []
     receipts = []
     current_turn_id = None
-    fits_after_omission = outcome in {"fits_after_omission", "unknown_after_omission"}
+    fits_after_omission = outcome in {
+        "fits_after_omission", "unknown_after_omission", "facts_then_omission",
+    }
+    fits_after_facts = outcome in {"fits_after_facts", "unknown_after_facts"}
+    accepted_by_counter = fits_after_omission or fits_after_facts
+    with_optional_facts = fits_after_facts or outcome == "facts_then_omission"
+    expected_counts = 3 if outcome == "facts_then_omission" else (
+        2 if accepted_by_counter or outcome == "exhausted" else 1
+    )
+    if with_optional_facts:
+        execution_inputs = world.service._context.execution_inputs
+
+        async def include_optional_draft(*args, **kwargs):
+            messages, sources = await execution_inputs(*args, **kwargs)
+            index = next(i for i, row in enumerate(messages)
+                         if row.role == "system" and '"recorded_facts"' in row.content)
+            payload = json.loads(messages[index].content)
+            payload["recorded_facts"]["pending_film_draft"] = {"draft": "可选草案" * 100}
+            messages[index] = messages[index].model_copy(update={
+                "content": json.dumps(payload, ensure_ascii=False),
+            })
+            return messages, sources
+
+        monkeypatch.setattr(world.service._context, "execution_inputs", include_optional_draft)
 
     async def handler(request):
         body = json.loads(request.content)
@@ -402,7 +430,7 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
             counted.append(body)
             if outcome == "unavailable":
                 code = "DIRECTOR_TOKEN_COUNT_UNAVAILABLE"
-            elif len(counted) == 1 or not fits_after_omission:
+            elif len(counted) < expected_counts or not accepted_by_counter:
                 code = "DIRECTOR_TOKEN_CONTEXT_LIMIT"
             else:
                 receipt = {
@@ -419,7 +447,7 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
         assert request.url.path.endswith("/chat/completions")
         generated.append(body)
         assert text_request_hash(body["model"], body) == receipts[-1]["request_hash"]
-        if outcome == "unknown_after_omission":
+        if outcome.startswith("unknown_after_"):
             raise httpx.ReadTimeout("synthetic lost generation response", request=request)
         return httpx.Response(200, json={
             "choices": [{"finish_reason": "stop", "message": {
@@ -464,26 +492,53 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
     ), model=binding)
     current_turn_id = accepted.turn_id
     result = await execute(world, accepted, model=binding)
-    assert len(counted) == (2 if fits_after_omission or outcome == "exhausted" else 1)
-    if len(counted) == 2:
-        assert counted[0]["tools"] == counted[1]["tools"]
-        assert "discarded-original-sentinel" in json.dumps(counted[0], ensure_ascii=False)
-        assert all(
-            "discarded-original-sentinel" not in (message.get("content") or "")
-            for message in counted[1]["messages"] if message["role"] != "system"
-        )
-        required_prefix = [
-            message for message in counted[0]["messages"] if message["role"] == "system"
+    assert len(counted) == expected_counts
+    root_text = "discarded-original-sentinel；我偏好素雅画风"
+    if len(counted) > 1:
+        assert all(body["tools"] == counted[0]["tools"] for body in counted)
+        assert _history_notice(counted[0]) == {"omitted_groups": 0}
+        assert [message["content"] for message in counted[0]["messages"]
+                if message["role"] != "system"] == [
+            root_text, "discarded-answer-sentinel", "本轮只讨论现在的要求",
         ]
-        assert counted[1]["messages"][:len(required_prefix)] == required_prefix
+        if with_optional_facts:
+            assert _history_notice(counted[1]) == {"omitted_groups": 0}
+            assert [row for row in counted[1]["messages"] if row["role"] != "system"] == [
+                row for row in counted[0]["messages"] if row["role"] != "system"
+            ]
+            assert "pending_film_draft" in json.dumps(counted[0], ensure_ascii=False)
+            assert "pending_film_draft" not in json.dumps(counted[1], ensure_ascii=False)
+        if not fits_after_facts:
+            notice = _history_notice(counted[-1])
+            assert notice["omitted_groups"] == 1
+            assert notice["directory"]["task_root"]["content"] == root_text
+            assert [message["content"] for message in counted[-1]["messages"]
+                    if message["role"] != "system"] == ["本轮只讨论现在的要求"]
+            assert len([message for message in counted[-1]["messages"]
+                        if root_text in message["content"]]) == 1
+            assert "discarded-answer-sentinel" not in json.dumps(counted[-1], ensure_ascii=False)
+        required_prefix = [message for message in counted[0]["messages"]
+                           if message["role"] == "system"]
+        omitted_optional = {"director_ledger"}
+        if with_optional_facts:
+            omitted_optional.add("pending_film_draft")
+        actual_prefix = counted[-1]["messages"][:len(required_prefix)]
+        for original, refitted in zip(required_prefix, actual_prefix, strict=True):
+            if '"recorded_facts"' not in original["content"]:
+                assert refitted == original
+                continue
+            expected = json.loads(original["content"])
+            for name in omitted_optional:
+                expected["recorded_facts"].pop(name)
+            assert refitted["role"] == "system" and json.loads(refitted["content"]) == expected
         assert any("我偏好素雅画风" in message["content"] for message in required_prefix)
     async with world.factory() as session:
         calls = list(await session.scalars(select(DirectorInvocation).where(
             DirectorInvocation.turn_id == current_turn_id,
         )))
         turn = await session.get(DirectorTurn, current_turn_id)
-        if fits_after_omission:
-            if outcome == "fits_after_omission":
+        if accepted_by_counter:
+            if not outcome.startswith("unknown_after_"):
                 assert result.status == "completed" and result.memory_status == "updated"
             else:
                 assert result.transport_status == "unknown_submission"
@@ -496,19 +551,20 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
                 snapshot["context_projection"]["context_hash"] == hashlib.sha256(actual).hexdigest()
             )
             assert snapshot["context_projection"]["request_bytes"] == len(actual)
-            assert snapshot["context_projection"]["omitted_history_groups"] == 1
-            assert snapshot["context_projection"]["retained_history_groups"] == 0
+            projection = dict(snapshot["context_projection"])
+            assert projection["omitted_history_groups"] == int(fits_after_omission)
+            assert projection["retained_history_groups"] == int(fits_after_facts)
+            assert calls[0].model_resolution == turn.model_resolution
+            assert snapshot.get("optional_facts_refit", False) == with_optional_facts
             assert snapshot["context_budget"]["request_hash"] == receipts[0]["request_hash"]
             assert "original_request_json" not in snapshot
-            assert all(
-                "discarded-original-sentinel" not in message["content"]
-                for message in snapshot["messages"] if message["role"] != "system"
-            )
+            assert [(row["role"], row["content"]) for row in snapshot["messages"]] == [
+                (row["role"], row["content"]) for row in counted[-1]["messages"]
+            ]
             context = turn.response_summary["context"]
-            assert all(
-                context[key] == value for key, value in snapshot["context_projection"].items()
-            )
-            assert context["passes"][0]["compaction"]["boundary"] == 1
+            assert context["fitting"]["bucket_bytes"] == projection.pop("bucket_bytes")
+            assert {key: context[key] for key in projection} == projection
+            assert context["passes"][0]["compaction"]["boundary"] == int(fits_after_omission)
             original_input_hash = calls[0].input_hash
             original_snapshot = json.dumps(snapshot, sort_keys=True)
         else:
@@ -516,7 +572,7 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
             assert result.stop_reason == (
                 "DIRECTOR_TOKEN_COUNT_UNAVAILABLE" if outcome == "unavailable" else "context_limit"
             )
-    if fits_after_omission:
+    if accepted_by_counter:
         # Exercise the invocation read path with a recovered lease, before a
         # worker would finish its turn. Source/model checks and fingerprint
         # comparison remain real; no new preflight may be used for this call.
@@ -525,14 +581,14 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
 
         monkeypatch.setattr(world.service._context, "guard", recovered_guard)
         args, kwargs = initial_step[0]
-        if outcome == "unknown_after_omission":
+        if outcome.startswith("unknown_after_"):
             with pytest.raises(AgentHalt) as pending:
                 await model_step(*args, **kwargs)
             assert pending.value.reason == "unknown_submission"
         else:
             restored = await model_step(*args, **kwargs)
             assert json.loads(restored.text)["answer"] == "按已知偏好继续。"
-        assert len(counted) == 2 and len(generated) == 1
+        assert len(counted) == expected_counts and len(generated) == 1
         async with world.factory() as session:
             [saved] = list(await session.scalars(select(DirectorInvocation).where(
                 DirectorInvocation.turn_id == current_turn_id,

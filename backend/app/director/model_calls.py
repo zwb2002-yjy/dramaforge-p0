@@ -31,6 +31,7 @@ from app.director.agent_context import (
     fit_agent_context,
     next_omission_after_limit,
     prompt_evidence,
+    refit_without_optional_facts,
 )
 from app.director.agent_harness import (
     AgentHalt,
@@ -182,12 +183,14 @@ class AgentModelCalls:
         checked: PreparedAgentTextRequest | None = None
         counted_requests: set[str] = set()
         minimum_omitted_history_groups = 0
+        omit_optional_facts = False
         for _attempt in range(_MAX_CONTEXT_PREFLIGHTS):
             outcome = await self._model_call_pass(
                 turn_id, lease, model, original_messages, tools, step,
                 context_evidence=context_evidence, prepared=prepared,
                 history_frames=history_frames, initial_sources=initial_sources, checked=checked,
                 minimum_omitted_history_groups=minimum_omitted_history_groups,
+                omit_optional_facts=omit_optional_facts,
             )
             if isinstance(outcome, _Replay):
                 return outcome.response
@@ -214,8 +217,16 @@ class AgentModelCalls:
                 if (
                     preflight_code == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
                     and exc.details.get("generation_submitted") is False
-                    and outcome.projected.retained_history_groups > 0
                 ):
+                    if (
+                        not omit_optional_facts
+                        and (reduced := refit_without_optional_facts(outcome.projected)) is not None
+                    ):
+                        omit_optional_facts = True
+                        minimum_omitted_history_groups = reduced.omitted_history_groups
+                        continue
+                    if not outcome.projected.retained_history_groups:
+                        raise AgentHalt("context_limit") from exc
                     # The rejection measures the over-budget request; use that
                     # measurement to jump near a fitting omission instead of
                     # stepping one group per full re-count.
@@ -267,6 +278,7 @@ class AgentModelCalls:
         initial_sources: AgentSourceBasis,
         checked: PreparedAgentTextRequest | None,
         minimum_omitted_history_groups: int,
+        omit_optional_facts: bool,
     ) -> _PreflightRequested | _Replay | _Submission:
         """Rebuild every pre-submission check and either submit or ask for counting.
 
@@ -321,9 +333,13 @@ class AgentModelCalls:
                 if type(recorded) is not int:
                     raise AgentHalt("context_stale")
                 minimum_omitted_history_groups = recorded
+                omit_optional_facts = (
+                    previous_call.request_snapshot.get("optional_facts_refit") is True
+                )
             projected = (
                 context_evidence
                 if context_evidence is not None
+                and not omit_optional_facts
                 and minimum_omitted_history_groups <= context_evidence.omitted_history_groups
                 and (input_limit is None or context_evidence.estimated_input_tokens <= input_limit)
                 and (not restore_projection
@@ -346,6 +362,7 @@ class AgentModelCalls:
                         dict(context_evidence.bucket_caps) if context_evidence is not None else None
                     ),
                     task_root=context_evidence.task_root if context_evidence is not None else None,
+                    omit_optional_facts=omit_optional_facts,
                 )
             )
             messages = list(projected.messages)
@@ -415,6 +432,7 @@ class AgentModelCalls:
                         tokens_per_byte=projected.tokens_per_byte,
                         buckets=dict(projected.bucket_caps),
                         task_root=projected.task_root,
+                        omit_optional_facts=omit_optional_facts,
                     )
                     messages = list(projected.messages)
                     attachment_evidence[
@@ -557,6 +575,7 @@ class AgentModelCalls:
                     "messages": [m.model_dump(mode="json") for m in messages],
                     "tools": tools,
                     "context_projection": context_summary,
+                    **({"optional_facts_refit": True} if omit_optional_facts else {}),
                     **({"prompt": prompt} if prompt is not None else {}),
                     "egress_admission": admission.evidence(),
                     "source_basis": sources.model_dump(mode="json"),
@@ -632,11 +651,15 @@ class AgentModelCalls:
             passes = previous_context.get("passes") if isinstance(previous_context, dict) else None
             projected_passes = list(passes) if isinstance(passes, list) else []
             projected_passes.append(context_with_usage(measured, {}))
+            # Keep fitting buckets under `fitting` and wire buckets at the top
+            # level. The immutable invocation snapshot still uses its original shape.
+            turn_projection = {key: value for key, value in context_summary.items()
+                               if key != "bucket_bytes"}
             turn.response_summary = {
                 **turn.response_summary,
                 "model_calls": step,
                 "context": {
-                    **context_summary,
+                    **turn_projection,
                     **turn_context_metrics(projected_passes, turn.token_usage),
                 },
                 "source_basis": sources.model_dump(mode="json"),

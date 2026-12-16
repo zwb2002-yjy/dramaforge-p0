@@ -677,10 +677,22 @@ def refit_without_optional_facts(projected: AgentContext) -> AgentContext | None
         )
     except AgentContextOverflow:
         return None
+    newly_omitted = set(candidate.omitted_facts) - set(projected.omitted_facts)
+    if newly_omitted == {"director_ledger"} and not any(
+        isinstance(facts := system_payload(message).get("recorded_facts"), dict)
+        and isinstance(ledger := facts.get("director_ledger"), dict)
+        and any(
+            isinstance(section := ledger.get(name), dict) and section.get("total", 0)
+            for name in ("decisions", "proposals", "execution_receipts")
+        )
+        for message in projected.messages
+    ):
+        # Do not spend a count on removing only the empty ledger envelope.
+        return None
     if (
         candidate.omitted_history_groups != projected.omitted_history_groups
         or candidate.request_bytes >= projected.request_bytes
-        or candidate.omitted_facts == projected.omitted_facts
+        or not newly_omitted
     ):
         return None
     return candidate

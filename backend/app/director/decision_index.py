@@ -352,8 +352,8 @@ def build_decision_index(
             **_codes(goal, ("status", "desired_state", "wait_reason")),
         }
     available = {
-        name for tool in tools if isinstance(spec := tool.get("function"), dict)
-        and isinstance(name := spec.get("name"), str)
+        tool_name for tool in tools if isinstance(spec := tool.get("function"), dict)
+        and isinstance(tool_name := spec.get("name"), str)
     }
     entries["read_with"] = [
         name
