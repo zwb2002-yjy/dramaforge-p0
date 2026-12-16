@@ -41,7 +41,8 @@ class DirectorUsageRead(BaseModel):
             completion_tokens=_token_count(turn.token_usage.get("completion_tokens")),
             reported_cost=(
                 format(turn.provider_cost, "f")
-                if turn.cost_status == "reported" and turn.provider_cost is not None else None
+                if turn.cost_status == "reported" and turn.provider_cost is not None
+                else None
             ),
             currency=turn.currency,
         )
@@ -73,7 +74,8 @@ def _message_bucket(message: TextMessage, *, historical: bool) -> str:
 
 
 def _prompt_buckets(
-    messages: list[TextMessage], tools: Sequence[dict[str, Any]],
+    messages: list[TextMessage],
+    tools: Sequence[dict[str, Any]],
     required_user_groups: int,
 ) -> dict[str, int]:
     buckets = dict.fromkeys(_BUCKETS, 0)
@@ -121,6 +123,9 @@ def measure_context(
     model_identity: str | None = None,
     omission_reasons: Sequence[str] = (),
     directory_bytes: int = 0,
+    fitting_caps: Mapping[str, int] | None = None,
+    fitting_bucket_bytes: Mapping[str, int] | None = None,
+    omitted_facts: Sequence[str] = (),
 ) -> dict[str, object]:
     buckets = _prompt_buckets(messages, tools, required_user_groups)
     prompt_bytes = sum(buckets.values())
@@ -164,8 +169,15 @@ def measure_context(
         "tools_schema_bytes": buckets["tools_schema"],
         "bucket_tokens": bucket_tokens,
         "bucket_bytes": buckets,
+        "fitting": {
+            "caps": dict(fitting_caps or {}),
+            "bucket_bytes": dict(fitting_bucket_bytes or {}),
+            "omitted_facts": list(omitted_facts),
+        },
         "compaction": {
-            "before": before, "after": after, "boundary": omitted_history_groups,
+            "before": before,
+            "after": after,
+            "boundary": omitted_history_groups,
             "window_omitted_groups": window_omitted_groups,
             "omission_reasons": reasons,
             "directory_bytes": directory_bytes,
@@ -178,7 +190,8 @@ def _token_count(value: object) -> int | None:
 
 
 def context_with_usage(
-    measured: Mapping[str, object], usage: Mapping[str, object],
+    measured: Mapping[str, object],
+    usage: Mapping[str, object],
 ) -> dict[str, object]:
     prompt = _token_count(usage.get("prompt_tokens"))
     completion = _token_count(usage.get("completion_tokens"))
@@ -196,7 +209,8 @@ def context_with_usage(
 
 
 def turn_context_metrics(
-    passes: list[dict[str, object]], usage: Mapping[str, object],
+    passes: list[dict[str, object]],
+    usage: Mapping[str, object],
 ) -> dict[str, object]:
     first_answer = next((row["ttfb_ms"] for row in passes if "ttfb_ms" in row), None)
     return {
@@ -209,7 +223,10 @@ def turn_context_metrics(
 
 
 def project_invocation_usage(
-    turn: DirectorTurn, invocations: Sequence[DirectorInvocation], *, update_transport: bool,
+    turn: DirectorTurn,
+    invocations: Sequence[DirectorInvocation],
+    *,
+    update_transport: bool,
 ) -> dict[str, object] | None:
     costs = [item.reported_cost for item in invocations]
     if costs and all(value is not None for value in costs):

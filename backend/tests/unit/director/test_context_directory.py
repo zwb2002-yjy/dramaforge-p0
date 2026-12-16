@@ -81,7 +81,7 @@ def test_directory_replaces_excerpts_and_ledger_without_truncating_required_grou
     full = _fit(messages, max_bytes=64000)
     assert full.messages == tuple(messages)
     assert not full.directory_bytes and not full.omission_reasons
-    compact = _fit(messages, max_bytes=full.request_bytes - 1)
+    compact = _fit(messages, max_bytes=full.request_bytes - 5000)
     assert compact.original_messages == full.messages
     assert compact.tools == full.tools
     assert compact.messages[-4:] == tuple(messages[-4:])
@@ -210,3 +210,98 @@ async def test_strict_recount_binds_final_directory_or_stops(agent_world, monkey
     assert metrics["compaction"]["directory_bytes"] > 0
     assert "provider_context_limit" in metrics["compaction"]["omission_reasons"]
     assert metrics["counted_input_tokens"] == 132 and metrics["prompt_tokens"] == 137
+    assert metrics["fitting"]["caps"] == projection["bucket_caps"]
+    assert metrics["fitting"]["bucket_bytes"] == projection["bucket_bytes"]
+
+
+def test_task_root_is_only_sent_in_compaction_directory():
+    messages = [
+        _system(task_root={"message_id": "root-1", "content": "制作一支长片"}),
+        *_prompt(),
+    ]
+    full = _fit(messages, max_bytes=64000)
+    assert all("task_root" not in row.content for row in full.messages)
+    compact = _fit(messages, max_bytes=64000, minimum_omitted_history_groups=1)
+    notice = next(row for row in compact.messages if "history_compaction" in row.content)
+    index = json.loads(notice.content)["history_compaction"]["directory"]
+    assert index["task_root"] == {"message_id": "root-1", "content": "制作一支长片"}
+    assert compact.directory_bytes <= DIRECTORY_MAX_BYTES
+    assert "task_root" not in compact.original_request_json
+
+
+def test_task_root_is_injected_when_only_the_frozen_history_window_omitted():
+    ledger = json.loads(_prompt()[2].content)["recorded_facts"]["director_ledger"]
+    messages = [
+        _system(
+            prompt_version=DIRECTOR_PROMPT_VERSION,
+            task_root={"message_id": "root-2", "content": "当前交付物是正片"},
+            recorded_facts={
+                "goal_state": {"master_run_id": "goal", "plan_id": "plan", "revision": 3},
+                "director_ledger": ledger,
+            },
+        ),
+        _system(history_window={"omitted_completed_groups": 12}),
+        AgentMessage(role="user", content="继续"),
+    ]
+    result = fit_agent_context(messages=messages, tools=[], max_bytes=64000)
+    assert result.omitted_history_groups == 0
+    assert result.window_omissions == 12
+    notice = next(row for row in result.messages if "history_compaction" in row.content)
+    index = json.loads(notice.content)["history_compaction"]["directory"]
+    assert index["task_root"]["message_id"] == "root-2"
+    assert "history_window" in result.omission_reasons
+
+
+def test_optional_recorded_facts_are_removed_before_history_is_omitted():
+    messages = _prompt()
+    facts = json.loads(messages[2].content)
+    facts["recorded_facts"]["pending_film_draft"] = {"draft": "长" * 8000}
+    messages[2] = _system(**facts)
+    result = _fit(messages, max_bytes=64000)
+    assert result.omitted_history_groups == 0
+    assert "pending_film_draft" in result.omitted_facts
+    facts = next(
+        json.loads(row.content)["recorded_facts"]
+        for row in result.messages
+        if "recorded_facts" in row.content
+    )
+    assert "pending_film_draft" not in facts
+    assert "facts_optional" in result.omission_reasons
+    assert facts["goal_state"]["revision"] == 3
+
+
+def test_explicit_history_bucket_cap_omits_whole_groups_but_preserves_current_turns():
+    result = _fit(_prompt(), max_bytes=64000, buckets={"history": 4000})
+    assert result.omitted_history_groups == 1
+    assert dict(result.bucket_bytes)["history"] <= 4000
+    assert result.messages[-4:] == tuple(_prompt()[-4:])
+    assert "bucket_history" in result.omission_reasons
+
+
+def test_optional_fact_cap_degrades_optional_facts_before_required_buckets():
+    messages = _prompt()
+    payload = json.loads(messages[2].content)
+    payload["recorded_facts"]["pending_film_draft"] = {"draft": "长" * 3000}
+    messages[2] = _system(**payload)
+    result = _fit(messages, max_bytes=64000, buckets={"recorded_facts": 1024})
+    retained = json.loads(result.messages[2].content)["recorded_facts"]
+    assert result.omitted_history_groups == 0
+    assert result.omitted_facts == ("director_ledger", "pending_film_draft")
+    assert retained["goal_state"]["revision"] == 3
+    assert "pending_film_draft" not in retained
+
+
+def test_hard_cap_on_required_tool_schema_fails_without_dropping_tools_or_current_context():
+    with pytest.raises(AgentContextOverflow):
+        _fit(_prompt(), max_bytes=64000, buckets={"tools_schema": 0})
+
+
+def test_default_optional_fact_cap_preserves_large_required_direction():
+    messages = _prompt()
+    payload = json.loads(messages[2].content)
+    payload["recorded_facts"]["confirmed_direction"] = {"content": "必要方向" * 2000}
+    messages[2] = _system(**payload)
+    result = _fit(messages, max_bytes=64000)
+    assert result.omitted_history_groups == 0
+    assert not result.omitted_facts
+    assert result.messages[2] == messages[2]

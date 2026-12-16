@@ -336,7 +336,14 @@ class AgentModelCalls:
                     required_user_groups=(
                         context_evidence.required_user_groups if context_evidence is not None else 1
                     ),
-                    tokens_per_byte=tokens_per_byte,
+                    tokens_per_byte=(
+                        context_evidence.tokens_per_byte
+                        if context_evidence is not None else tokens_per_byte
+                    ),
+                    buckets=(
+                        dict(context_evidence.bucket_caps) if context_evidence is not None else None
+                    ),
+                    task_root=context_evidence.task_root if context_evidence is not None else None,
                 )
             )
             messages = list(projected.messages)
@@ -403,7 +410,9 @@ class AgentModelCalls:
                         max_input_tokens=input_limit,
                         minimum_omitted_history_groups=minimum_omitted_history_groups,
                         required_user_groups=projected.required_user_groups,
-                        tokens_per_byte=tokens_per_byte,
+                        tokens_per_byte=projected.tokens_per_byte,
+                        buckets=dict(projected.bucket_caps),
+                        task_root=projected.task_root,
                     )
                     messages = list(projected.messages)
                     attachment_evidence[
@@ -505,6 +514,9 @@ class AgentModelCalls:
                 "context_hash": projected.context_hash,
                 "omitted_history_groups": projected.omitted_history_groups,
                 "retained_history_groups": projected.retained_history_groups,
+                "bucket_caps": dict(projected.bucket_caps),
+                "bucket_bytes": dict(projected.bucket_bytes),
+                "omitted_facts": list(projected.omitted_facts),
                 # The declared identity of the wire request that was counted
                 # and submitted, so the invariant is observable in durable
                 # facts rather than only inside one turn's memory.
@@ -550,7 +562,11 @@ class AgentModelCalls:
             ):
                 raise AgentHalt("unknown_submission")
             uncompressed = None
-            if projected.omitted_history_groups or projected.directory_bytes:
+            if (
+                projected.omitted_history_groups
+                or projected.directory_bytes
+                or projected.omitted_facts
+            ):
                 original = list(projected.original_messages)
                 if isinstance(model, ResolvedAgentTextModel):
                     uncompressed = model.prepare_request(
@@ -585,6 +601,9 @@ class AgentModelCalls:
                 model_identity=identity,
                 omission_reasons=projected.omission_reasons,
                 directory_bytes=projected.directory_bytes,
+                fitting_caps=dict(projected.bucket_caps),
+                fitting_bucket_bytes=dict(projected.bucket_bytes),
+                omitted_facts=projected.omitted_facts,
             )
             invocation.response_summary = {
                 **invocation.response_summary, "context_metrics": measured,

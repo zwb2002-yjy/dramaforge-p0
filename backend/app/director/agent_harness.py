@@ -346,7 +346,10 @@ class DirectorAgentHarness:
                     minimum_omitted_history_groups=(
                         projection.omitted_history_groups + projection.retained_history_groups
                     ),
-                    tokens_per_byte=self._tokens_per_byte,
+                    tokens_per_byte=projection.tokens_per_byte,
+                    buckets=dict(projection.bucket_caps),
+                    task_root=projection.task_root,
+                    max_input_tokens=projection.max_input_tokens,
                 )
                 try:
                     response = await self._bounded(lambda: submit(compacted))
