@@ -22,6 +22,8 @@ worker lease prevents checkpoint continuation.
 
 ## Conversation history and memory
 
+Each accepted Agent turn stores the current task-root user message ID. A deterministic replacement detector changes it only when the user explicitly negates or replaces the old deliverable and names a different output; changing a detail does not reset it. The reference preserves the older task as an archival root, not as authority. When model fitting omits history, the active root is revalidated against its original actor, thread, message hash, source permissions and memory suppression before a 200-character quote is included in the bounded compaction directory.
+
 The project conversation stays open across episode, scene and shot changes. The server
 resolves the selected object chain and freezes the applicable notes at acceptance. A note
 binds its original quote, actor, thread, target, dependencies, explicit replacements and

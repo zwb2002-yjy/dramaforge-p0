@@ -66,7 +66,7 @@ from app.director.agent_tools import (
     ToolRegistry,
 )
 from app.director.asset_sources import ASSET_READ_TOOLS
-from app.director.assistant_models import DirectorThread, DirectorToolCall
+from app.director.assistant_models import DirectorMessage, DirectorThread, DirectorToolCall
 from app.director.context_calibration import sample_context_calibration
 from app.director.creative_capabilities.agent_skills import build_agent_skill_context
 from app.director.creative_capabilities.contracts import ContentStage
@@ -529,6 +529,55 @@ class ContextAssembler:
                 raise stale_question() from exc
         return history
 
+    async def task_root(
+        self, session: AsyncSession, *, turn: DirectorTurn, project: Project,
+        memory: MemorySelection,
+    ) -> tuple[dict[str, object] | None, AgentSourceBasis]:
+        """Revalidate the original user quote independently of the history window."""
+        empty = AgentSourceBasis()
+        identity = turn.intent_snapshot.get("task_root")
+        if turn.task_root_message_id is None or not isinstance(identity, dict):
+            return None, empty
+        root = await session.scalar(select(DirectorMessage).where(
+            DirectorMessage.id == turn.task_root_message_id,
+            DirectorMessage.project_id == project.id,
+            DirectorMessage.thread_id == turn.thread_id,
+            DirectorMessage.created_by == turn.actor_id,
+            DirectorMessage.role == "user", DirectorMessage.ordinal == 0,
+        ))
+        if root is None or identity != {
+            "message_id": str(root.id), "content_hash": fingerprint(root.content),
+        } or root.id in memory.suppressed_message_ids:
+            return None, empty
+        basis = empty
+        if root.turn_id != turn.id:
+            origin = await session.get(DirectorTurn, root.turn_id)
+            if (
+                origin is None or origin.status != "completed" or origin.turn_kind != "agent"
+                or origin.project_id != turn.project_id or origin.workspace_id != turn.workspace_id
+                or origin.actor_id != turn.actor_id or origin.thread_id != turn.thread_id
+                or origin.scope_type != turn.scope_type
+                or origin.scope_entity_id != turn.scope_entity_id
+                or not memory.allows_task_root(origin)
+            ):
+                return None, empty
+            try:
+                basis = read_source_basis(origin.response_summary.get("source_basis"))
+                await require_source_basis(
+                    session, basis=basis, project=project, actor_id=turn.actor_id,
+                    thread_id=turn.thread_id, model_resolution=dict(turn.model_resolution),
+                )
+                # Reuse the complete history authorization including question, personal
+                # skill and original tool evidence checks, even outside the scan window.
+                await self.model_history(
+                    session, project=project, thread_id=turn.thread_id,
+                    model_resolution=dict(turn.model_resolution), max_turn_groups=0,
+                    memory=memory, question_turn=origin,
+                )
+            except AppError:
+                return None, empty
+        return {"message_id": str(root.id), "content": root.content[:200]}, basis
+
     async def execution_inputs(
         self,
         session: AsyncSession,
@@ -563,6 +612,13 @@ class ContextAssembler:
             raise AgentHalt("context_stale")
         labels = await memory_labels(session, turn=turn, history=history, selected=memory)
         messages = initial_messages(snapshot, context.model_dump(mode="json"), history.time_range)
+        root, root_sources = await self.task_root(
+            session, turn=turn, project=project, memory=memory,
+        )
+        if root is not None:
+            messages.append(AgentMessage(
+                role="system", content=json.dumps({"task_root": root}, ensure_ascii=False),
+            ))
         facts: dict[str, object] = {
             key: snapshot[key]
             for key in (
@@ -618,7 +674,9 @@ class ContextAssembler:
         messages.extend(history.messages)
         messages.append(AgentMessage(role="user", content=message.content))
         try:
-            sources = merge_source_bases(history.source_basis, plan_sources, memory.sources)
+            sources = merge_source_bases(
+                history.source_basis, plan_sources, memory.sources, root_sources,
+            )
             return messages, _with_question_sources(turn, sources)
         except AppError as exc:
             raise AgentHalt("context_stale") from exc
