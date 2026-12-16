@@ -20,6 +20,17 @@ can continue once from a safe checkpoint in its active lease and remaining
 execution time. An unfinished operation, ambiguous submission or expired
 worker lease prevents checkpoint continuation.
 
+Checkpoint commits stay synchronous. The PostgreSQL saver can losslessly compress a
+4 KiB to 8 MiB msgpack value when that saves at least one eighth of the payload. Smaller,
+larger or poorly compressible values retain the original encoding. A bounded decoder
+passes the result to the same restricted serializer. This reduces repeated transcript
+bytes, not the number of nodes or writes. The measurement counts serialized checkpoint
+metadata, blobs and pending writes, not indexes, WAL or physical storage.
+
+Upgrade all readers of a shared checkpoint store before permitting the first compressed
+write. New readers also accept ordinary checkpoints. Rollback must retain support for
+`dramaforge-zlib-msgpack-v1` while those checkpoints can be resumed.
+
 ## Conversation history and memory
 
 Each accepted Agent turn stores the current task-root user message ID. A deterministic replacement detector changes it only when the user explicitly negates or replaces the old deliverable and names a different output; changing a detail does not reset it. The reference preserves the older task as an archival root, not as authority. When model fitting omits history, the active root is revalidated against its original actor, thread, message hash, source permissions and memory suppression before a 200-character quote is included in the bounded compaction directory.
@@ -31,6 +42,14 @@ any broader rule it qualifies. A local exception becomes stale when its parent c
 An incidental edit alone does not set a lasting preference. Historical notes without
 verified scope remain available for review in their own thread.
 
+Scope determines where a note applies. Stability determines what invalidates it. Only
+server-verified, source-free project rules quoted directly from the current user can
+be `thread` stable. An explicit project scope can outlive the selected shot. A focused
+edit alone cannot establish a global rule. Object-bound notes, local exceptions,
+assistant suggestions and source-dependent notes are `scoped` and retain their
+version checks. Quotation never grants access or production authority. Personal skills
+and answers to previous questions retain their own validation requirements.
+
 Scene and shot threads may also read matching user constraints, preferences and vetoes
 from their direct ancestor chain. Only source-free user quotes may cross this boundary.
 The child cannot write, replace, forget or save the ancestor's notes as personal skills.
@@ -41,9 +60,18 @@ record and requires the user to narrow the selection or explicitly free space.
 Model-visible history, `director_history_read` and `history_search` exclude mixed-scope,
 unproven and suppressed turns, including replies that used a revoked note. Search checks
 this thread first and may then return a still-authorized quote with its exact origin.
-The user can still inspect the original dialogue. If the latest record is corrupt or more
-than 128 suppression keys accumulate, historical recall closes without falling back to
-an earlier record. Explicit new messages have independent evidence identities.
+The user can still inspect the original dialogue. The latest successful update remains
+a boundary even if its assistant message is missing. On corruption the reader may check
+at most three earlier records, verifying parent identities and hashes and intersecting
+the surviving note IDs at every intervening update. Every recovered note still needs its
+original quote, scope, producer and current source permissions. A broken chain cannot
+restore a note. When suppression evidence cannot be proved, transcript recall closes;
+repair needs fresh user evidence. A new explicit message has its own evidence identity.
+
+Suppressions retain the 128 most recently updated source keys in explicit order, independent
+of JSON object ordering. On overflow a conservative time boundary excludes the evicted
+history without closing newer history. An already closed history stays closed. Search,
+paged history and task roots respect the same restrictions.
 
 Guards recheck relevant parent notes and the active sources before further processing,
 including recovery and settlement. Responses arriving after revocation stay on the original

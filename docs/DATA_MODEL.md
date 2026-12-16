@@ -384,7 +384,9 @@ PROPOSE 的回执与 Proposal 同事务提交。输入版本保持冻结，后�
 - 上下文复用已确认事实、原提案决定和有界历史范围/hash，明确省略范围；较早内容通过受限工具回读。
   不为已淘汰的摘要阶段预建 ThreadSummary 或 CreativeDecision 平行表，也不复制实时生产事实。
   同轮软共识复用完成 assistant Message 的元数据作为唯一记录，Turn 只保存引用及覆盖审计；
-  根 Message/Turn/Invocation 身份、内容 hash、来源权限和观察版本随记录核验。
+  每条笔记由服务端按原话、作用域和依赖判定 `thread` 或 `scoped`。根 Message/Turn/Invocation
+  身份、内容 hash、来源权限和适用的观察版本随记录核验。Turn 的恢复审计只保存前一条记录的
+  引用、摘要及仍保留的条目 ID，不保存记忆正文。抑制顺序与溢出截止时间保存在原记忆记录内。
   记录合同见 DIRECTOR_RUNTIME，不把模型建议写成已确认事实，不为记忆新增模型调用。
 
 实现时按当前迁移 head 直接演进未发布合同并更新全部调用方；保留历史数据，不生成
