@@ -88,7 +88,7 @@ Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动
 | 共享领域术语 | DOMAIN_VOCABULARY | 类型/公共合同与 Review；不检查普通变量或逐字文案 |
 | 用户门、执行身份、幂等、恢复、RLS | CURRENT 表中对应领域权威 | 现有 Unit、PG Integration、关键 E2E；静态 import 门不能替代行为验证 |
 | 退役表面、目录与敏感文件、Provider 权威 | ARCHITECTURE 退役边界、目录策略、MODEL_PROVIDER | `check_canonical_surface.py` 检查代码标识符及精确合同字符串，忽略普通说明；目录与凭据由 `repo_guardrails.py` 检查，Provider 由 `check_provider_authority.py` 检查。静态引用检查不替代动态注册与实际行为验证 |
-| Agent 范围、授权与报告 | AGENTS.md | 对话确认动作与目标。已启用的本地 pre-push 拒绝直推 main。`repo_guardrails.py` 检查 Git 索引中的目录和凭据，不判断任务授权或审批 |
+| Agent 范围、授权与报告 | [AGENTS.md](../AGENTS.md#git-and-ownership) | 按当前任务中的明确授权和目标分支判断。已启用的本地 pre-push 拒绝直推 main。`repo_guardrails.py` 检查 Git 索引中的目录和凭据，不判断任务授权或审批 |
 | 验证选择、测试资产、产物生命周期 | DEVELOPMENT | 共享质量脚本及 `test_run_quality_script.py` / Compose 合同；批次与保留判断由任务审查落实 |
 | CI、集成与发布保护 | RELEASE | 本地测试验证工作流合同，GitHub Rulesets 限制分支与标签，发布工作流核对来源。远端配置、实际运行结果和 Owner 签收分别核验 |
 

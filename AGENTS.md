@@ -1,127 +1,70 @@
-# DramaForge Codex Rules
+# DramaForge 项目协作规则
 
-## Authority and Reading Order
+## 开始任务
 
-- The single documentation entry point is [`docs/CURRENT.md`](docs/CURRENT.md).
-  Each core domain has exactly one authoritative document listed there.
-- Code, migrations, tests, runtime state, and evidence establish current facts;
-  the authoritative docs describe intended behavior. A conflict requires diagnosis:
-  fix defective code or outdated documentation against current requirements and
-  valid decisions; never redefine intended behavior merely to match a defect.
-- Historical designs, deleted task contracts, reviews, and execution records
-  live only in Git history (`git log` / `git show`). They never justify new
-  work or override current authority.
-- For questions, audits, and non-behavioral wording changes, read only the
-  relevant files and authority needed; do not automatically launch services or
-  run full product gates.
+- 咨询、评审和方案默认只读，只查相关证据，不自动启动服务或完整门。明确要求改动时，先核对分支、HEAD、暂存区和工作树，
+  确定受影响的调用方、领域权威和最小充分验证。只完成请求及相关修复，保留他人改动。遇到并行冲突只暂停重叠部分。
+- 从 [CURRENT](docs/CURRENT.md) 找到对应领域的唯一权威。代码、迁移、测试和运行证据说明现状，
+  当前需求和有效决策决定预期。冲突时先定位原因，再修正实现或过时文档，保留有效断言。
+- 用 `Test-Path` 核对文档路径。缺失时先查当前提交，再查已确认的任务基线或指定版本，说明所用版本。
+  仍无法确认时只暂停依赖该规则的工作。历史方案、已删除的合同和执行记录只供 Git 追溯，不据此启动工作。
+- 改规则时按[约束执行索引](docs/CURRENT.md#约束执行索引)核对受影响的入口、脚本、测试和 CI，
+  只同步实际受影响处。不为文字澄清新增字符串断言。
 
-## Task Scope
+## 实现边界
 
-- This project is unreleased and has no production business to preserve. Maintain
-  one current implementation per capability; remove replaced runtimes, transitional
-  writers, obsolete DTO aliases and speculative parallel schemas. Update all current
-  callers and tests directly. Retain data/evidence only for a current purpose under
-  DEVELOPMENT's lifecycle; do not silently adapt
-  an old execution into the new contract or re-submit a possibly billed operation.
+- 保持唯一创作主链。Director 提交类型化提案，由用户明确授权 Apply、Save、Formal、Export。
+  生产事实统一走 ProductionGraph → NodeRun → ProviderOperation → Artifact。Editing 不回写生产事实，
+  ModelManifest 和执行身份不得静默回退。
+- 项目尚未发布，每项能力只保留一套实现。替换可分阶段，交付前迁移全部调用方和测试，移除旧运行时、
+  路由、写入方、UI 入口、DTO 别名、并行 schema 及失效的 fixture、脚本和说明。公开 API 变化时从后端
+  重新生成客户端。可精确识别的退役公开标识或路径加入[现有检查](scripts/check_canonical_surface.py)。
+- 遇阻先复现或检查最小失败，区分产品、环境、工具连接和决策缺口。工具失败时检查同一对象的已授权只读
+  替代路径，说明失败入口和证据来源。不得借此扩大访问、写入、换模型或新增 Provider 调用。
+  证据足以判断时停止排查，继续独立工作，只询问缺失的决定或权限。
 
-- Implement and verify replacements in coherent stages as needed. Before delivery,
-  migrate every current caller, remove superseded routes, writers, UI entry
-  points, fixtures, scripts and current instructions, and regenerate any
-  changed public API from the new backend. Keep reads of frozen historical facts
-  scoped to their original identity. Extend the existing canonical-surface check
-  when an exact retired public identifier or path can guard against recurrence.
+<a id="git-and-ownership"></a>
 
-- Complete the requested outcome and relevant fixes; do not expand product
-  scope, rewrite intended behavior to make a failing test pass, or create
-  unrelated follow-up work.
-- Preserve the canonical boundaries enforced by the quality gate: single
-  creation mainchain, typed proposal / explicit Apply-Save-Formal-Export user
-  gates, unified ProductionGraph / NodeRun / ProviderOperation / Artifact,
-  Editing never rewrites production truth, ModelManifest / execution identity
-  with no silent fallback, retired surfaces stay deleted (see
-  `scripts/check_canonical_surface.py`).
+## Git 与授权
 
-## Collaboration
+并行写入各用独立工作树，按宿主约定创建、登记。提交前核对暂存区和实际差异，只提交本任务的改动。
 
-- When a task is blocked, first classify the failure from current state and
-  evidence: product behavior, local environment, tool/service connectivity, or
-  a missing business/architecture decision. Reproduce or inspect the smallest
-  relevant failure before asking another person to diagnose it.
-- If a tool fails, check authorized read-only alternatives for the same object.
-  Verify the result and identify the failed route and evidence source. Keep
-  secrets private. This grants no write, broader access, model substitution
-  or new Provider call. Stop when further checks cannot change the decision.
-  Continue independent work and request only the missing decision or access.
+| 动作 | 执行条件 |
+|---|---|
+| 本地提交 | 在任务分支及时提交连贯批次。若需在验证前暂停，先做本地检查点并标明待验证项。除非用户明确要求，交接时不留本任务未提交改动。 |
+| 推送任务分支 | 用户交办分支任务即授权推送该任务分支。批次就绪后推到本仓库 GitHub `origin` 的同名分支，核对远端 SHA。用户要求仅本地或禁止推送时，保留本地并报告分支与 SHA。 |
+| 集成 | 日常目标为 `dev`。直推 `dev` 和合并到 `dev` 分别需要当前任务明确授权对应动作和目标。任务分支的推送授权不覆盖其他分支或合并操作。 |
+| 发布 | 禁止直推 `main`。只有 `@zwb2002-yjy` 本人能批准和合并同仓库 `dev → main` PR、管理版本标签和发布。共享登录也不得代办。见[发布与签收](docs/RELEASE.md)。 |
 
-## Verification
+- 获准合并时先审查最终标题、正文、作者和全部署名。squash 须显式指定已审阅的标题和正文，
+  不接受自动拼接的历史或未核实的 `Co-authored-by`。只保留确认过的预期署名，合并后核对远端实际提交。
+- 禁止强推、改写历史、`reset --hard` 和 `clean -fd`。按[产物生命周期](docs/DEVELOPMENT.md#产物生命周期)
+  只清理本任务创建且确认可丢弃的资源。历史清理须 Owner 在当前任务明确路径或资源集合及操作。
+  不得波及相邻资源、其他会话或现用实例，不凭重置记录推断资源归属。
 
-- Before editing, identify branch/SHA, existing changes, affected authority and
-  the smallest relevant verification scope. Record results in the conversation;
-  do not create a new task report or copy of the plan for every iteration.
-- Follow [DEVELOPMENT.md](docs/DEVELOPMENT.md) for risk-based test selection,
-  reuse, coordinator-owned Full verification and evidence retention. Keep all
-  required CI and release gates. Use PowerShell 7 (`pwsh`) for quality scripts.
-- Command facts come from [`frontend/package.json`](frontend/package.json),
-  [`backend/pyproject.toml`](backend/pyproject.toml), the current
-  [CI](.github/workflows/ci.yml) and the
-  [container quality config](docker-compose.quality.yml). Do not invent
-  commands or substitute host-installed dependencies for container gates.
-- Preserve the gate's actual exit code, including 75 for a blocked browser
-  environment. Report missing results as inconclusive.
-- Check documentation paths with `Test-Path`. If absent, check the current
-  commit, then the confirmed task baseline or an explicitly designated revision.
-  Record which revision applies. If unresolved, pause only work requiring that
-  rule. Do not restore a retired contract or guess the current policy.
-- Report outcomes truthfully: uncommitted work is reported as such; do not
-  fabricate formal completion, evidence, or release claims.
+## 验证与交付
 
-## Git and Ownership
+- 按[开发与测试](docs/DEVELOPMENT.md#日常反馈与收尾)选择检查和复用证据。用 PowerShell 7（`pwsh`）运行质量脚本。
+  命令以[前端](frontend/package.json)、[后端](backend/pyproject.toml)、[CI](.github/workflows/ci.yml) 和
+  [质量容器](docker-compose.quality.yml)为准，不用宿主依赖代替容器门。
+- Full 由协调者统一执行。Full 和机构冒烟启动前 `git status --porcelain` 必须为空，结束前保持调用方 HEAD
+  和工作树不变。保留实际退出码，浏览器环境阻断返回 `75`，缺失结果标为 `inconclusive`。
+- 在对话中交付结果和入口，说明分支、SHA、未提交项、实际命令及结果、未验证项与剩余决策。
+  区分本地验证、远端必需检查和人工签收。不逐轮新建报告或计划副本，不自动延伸到集成、部署或发布。
 
-- Use a separate checkout for each parallel writing task. Follow the host's
-  worktree location and registration rules. Keep each task's edits isolated.
-- Full and the institution smoke runner require an empty `git status --porcelain`
-  before starting. Keep the caller HEAD and worktree unchanged until they finish.
-- Implementation tasks may save verified, task-owned changes in local commits
-  on the assigned development branch. Check the index and exclude unrelated
-  edits. Each push or merge requires explicit current-task authorization for
-  that action and target. A local commit grants neither. Routine integration
-  targets `dev`. Only `@zwb2002-yjy` may approve and merge the protected
-  same-repository `dev -> main` PR, manage release tags or publish a release.
-  Agents never perform those Owner actions, even with a shared login.
-  See [RELEASE.md](docs/RELEASE.md) for enforcement and sign-off.
-- No force push, history rewrite, `reset --hard`, or `clean -fd`. Routine cleanup
-  is limited to resources created by the current task and verified as disposable.
-  Historical cleanup requires current-task authorization naming the exact paths
-  or resource set and permitted operation. That authorization covers only the
-  named scope; newly discovered or adjacent resources are excluded. A reset does
-  not identify active resources.
-- When a merge is explicitly authorized, inspect the final commit title, body,
-  author and all attribution trailers before merging. For squash merges, provide
-  an explicit reviewed title and body; never accept automatically concatenated
-  branch history or unverified `Co-authored-by` trailers. Preserve only verified,
-  intended attribution, then inspect the resulting remote commit before proceeding.
+## Provider 与资料外发
 
-## Provider operations and data sharing
+- 真实调用前按[调用授权](docs/MODEL_PROVIDER.md#调用授权)分别核对业务范围、本次 Owner 付费授权和
+  逐来源、逐目的地的外发许可，遵守[当前外发限制](docs/implementation/EXECUTION_STATUS.md#授权边界)。
+  完整方案只覆盖明确列出的动作和范围，历史批准不延续。生成探测在独立 Owner 合同生效前保持禁用。
+- 历史读取、轮询、下载和恢复只用原任务的冻结身份，不把旧执行改作新调用。已提交、可能计费或
+  `unknown_submission` 的操作不得重提。费用由 Provider 账户管理，项目不维护货币余额。
 
-- Before a real call, check business scope, current-task Owner approval for
-  paid operations, and permission to send each source to the destination.
-  Apply [MODEL_PROVIDER.md](docs/MODEL_PROVIDER.md) and the active restrictions
-  in [EXECUTION_STATUS.md](docs/implementation/EXECUTION_STATUS.md#授权边界).
-  A complete plan may explicitly cover multiple actions. Historical approvals
-  never transfer. Keep generation probes disabled pending their own Owner contract.
-- Poll, download, resume and recover only the original task under its frozen
-  identity. Never resubmit a possibly billed or `unknown_submission` call.
-  The provider account manages charges. DramaForge keeps no monetary balance.
+## 图像证据
 
-## Image Evidence Handling
-
-- Prefer Playwright DOM, accessibility, network, console, layout and flow
-  assertions. Keep originals unchanged while needed. For `tmp/p0-evidence/`,
-  verify existence, dimensions, SHA-256 and assertions without loading originals.
-- For unresolved visual questions such as readability, overlap or composition,
-  inspect only necessary non-sensitive crops or thumbnails. Check dimensions
-  and size first. Default to at most 200 KiB and 1200 px on the long edge.
-  Avoid redundant samples. Request manual review with concrete steps only if
-  the evidence cannot resolve the question reliably.
-- Images passed to `view_image` become conversation content. Keep sensitive
-  images private. Never read binary files as text or print binary, hex or base64.
+- 优先看 Playwright 的 DOM、可访问性、网络、控制台、布局和流程断言。使用中的原件保持不变。
+  对 `tmp/p0-evidence/` 只核实文件存在性、尺寸、SHA-256 和断言，不加载原图。
+- 仍需判断可读性、遮挡或构图时，只查必要且不敏感的裁剪图或缩略图。先查大小和尺寸，默认不超过
+  200 KiB、长边 1200 px，不重复取样。证据仍不足时给出人工复核步骤。
+- `view_image` 的内容会进入对话。保护凭据和隐私，不传敏感图，不以文本读取二进制或输出二进制、
+  十六进制转储、Base64。
