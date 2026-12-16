@@ -79,6 +79,23 @@ def delivered_film_draft(
         bindings: dict[str, DeliveredMediaBinding] = {}
         clips = []
         for index, clip in enumerate(episode.clips, 1):
+            if isinstance(clip.audio_source, (GeneratedFilmSource, DeliveredMediaSource)):
+                clip_id = f"film-clip-{index}"
+                saved = actual.get(clip_id, {})
+                audio_proof = next((item for item in snapshot.voice_selections
+                                    if item.get("artifact_id") == saved.get("audio_id")), None)
+                if audio_proof is None:
+                    raise delivered_film_stale()
+                audio_key = clip.audio_source.generation_key
+                bindings[audio_key] = DeliveredMediaBinding.model_validate({
+                    "clip_id": clip_id, "source_kind": "shot_voice",
+                    "shot_id": audio_proof.get("shot_id"),
+                    "artifact_id": audio_proof.get("artifact_id"),
+                    "artifact_hash": audio_proof.get("artifact_hash"),
+                })
+                clip = clip.model_copy(update={"audio_source": DeliveredMediaSource(
+                    kind="delivered_media", generation_key=audio_key,
+                )})
             if not isinstance(clip.source, (GeneratedFilmSource, DeliveredMediaSource)):
                 clips.append(clip)
                 continue

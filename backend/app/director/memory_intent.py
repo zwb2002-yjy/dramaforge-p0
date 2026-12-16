@@ -23,7 +23,7 @@ def _explicit_acceptance(text: str) -> bool:
 
 def _explicit_forget(text: str) -> bool:
     return bool(re.match(
-        r"^(?:请)?(?:忘记|删除|清除|取消)|^(?:please )?(?:forget|remove|discard)\b",
+        r"^(?:请)?(?:忘记|删除|清除|取消|别再记|不要再记)|^(?:please )?(?:forget|remove|discard)\b",
         text.strip(), re.I,
     ))
 

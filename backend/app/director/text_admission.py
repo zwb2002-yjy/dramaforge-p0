@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import UUID
 
 from pydantic import SecretBytes
@@ -28,6 +28,7 @@ from app.providers.contracts.text import (
     TextContextContract,
     TextGenerateRequest,
     TextMessage,
+    supports_parallel_calls,
 )
 from app.providers.model_profiles.resolver import (
     ModelBindingResolver,
@@ -127,6 +128,20 @@ class ResolvedAgentTextModel:
     resolution: dict[str, object]
     text_model: TextModelPort
     native_options: dict[str, object]
+    _parallel_tools_hash: str | None = None
+
+    def for_turn_tools(
+        self, tools: list[dict[str, object]], *, allow_parallel: bool,
+    ) -> ResolvedAgentTextModel:
+        """Bind the exact admitted tools without changing the connection's retry identity."""
+        capabilities = self.resolution.get("text_capabilities")
+        if tools and allow_parallel and supports_parallel_calls(capabilities):
+            return replace(self, _parallel_tools_hash=content_hash(tools))
+        return replace(self, _parallel_tools_hash=None) if self.parallel_enabled else self
+
+    @property
+    def parallel_enabled(self) -> bool:
+        return self._parallel_tools_hash is not None
 
     @property
     def context_budget(self) -> TextContextContract:
@@ -146,6 +161,11 @@ class ResolvedAgentTextModel:
         current_user_groups: int = 1,
         history_images: dict[UUID, tuple[bytes, ...]] | None = None,
     ) -> PreparedAgentTextRequest:
+        if self.parallel_enabled and self._parallel_tools_hash != content_hash(tools):
+            raise ConflictError(
+                "The admitted parallel tool set changed",
+                details={"code": "DIRECTOR_AGENT_TOOLS_STALE"},
+            )
         wire = agent_chat_messages(messages)
         if images:
             users = [message for message in wire if message.role == "user"]
@@ -161,7 +181,7 @@ class ResolvedAgentTextModel:
                     replayed = True
         return PreparedAgentTextRequest(TextGenerateRequest(
             messages=wire, tools=tools, tool_choice="auto" if tools else None,
-            parallel_tool_calls=False if tools else None,
+            parallel_tool_calls=self.parallel_enabled if tools else None,
             max_tokens=self.context_budget.reserved_output_tokens,
             native_options=self.native_options,
             estimate_context=estimate_context,
@@ -266,7 +286,7 @@ async def resolve_agent_text_model(
         "gateway_reference": registered.manifest.metadata.get("gateway_reference", {}),
         "connection_revision_id": registered.manifest.metadata.get("connection_revision_id"),
         "credential_revision_id": registered.manifest.metadata.get("credential_revision_id"),
-        "text_capabilities": capabilities,
+        "text_capabilities": dict(capabilities),
         **({"text_context_budget": registered.manifest.metadata["text_context_budget"]}
            if "text_context_budget" in registered.manifest.metadata else {}),
         "native_options": dict(resolved.native_options),

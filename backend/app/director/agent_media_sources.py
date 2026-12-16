@@ -36,8 +36,10 @@ from app.director.agent_source_basis import (
     read_source_basis,
 )
 from app.director.asset_sources import require_asset_reads
+from app.director.film_materials import require_material_reads
 from app.director.library_citations import validate_library_references
 from app.director.master_run_models import DirectorMasterRunPlan
+from app.director.material_context_sources import freeze_material_context_sources
 from app.director.research_discussion import (
     KnowledgeDiscussionRef,
     ResearchDiscussionRef,
@@ -103,6 +105,11 @@ async def _origin_snapshots(
     frozen_render: bool = False,
 ) -> list[tuple[AgentSourceOrigin, dict[str, object]]]:
     await require_asset_reads(session, project.id, basis.asset_reads)
+    if basis.material_reads:
+        await require_material_reads(
+            session, project=project, actor_id=actor_id, reads=basis.material_reads,
+            external="external_processing" in library_uses,
+        )
     if basis.library_refs:
         await validate_library_references(
             session, actor_id=actor_id, workspace_id=project.workspace_id, project_id=project.id,
@@ -171,6 +178,7 @@ async def require_source_basis(
     session: AsyncSession, *, basis: AgentSourceBasis, project: Project, actor_id: UUID,
     thread_id: UUID, model_resolution: dict[str, object],
     library_uses: frozenset[str] = frozenset({"research"}),
+    submission_turn_id: UUID | None = None,
 ) -> list[dict[str, object]]:
     """Restore origin metadata and decide current permission without sending source media."""
     admissions = []
@@ -182,6 +190,9 @@ async def require_source_basis(
             proof = await require_discussion_source(
                 session, project=project, actor_id=actor_id,
                 snapshot=snapshot, resolution=model_resolution,
+                current_submission=(
+                    source.turn_id == submission_turn_id and source.formal_read is None
+                ),
             )
         else:
             proof, _ = await _require_vision_source(
@@ -408,6 +419,10 @@ async def freeze_media_context_sources(
         session, basis=basis, project=project, actor_id=actor_id, thread_id=thread_id,
         library_uses=uses | {"research"}, frozen_render=purpose == "render",
     )
+    grants.extend(await freeze_material_context_sources(
+        session, project=project, actor_id=actor_id, reads=basis.material_reads,
+        uses=uses, offset=len(grants),
+    ))
     if basis.library_refs or basis.asset_reads:
         origin_ids = ({ref.origin_turn_id for ref in basis.library_refs}
                       | {ref.origin_turn_id for ref in basis.asset_reads})

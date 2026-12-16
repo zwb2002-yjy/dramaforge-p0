@@ -1,8 +1,9 @@
 # DramaForge 当前执行状态
 
 最近一次完整通过质量门的候选为 `86ef5113`（2026-12-03）。2026-12-11 `dev` 整合了 Director
-Harness、遥测与测试夹具拆分，集成候选为 `3159e504`，其验证状态见下文；它尚未取得一次
-完整的 Full，也不代表任何版本已部署或发布。产品与领域合同由 [CURRENT](../CURRENT.md) 导航；
+Harness、遥测与测试夹具拆分，集成候选为 `3159e504`，其验证状态见下文；`dev` 此后推进到
+`6a3cb51b`，PR #90 在该提交上的 CI 实况同样见下文。两者都尚未取得一次完整的 Full，
+也不代表任何版本已部署或发布。产品与领域合同由 [CURRENT](../CURRENT.md) 导航；
 当前长期任务沿 Owner 确认的 N13 完整助手、N14 旧方案退役和 N15 机构版范围推进。
 
 ## 当前源码与能力
@@ -12,9 +13,11 @@ Harness、遥测与测试夹具拆分，集成候选为 `3159e504`，其验证�
 
 当前源码已接入持久受理与 Worker 工具循环、项目与版本上下文、历史回读、方法技能、
 方案续聊、有界计划读取和 typed 局部修改，以及来源许可桥、在制改稿、交付后新目标改稿
-和有界新增场镜。相关技术链已在下述冻结候选完成整轮验证，真实模型效果仍须单独验收。
+和有界新增场镜。相关技术链在各候选上的验证范围见下文，真实模型效果仍须单独验收。
 
-当前上下文使用已确认事实、完整历史组裁剪、受控历史回读和字节上限。同轮软共识记录与
+当前上下文使用已确认事实、完整历史组裁剪、受控历史回读和字节上限；token 估算按同一模型
+已记录的调用用量校准并在受理时冻结，每个请求向模型提供当前时间与保留历史的起止时间，
+收尾回答可带可点选的回答选项。同轮软共识记录与
 显式模型窗口检查已接入，完整历史组可按已证明的提交前窗口拒绝重新拟合；
 已受理调用沿原投影恢复，不重计或重提交。严格计数适用范围见 MODEL_PROVIDER。
 旧 ThreadSummary 阶段及平行事实表保持退役。
@@ -22,6 +25,67 @@ Harness、遥测与测试夹具拆分，集成候选为 `3159e504`，其验证�
 [DIRECTOR_RUNTIME](../DIRECTOR_RUNTIME.md) 与 [ARCHITECTURE_MAPPING](../ARCHITECTURE_MAPPING.md)。
 
 ## 验证状态与证据入口
+### Director 机构版当前源码候选 `codex/director-final`
+
+当前源码候选基于 `6a3cb51b`。运行时修复位于 `6fb5855c`，`bb920028` 整合了灯会交付回归，`9becec96` 增加既有许可音轨的冻结选用，`18173bde` 接通已采用角色镜头的配音生成、改稿与原音轨重交付，后续切片补充过长配音的保存前处理。范围记忆、受限问答与恢复、资料和素材续页、按连接声明的只读并行、首次使用讨论及项目对话历史边界已整合。已有并行成果均有祖先提交或等价补丁进入本候选。当前成果位于本地候选分支，日常集成与发布的身份分别按实际提交核对。
+
+#### 2026-12-15 最终收口候选 `b9510c4a`
+
+配音生成续读补上 `voice_capabilities` 只读入口，返回项目精确 Binding、音色、默认音色、状态及修订身份，不暴露 Provider Create。相关作用域和无凭据/无网络回归通过。质量 Full 顺序调整为先回收有状态服务，再在隔离 Compose 项目运行前端及机构浏览器组；每次环境重试等待 60 秒后重新核对内存、调用工作树和冻结镜像身份。质量输出生命周期模拟的全部场景通过。
+
+此前候选分支 `codex/director-final` 在代码提交 `b9510c4a2e0791ac0d1442149ede2b52d082f5aa` 验收时保持干净。该提交同一归档 Full 的后端结构、canonical/provider authority、架构、Ruff、mypy（539 个源码文件）、3266 项后端单测与 golden、迁移和 `alembic check`、345 项数据库集成、16 项媒体资源、认证网关以及 45 项 LiteLLM 集成全部通过；前端 API 类型/格式/Lint/类型/构建/生产路由检查、845 项单测及 207 项 Chromium 功能和资源旅程也通过。1/30/100 镜头缓存切换 P95 分别为 43.0/73.6/76.0 ms。Full 摘要为 `tmp/quality-contract/df-quality-b9510c4a-full-7fee253356/summary.json`，日志为 `D:/dramaforge/tmp/director-1214-coord/director-final-full-b9510c4a.log`。
+同一冻结代码候选 `b9510c4a` 于 2026-12-15 再执行未过滤 Full，归档输入 SHA-256 `319e99d6b48b474958596da6e3f854a8a799e638176a105ec524a65101db161b`。后端结构、canonical/provider authority、架构、Ruff、mypy、3266 项单测与 golden、345 项 PG/Redis/MinIO 集成、迁移与 `alembic check`、16 项媒体资源、认证网关及 45 项 LiteLLM 集成通过；前端 API 类型/格式/Lint/类型/构建/生产路由检查、845 项单测和 207 项 Chromium 用例通过。1/30/100 镜头 P95 为 35.3/51.8/67.7 ms。该次归档 Full 使用的后端、前端、代理镜像分别为 `sha256:5533868bdaed54c9d68a73f636f7fd5e9caba3f853c3ccffa33fad83d1504e28`、`sha256:a4d2b3fd93b4fd4d50cde000afb929035ec019a5fc05d37af0413c341a17d41a`、`sha256:96177141266c099a1c6db854983633d2b1e0cc10a66df0a7375f27df9a753551`。机构网络与低权数据库检查在此轮为 `not_run`；机构启动前两次内存探测为 1908/2026 MiB，均低于 2048 MiB，机构浏览器 0 项执行。Full 退出 75（`inconclusive`），资源回收为 0 容器、0 卷、0 网络。摘要为 `tmp/quality-contract/df-quality-b9510c4a-full-291e28065f/summary.json`，日志为 `D:/dramaforge/tmp/director-1214-coord/df-quality-b9510c4a-full-291e28065f.log`。此次起止工作树干净，运行结束 HEAD `c22e4abd`，OCI revision 为候选代码 `b9510c4a`。
+使用相同 `b9510c4a` 代码与同一组 revision-labelled 镜像独立冒烟 `frontend/tests/institution/complete-film.spec.ts`，工作树起止 SHA 均为候选 SHA 且干净。两次启动前内存为 1105/1452 MiB，均低于门槛，服务、数据库角色检查与浏览器均未启动，0 项通过；专项退出 75（`inconclusive`），无本次资源残留。摘要为 `tmp/quality-contract/df-quality-b9510c4a-spec-c0610c250de3/summary.json`。因此这次专项仍未取得产品旅程结论。
+
+`54f5e186` 修复了机构冒烟脚本的 CRLF 缺陷：PowerShell here-string 原样传给 Linux `sh -ec` 时，blob 参数尾部携带 CR（回车）字符，造成镜像内容匹配误报。生命周期回归在 Windows CRLF 脚本夹具上直接检查 shell 参数；修复前 `smoke-success` 失败，修复后 `backend/tests/unit/test_quality_output_lifecycle.ps1` 全部场景通过。提交包含脚本与回归，位于 `codex/director-final`。
+
+该提交于 2026-12-15 的未过滤密封 Full 绑定候选及 OCI revision `54f5e1869cd30c07ad833723c64b8b5994e23938`，归档 SHA-256 `1bc408f7e7ea5fedacb080650b8e56782c04e5206ff6dfc700b2d888902e5538`。结构、canonical/provider authority、架构、Ruff、mypy（539 文件）、3266 项后端单测与 golden、迁移和 `alembic check`、345 项 PG/Redis/MinIO 集成、16 项媒体资源、认证网关 1 项、LiteLLM 45 项、前端 API/格式/Lint/类型/构建/路由、845 项单测及 207 项 Chromium 全部通过。1/30/100 镜头 P95 为 31.5/43.4/62.7 ms。机构内网和低权数据库检查因入口内存连续不足而未运行；两次为 1478/1977 MiB（门槛 2048 MiB），机构浏览器 0 项，故 Full 退出 75（`inconclusive`）。三张镜像 ID 分别为 `sha256:c1b0064a99e3fecbad472491bb455b924672e6a549b59c8bc424b5f26644f70c`、`sha256:03b88dde9fcb4de435a08e2f4daa8b589f012475257487060717d9faa907a222`、`sha256:e05fa44d6ed6c3c28b4010b883ef3871918e67ee0b3a19d780c7638861bf60f3`，均标记同一候选 revision。结束时资源为 0 容器、0 卷、0 网络。摘要 `tmp/quality-contract/df-quality-2380a9397714456e976923351518ba44/summary.json`；日志 `D:/dramaforge/tmp/director-1214-coord/director-final-full-54f5e186.log`。同候选 `complete-film.spec.ts` 专项随后使用上述三张精确 revision-labelled 镜像运行。两次机构入口分别为 2525/3057 MiB，内网检查和低权数据库角色检查均通过；服务启动后浏览器前探测为 1856/1919 MiB，低于 2048 MiB，浏览器 0 项执行。两轮退出均为环境不确定（75），清理退出 0，剩余容器、卷和网络均为 0。摘要 `tmp/quality-contract/df-quality-54f5e186-spec-98d7efa4ac71/summary.json`；日志 `D:/dramaforge/tmp/director-1214-coord/complete-film-54f5e186.log`。机构作品旅程尚无本候选通过证据。同候选再次复跑于 `df-quality-54f5e186-spec-3bd577598d63`，入口/浏览器前内存为 2905/1641 MiB，清理后第二次入口为 1684 MiB；机构内网和低权数据库检查通过、浏览器 0 项、退出 75，所有已拥有资源清理退出 0。摘要 `tmp/quality-contract/df-quality-54f5e186-spec-3bd577598d63/summary.json`；日志 `D:/dramaforge/tmp/director-1214-coord/complete-film-54f5e186-retry2.log`。'''
+Full 最终退出 75（`inconclusive`）。机构内网与低权数据库角色通过，但两次 Chromium 启动探测分别为 1785 MiB、1591 MiB，低于 2048 MiB 门槛；浏览器 0 项执行，资源回收为 0 容器、0 卷、0 网络。以同一候选镜像单独运行 `complete-film.spec.ts` 也退出 75：两次机构入口为 2192/2157 MiB，服务启动后为 1580/1552 MiB，浏览器 0 项，资源清理通过。专项摘要为 `tmp/quality-contract/df-quality-b9510c4a-spec-016d1da2a53c/summary.json`，日志为 `D:/dramaforge/tmp/director-1214-coord/complete-film-final-b9510c4a.log`。此前 `af0ba667` 曾有 13 项机构浏览器旅程通过，但不是本最终 SHA，不能替代这里的机构结果。
+
+外发与发布状态没有变化。2026-12-15 复核 PyPI：锁定 `orjson 3.12.0` 与当时最新 `3.13.0` 均报告相同 4 项 PYSEC（4403–4406）且未列修复版本；整锁依赖审计仍失败。配对复核意见仍未取得。此候选未推送或部署，远端 required checks、真实模型效果/付费调用、作品听感与人工签收、Owner 合并以及制品和安装验收均未完成。
+
+本轮修复了浏览器夹具的轮次身份回执、记忆范围按钮尺寸和成片来源冻结。素材列表回执经哈希及成员许可重核后，冻结既有 `MediaContextSourceGrant`，供待确认方案和后续渲染使用。定向回归共 20 项通过，覆盖私有与公共素材的本地导出、冻结身份以及创作或导出许可撤回。
+
+- 运行时候选 `6fb5855c` 的未过滤归档 Full 已执行，最终退出 75，结果为 `inconclusive`。结构、canonical/provider authority、架构、Ruff、mypy、API 生成、后端单测与 golden 3264 项、PG/Redis/MinIO 集成 333 项、迁移及 `alembic check`、媒体资源 16 项、认证网关 1 项和 LiteLLM 集成 45 项通过。摘要位于 `tmp/quality-contract/df-quality-6fb5855c-full-4d313d8623/summary.json`，总日志位于 `D:/dramaforge/tmp/director-1214-coord/director-final-full-6fb5855c.log`。
+- 这次 Full 的前端组两次启动探测为 1424/1411 MiB，机构组两次入口探测为 1855/1875 MiB，均低于 2048 MiB 门槛，浏览器未启动。Full 起止提交均为上述 SHA，工作树起止均干净，镜像身份检查和资源回收通过，剩余容器、卷、网络均为 0。
+- 运行时候选 `6fb5855c` 的 `complete-film.spec.ts` 专项退出 75。机构内网和低权数据库角色通过，首次进入机构服务时为 2142 MiB，浏览器启动前降至 541 MiB，重试入口为 948 MiB。摘要位于 `tmp/quality-contract/df-quality-6fb5855c-spec-64f450d357cb/summary.json`，清理退出 0。修复后的三类完整成片浏览器旅程仍待验证。
+- 前端源码候选 `2e40c0d4` 的完整单测 842 项通过，`director-agent`、`director-workbench`、`web-workbench` 共 22 条浏览器回归在禁用重试时通过。该候选 Full 中机构旅程 10 项通过，三类成片旅程失败于待确认方案出现前，轮次记录为 `permission_denied`。其原始失败摘要保留于 `tmp/quality-contract/df-quality-f33422b0c4244f11a01a2de25f1d1e27/summary.json`。后续 PG 复现定位到 `RENDER_CONTEXT_SOURCE_UNAVAILABLE`，本轮来源冻结修复已在新候选验证。旧的产品失败与新的环境阻断分别保留原结果。
+- 原候选 `70cdcbb7` 的 Full 摘要仍位于 `tmp/quality-contract/df-quality-70cdcbb7-full-d760b408/summary.json`，当次后端与集成阶段通过，浏览器受内存阻断。当前候选尚未取得一次完整 Full 通过记录。
+
+2026-12-15，`bb920028` 的灯会日期、单集对白与在制改稿三组 PG/Redis/MinIO 回归共 10 项通过，Alembic upgrade/check 通过。新增灯会回归的 Ruff 与源码结构检查通过。使用独立 Compose project `df-quality-director-722e001885`，后端质量镜像为 `sha256:34ed768b9687e3846845978b048e57ff669e742563066b0e1d899fbfe7607e20`。日志为 `D:/dramaforge/tmp/director-1214-coord/festival-integrated-bb920028.log`，结束后容器、卷、网络均为 0。
+
+灯会旅程已覆盖两份日期冲突资料、用户纠正及宣传重点选择，正式 ScriptDocument 和 SRT 使用修订公告的正月十五，两份资料均保留来源边。原 MP4/SRT 交付后只修改片尾字幕再导出，原导出仍按原身份与哈希回读，媒体 Provider Create 为 0，两次本地 final_film.compose 成功。该结果来自真实隔离 API、PG、对象存储和 Worker 的合成回归，机构浏览器旅程仍待执行。
+
+`3aea7fa5` 于 2026-12-15 再次执行 `complete-film.spec.ts` 专项，机构内网与低权数据库检查通过。首次机构入口为 2995 MiB，服务启动后的浏览器前探测为 684 MiB，重试入口为 1026 MiB，仍未达到 2048 MiB 门槛。浏览器 0 项执行，退出 75，清理退出 0，起止 HEAD 相同且工作树干净。摘要为 `tmp/quality-contract/df-quality-3aea7fa5-spec-124dfc20a379/summary.json`，日志为 `D:/dramaforge/tmp/director-1214-coord/complete-film-resume-3aea7fa5.log`。此前专项摘要保留于 `tmp/quality-contract/df-quality-3aea7fa5-spec-bad9b3c42115/summary.json`。
+
+执行方案 F 的单集配音链路已补齐。完整方案的语音生成槽冻结对白、说话角色 AssetVersion、Binding、音色、语速与外发决定，新增操作计入原目标累计上限。生成沿既有 voice NodeRun、ProviderOperation 和 Audio Artifact 执行，采用回执在 Save 前绑定时间线。发送前复核当前计划、镜头、角色、来源与目的地，原未结束及未知提交占用镜头语音范围。语音值对象与各调用方统一使用 shared 层。
+
+本轮工作区分组回归中，配音与许可音轨 9 项 PG 用例通过，随后扩大到单集对白、在制改稿和分集交付的 22 项 PG 回归通过，Alembic upgrade/check 通过。单集样例证明确认前 0 次、确认后指定角色新增 1 次语音请求，解码 MP4 的两段信号及 SRT 与修订对白对应。另一角色原音轨、画面和旧导出保持原身份可回读，后续目标仅改字幕可以沿用新音轨再次交付。发送前 Binding、说话角色、暂停、过期决定及本次或其他原任务的未知提交回归通过。PG 日志为 `D:/dramaforge/tmp/director-1214-coord/director-voice-pg-regression.log`，结束后容器、卷、网络均为 0。
+
+受影响后端单测 147 项、前端方案卡片 10 项通过，前端 build、Ruff、mypy 539 个源码文件、源码结构及架构导入门通过。以上为实现期间分组证据，镜像及源码范围按各日志核对。`18173bde` 已整合到主候选，干净候选的机构浏览器专项与未过滤 Full 待集中执行。合成语音与技术交付证据继续与真实模型效果、作品听感和人工评审分别核对。
+
+本轮尝试联系 Owner 指定的配对 Chat 时，安全连接启动超时，未取得新的配对决定。连接配置保持原状态，机构浏览器环境结果继续保留。
+
+配音后续回归 8 项 PG 与 11 项前端方案卡片用例通过。新增覆盖实际配音 3 秒、原画面 2 秒时等待调整片段方案，原音频产物继续保留，Save 与 Export 均未发生。前端在制作步骤和流程中显示具体调整原因。日志为 `D:/dramaforge/tmp/director-1214-coord/director-voice-duration-pg.log` 和 `director-voice-duration-frontend.log`。
+
+`52bcb7d4` 的机构专项退出 75，内网与低权数据库检查通过。机构入口可用内存为 3646 MiB，服务启动后为 1142 MiB，重试入口为 1737 MiB，浏览器执行 0 项。起止候选与干净状态核对通过，资源回收通过，摘要为 `tmp/quality-contract/df-quality-52bcb7d4-spec-dbe069e55882/summary.json`。本轮配对工具再次检查时安全连接启动失败，未取得新意见。本地修复与完整门继续执行。
+
+2026-12-15 按当前 CI 命令在 `python:3.14-slim-bookworm` 容器完成 Python 整锁依赖审计，退出 1，报告 `orjson 3.12.0` 的 PYSEC-2026-4403 至 4406，修复版本列为空。日志为 `D:/dramaforge/tmp/director-1214-coord/python-audit-resume-bb920028.log`。此前读取的 `3.12.0` 与 `3.13.0` 上游元数据保存在 `D:/dramaforge/tmp/director-1214-coord/orjson-upstream-current.json`。发布阻塞保留，未采用安全例外。真实模型效果、作品观感、目标实例交接及发布按各自授权和验收要求继续推进。
+
+#### 2026-12-16 最终候选 `5c969e85` 完整 Full 通过
+
+修复后失败镜头跳转用例重复 30/30 通过；本地进度 E2E 文件 5/5、ESLint、Prettier 通过。随后在冻结候选 `5c969e8565b005082a3b221599d7d3bb2cd4da7b` 上完成未过滤密封 Full：后端结构、canonical/provider authority、架构、Ruff、mypy、3269 项后端单测与 golden、345 项 PG/Redis/MinIO 集成、迁移与 `alembic check`、16 项媒体资源、认证网关 1 项、LiteLLM 集成 45 项、前端检查及 845 项单测均通过；前端 Chromium 207/207、机构浏览器 13/13 通过。机构内网与低权数据库检查通过。
+
+摘要 `tmp/quality-contract/df-quality-4b1edd2941394719a118221203700579/summary.json` 记录 outcome `passed`、最终退出码 0、耗时 3753.33 秒。归档输入、OCI revision、起止 HEAD 均对应同一候选，起止工作树均干净；Full 清理后容器、卷、网络均为 0。机构浏览器前内存为 2297 MiB，高于 2048 MiB 门槛；`dsh web` 关闭后没有再阻断浏览器阶段。
+
+此前记录的 `orjson` 公告由 `fa79f4cc` 的 `meteorjson` 替换处理；候选与远端 `dev` 的 `backend/pyproject.toml`、`backend/uv.lock` 完全一致。PR #90 的 `python-dependencies` 检查通过并报告 `No known vulnerabilities found`。截至复核，远端 `dev` 与 PR #90 仍为 `e410f3c2c8e0ee9130246d4ee9c7e14f4e769d4d`，PR OPEN/BLOCKED。其 `container-gates` 在 LiteLLM 集成阶段因未拉取锁定的 LiteLLM 镜像而失败；本地 Full 的 `image_pull` 与 LiteLLM 阶段均通过。最终候选尚未推送或合入，不能将本地通过记为远端 CI 通过。
+### Director 机构版源码候选 `codex/director-candidate`
+
+候选基于 `6a3cb51b`。本地提交已整合 ZCode 原工作树的 36 个修改文件和 4 个新文件，保留原工作树。
+本批加入范围记忆、受限问答与恢复、资料和素材续页、按连接声明的独立并行读，以及三类作品的合成改稿检查。
+质量脚本的冷启动、镜像身份和清理归属已通过本机模拟生命周期测试。合成并行读每种情形预热 2 次、计入 30 次，三项固定延迟读取的工具阶段 P95 从 37.35 ms 降到 12.90 ms，每轮模型请求和预检均为 2 次。该测量不含真实模型、网络、数据库和工作队列。
+
+当前尚无本分支同一冻结提交的完整质量门通过记录。2026-12-14 复核 PyPI，锁定的 `orjson 3.12.0` 与 `3.13.0` 均列出 PYSEC-2026-4403 至 4406，未标明修复版本。本机依赖审计容器安装 `uv` 时失败，未完成整份锁文件审计。发布阻塞保留，未采用安全例外。
 
 ### 集成候选 `3159e504`（2026-12-13 复核）
 
@@ -47,6 +111,21 @@ Harness、遥测与测试夹具拆分，集成候选为 `3159e504`，其验证�
   新增本次运行的唯一镜像标签后测试未同步，两者已重新对齐，远端结果以推送后的实际运行为准）；
   `python-dependencies` 报告锁定的 `orjson 3.12.0` 有 4 条 PYSEC 公告，PyPI 最新版 `3.13.0`
   仍在受影响范围内，当前没有可升级的修复版本。
+
+### `dev` 在 `6a3cb51b` 的 CI 实况（2026-12-14 读取）
+
+PR #90 的合并引用在 `6a3cb51b` 上触发
+[CI 49134397283](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/49134397283)：
+
+- 质量输出生命周期隔离测试全部通过，`e27774ab` 的标签对齐已生效；后端单测 3102 项、
+  PostgreSQL 集成 318 项、前端单测 814 项、Chromium 205 项和媒体资源 16 项通过。浏览器有 1 项
+  flaky：`professional-manual.spec.ts:107`（镜头预检抽屉返回焦点）首次 `toBeFocused()`
+  未通过，按既有一次重试策略通过，原因未确定。
+- **`auth_gateway` 阶段失败，`litellm_integration` 与机构浏览器旅程未执行。** 运行器以
+  `--pull never` 启动网关，而此前没有任何步骤拉取 `nginxinc/nginx-unprivileged:1.31.5-alpine`
+  （LiteLLM 阶段的 Proxy 与数据库镜像同理），全新运行器上整门必然在此失败；这是编排缺陷，
+  不是产品检查失败。修复为在有状态依赖就绪后增加一次 `image_pull` 阶段，并由生命周期测试
+  断言其位置（见 [DEVELOPMENT](../DEVELOPMENT.md)）。修复已在本地候选提交，远端结果仍以上述失败为准。
 
 以上是本机分组结果与远端实况，不合并为一次 Full。
 
@@ -91,8 +170,9 @@ Harness、遥测与测试夹具拆分，集成候选为 `3159e504`，其验证�
 
 `86ef5113` 的收口已完成：附件核实确认的代码缺口、相关调用方回归、该冻结候选的完整质量门及
 本机原性能门。同一候选的技术验证包括方案确认、持续执行、可播放交付，以及改稿、控制、来源撤权与恢复边界；
-其合成上游证据不替代真实模型效果、作品观感或新部署实例的验收。集成候选 `3159e504` 的未完成项
-（机构浏览器旅程、完整 Full、PR #90 的两项必需检查）见上文，不随 `86ef5113` 的结论放行。
+其合成上游证据不替代真实模型效果、作品观感或新部署实例的验收。集成候选 `3159e504` 与
+`6a3cb51b` 的未完成项（机构浏览器旅程、完整 Full、PR #90 的必需检查）见上文，
+不随 `86ef5113` 的结论放行。
 
 后续由 Owner 在当前明确授权的模型、来源用途和操作上限内启动真实效果验收；
 选定版本的部署及目标实例验证、作品签收和发布仍分别确认，不由本次代码验收自动触发。

@@ -12,11 +12,11 @@ from uuid import uuid4
 
 import httpx
 
-from app.assets.voice import VoiceExecutionSpec
 from app.providers.errors import ProviderError, ProviderErrorCode, ProviderNotConfiguredError
 from app.providers.http_client import provider_http_client
 from app.providers.speech_http import SpeechProtocol, SpeechRequest, speech_protocol
 from app.shared.errors import ValidationAppError
+from app.shared.voice import VoiceExecutionSpec
 
 
 class SpeechHttpAdapter:

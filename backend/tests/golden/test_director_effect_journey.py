@@ -13,7 +13,7 @@ from app.assets.models import Scene, Shot
 from app.contracts.agent import AgentMessage, AgentModelResponse, AgentToolCall
 from app.director import agent_memory, context_assembler, text_admission
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
-from app.director.assistant_models import DirectorToolCall
+from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.effect_metrics import (
     ToolCallFacts,
     TurnFacts,
@@ -33,9 +33,12 @@ from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy import func, select
 from tests.unit.test_director_agent_service import (
     AgentWorld,
+    ScriptedModel,
     _memory_reply,
     _note,
+    _visible_memory,
     accept_turn,
+    submit,
 )
 
 # The service fixture supplies a complete project with a separate workspace peer.
@@ -267,3 +270,70 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
         "ttfb_ms": [facts.context.get("ttfb_ms") for facts in collected],
         **latency_not_regressed((call for facts in collected for call in facts.calls), {}).evidence,
     }))
+
+async def test_twenty_turn_scope_veto_and_exception_survive_compaction(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    async with world.factory() as session:
+        shot = await session.get(Shot, world.shot_id)
+        scene = await session.get(Scene, shot.scene_id)
+    focus = {"episode_id": scene.episode_id, "selected_refs": [
+        {"kind": "scene", "id": scene.id}, {"kind": "shot", "id": shot.id},
+    ]}
+    required = {
+        2: ("constraint", "全片不要苦情结尾", "project", world.service.project_id),
+        6: ("constraint", "本场只听脚步声", "scene", scene.id),
+        8: ("rejection", "本场不要旁白，因为会盖住脚步声", "scene", scene.id),
+        12: ("constraint", "仅此镜破例加一声钟响", "shot", shot.id),
+    }
+    ids, messages = {}, {}
+    final_input = {}
+    compressed = False
+
+    class Recap(ScriptedModel):
+        async def generate(self, **kwargs):
+            self.calls.append(kwargs)
+            memory = _visible_memory(self)
+            final_input.update(memory)
+            return AgentModelResponse(text="；".join(i["quotes"][0] for i in memory["items"]))
+
+    for number in range(1, 21):
+        content = f"第{number}轮，讨论灯会镜头。"
+        model = ScriptedModel(AgentModelResponse(text="继续讨论。"))
+        if number in required:
+            kind, quote, _, _ = required[number]
+            content = quote
+            relation = {"exception_to": ids[6]} if number == 12 else {}
+            model = ScriptedModel(_memory_reply("已记录", [
+                _note(kind, "current_user", quote, **relation),
+            ]))
+        if number == 17:
+            content += LONG_BRIEF[:14500]
+        if number == 20:
+            model = Recap()
+        result = await submit(world, thread.id, AgentRequest(
+            content=content, request_key=f"scope-journey-{number}", ui_context=focus,
+            limits={"context_bytes": 112000 if number == 17 else 62000},
+        ), model=model)
+        assert result.status == "completed" and len(model.calls) == 1, result
+        if number >= 17:
+            compressed |= any(
+                '"history_compaction"' in message.content
+                for message in model.calls[0]["messages"] if message.role == "system"
+            )
+        if number in required:
+            assert result.memory_status == "updated"
+            page = await world.service.read_thread(thread.id)
+            entry = page["memory"].items[-1]
+            ids[number] = entry.id
+            messages[number] = page["messages"][-2]["id"]
+            assert entry.evidence_message_ids == [messages[number]]
+    assert compressed
+    assert [(row["kind"], row["quotes"][0], row["scope_type"], UUID(row["scope_entity_id"]))
+            for row in final_input["items"]] == list(required.values())
+    assert final_input["items"][-1]["exception_to"] == ids[6]
+    async with world.factory() as session:
+        answer = await session.get(DirectorMessage, result.assistant_message_id)
+        assert answer.content == "；".join(value[1] for value in required.values())
+        for entity in (NodeRun, ProviderOperation):
+            assert await session.scalar(select(func.count()).select_from(entity)) == 0

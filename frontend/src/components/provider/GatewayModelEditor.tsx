@@ -126,6 +126,7 @@ export function GatewayModelEditor({
     GatewayModelWrite["contract_profile"] | null
   >(null);
   const [editedBudget, setEditedBudget] = useState<ContextBudgetDraft | null>(null);
+  const [parallelCalls, setParallelCalls] = useState<boolean | null>(null);
   const [apiKey, setApiKey] = useState("");
   const [requestId, setRequestId] = useState(() => globalThis.crypto.randomUUID());
   const [message, setMessage] = useState<string | null>(null);
@@ -145,6 +146,8 @@ export function GatewayModelEditor({
   const savedContract =
     row?.gateway_ref?.contract_profile ?? config.data?.contract_profile ?? "chat_text_v1";
   const contractValue = contractProfile ?? savedContract;
+  const savedParallel = row?.gateway_ref?.parallel_calls ?? config.data?.parallel_calls ?? false;
+  const parallelValue = contractValue !== "chat_text_v1" && (parallelCalls ?? savedParallel);
   const savedBudget = {
     ...UNVERIFIED_BUDGET,
     ...(row?.gateway_ref?.context_budget ?? config.data?.context_budget),
@@ -168,6 +171,7 @@ export function GatewayModelEditor({
       setUrl(null);
       setModelId(null);
       setContractProfile(null);
+      setParallelCalls(null);
       setEditedBudget(null);
       setRequestId(globalThis.crypto.randomUUID());
       setMessage("配置已核验，上游生成尚未验证。");
@@ -188,11 +192,12 @@ export function GatewayModelEditor({
         urlValue.trim() !== config.data?.base_url ||
         modelValue.trim() !== row.gateway_ref?.remote_model_id ||
         contractValue !== savedContract ||
+        parallelValue !== savedParallel ||
         JSON.stringify(contextBudget) !== JSON.stringify(savedBudget);
       if (targetChanged) {
         if (!urlValue.trim() || !modelValue.trim() || !apiKey.trim())
           throw new Error(
-            "请填写服务地址、真实模型 ID 和 Key；更换地址、模型、协作方式或窗口检查配置时需重新填写 Key。",
+            "请填写服务地址、真实模型 ID 和 Key。更换地址、模型、协作方式、并行能力或窗口检查配置时需重新填写 Key。",
           );
         return saveGatewayModel(
           workspaceId,
@@ -203,6 +208,7 @@ export function GatewayModelEditor({
             model_id: modelValue.trim(),
             api_key: apiKey,
             contract_profile: contractValue,
+            parallel_calls: parallelValue,
             context_budget: contextBudget,
           },
           row?.id,
@@ -324,8 +330,10 @@ export function GatewayModelEditor({
               value === "chat_text_v1" ||
               value === "chat_tools_v1" ||
               value === "chat_tools_vision_v1"
-            )
+            ) {
               setContractProfile(value);
+              if (value === "chat_text_v1") setParallelCalls(false);
+            }
           }}
           options={[
             { value: "chat_text_v1", label: "文本对话" },
@@ -337,6 +345,21 @@ export function GatewayModelEditor({
       <p className="muted">
         工具协作需要兼容文本服务支持工具调用与结果回传。此选择声明服务能力，不代表已通过真实调用验证。
       </p>
+      {contractValue !== "chat_text_v1" && (
+        <Field>
+          并行工具调用
+          <Select
+            aria-label="并行工具调用"
+            value={parallelValue ? "supported" : "off"}
+            disabled={busy || uncertain}
+            onChange={(value) => setParallelCalls(value === "supported")}
+            options={[
+              { value: "off", label: "关闭，逐项读取" },
+              { value: "supported", label: "服务支持并行调用，允许同时读取独立信息" },
+            ]}
+          />
+        </Field>
+      )}
       <Field>
         模型窗口检查
         <Select
@@ -427,7 +450,7 @@ export function GatewayModelEditor({
         />
       </Field>
       <p className="muted">
-        保存和核验配置不会生成内容。更换地址、模型、协作方式或窗口检查配置会创建新版本，保留旧执行记录。
+        保存和核验配置不会生成内容。更换地址、模型、协作方式、并行能力或窗口检查配置会创建新版本，保留旧执行记录。
       </p>
       {row?.gateway_ref && <code>{row.gateway_ref.remote_model_id}</code>}
       {config.isError && <p role="alert">配置读取失败，请核验连接。</p>}

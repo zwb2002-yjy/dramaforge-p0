@@ -6,17 +6,12 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
-from app.assets.voice import (
-    ShotVoiceSettings,
-    VoiceCommandSelection,
-    VoiceExecutionSpec,
-    VoiceOptionRead,
-    VoiceOptionsRead,
-)
+from app.assets.voice import ShotVoiceSettings, VoiceOptionRead, VoiceOptionsRead
 from app.config import Settings
 from app.providers.errors import ProviderNotConfiguredError
 from app.providers.voice_binding import VoiceBindingStatus
 from app.shared.errors import ValidationAppError
+from app.shared.voice import VoiceCommandSelection, VoiceExecutionSpec
 
 
 def freeze_voice_execution(

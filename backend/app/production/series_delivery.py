@@ -374,7 +374,13 @@ async def read_original_film_delivery(
         if not isinstance(raw, list) or any(not isinstance(item, dict) for item in raw):
             raise invalid()
         selections.extend(raw)
-    return DeliveredEpisodeSnapshot(evidence, timeline, selections)
+    voices = []
+    for field in ("voice_selections", "delivered_voice_selections"):
+        raw = run.input_snapshot.get(field, [])
+        if not isinstance(raw, list) or any(not isinstance(item, dict) for item in raw):
+            raise invalid()
+        voices.extend(raw)
+    return DeliveredEpisodeSnapshot(evidence, timeline, selections, voices)
 
 
 async def require_delivered_render_media(
@@ -396,6 +402,26 @@ async def require_delivered_render_media(
     ]
     for binding in media.bindings.values():
         saved = clips.get(binding.clip_id, {})
+        if binding.source_kind == "shot_voice":
+            from app.production.film_voice import PlannedVoiceSelection, require_film_voice
+
+            voice = next((PlannedVoiceSelection.model_validate(item)
+                          for item in original.voice_selections
+                          if item.get("artifact_id") == str(binding.artifact_id)), None)
+            if voice is None or (
+                saved.get("audio_id") != str(binding.artifact_id)
+                or voice.artifact_hash != binding.artifact_hash or voice.shot_id != binding.shot_id
+                or voice.execution.project_id != project_id or voice.execution.actor_id != actor_id
+            ):
+                raise ConflictError("原作配音凭证已变化。",
+                                    details={"code": "DELIVERED_FILM_INPUT_STALE"})
+            await require_film_voice(session, voice)
+            if not await context_origins_available(
+                session, project_id, binding.artifact_id,
+                purposes=["creation", "export"], lock=True,
+            ):
+                raise ConflictError("原作配音许可已变化。", details={"code": "SOURCE_USE_BLOCKED"})
+            continue
         source = saved.get("source", {})
         observation = saved.get("selection_snapshot", {})
         keyframe = binding.source_kind == "shot_formal_keyframe"

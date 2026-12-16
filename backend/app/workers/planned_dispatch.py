@@ -313,12 +313,81 @@ async def require_planned_node_run(
         await require_planned_render_sources(
             session, run, scope=scope, plan=plan, episode_number=episode_number,
         )
+        from app.production.film_voice import PlannedVoiceSelection, require_film_voice
+
+        raw_voices = snapshot.get("voice_selections", [])
+        if not isinstance(raw_voices, list):
+            raise planned_execution_expired()
+        for raw_voice in raw_voices:
+            voice = PlannedVoiceSelection.model_validate(raw_voice)
+            receipt = await session.scalar(select(
+                DirectorBusinessFlowStepAttempt.receipt_ref,
+            ).where(
+                DirectorBusinessFlowStepAttempt.project_id == scope.project_id,
+                DirectorBusinessFlowStepAttempt.supervisor_run_id == scope.master_run_id,
+                DirectorBusinessFlowStepAttempt.command_key == voice.execution.command_key,
+                DirectorBusinessFlowStepAttempt.action_key == "complete_film.adopt_media",
+                DirectorBusinessFlowStepAttempt.status == "succeeded",
+            ).with_for_update(read=True))
+            if not scope.same_run(voice.execution) or not isinstance(receipt, dict) or (
+                receipt.get("voice_selection") != raw_voice
+            ):
+                raise planned_execution_expired()
+            await require_film_voice(session, voice)
 
     if attempt.action_key == "complete_film.generate_media":
         story = (attempt.receipt_ref or {}).get("story")
         if not isinstance(story, dict):
             raise planned_execution_expired()
         await require_complete_film_episode_input(session, plan=plan, story=story)
+        if snapshot.get("node_key") == "voice":
+            from app.contracts.production_film import CompleteFilmDraftGeneration
+            from app.director.complete_film_plan import CompleteFilmPlanInput, film_media_key
+            from app.production.film_voice import preview_film_voice
+
+            film = CompleteFilmPlanInput.model_validate(plan.plan_data.get("complete_film"))
+            number = attempt.input_snapshot.get("episode_number")
+            key = attempt.input_snapshot.get("generation_key")
+            generation = next((command for episode in film.episodes
+                               if episode.episode_number == number
+                               for command in episode.generations if command.key == key), None)
+            shot = await session.scalar(select(Shot).where(
+                Shot.project_id == scope.project_id,
+                Shot.id == UUID(str(snapshot.get("shot_id"))),
+            ).with_for_update(read=True))
+            project = await session.get(Project, scope.project_id)
+            if (
+                not isinstance(generation, CompleteFilmDraftGeneration)
+                or generation.execution.stage != "voice" or shot is None or project is None
+                or shot.version != snapshot.get("input_shot_version")
+                or shot.dialogue.strip() != generation.execution.prompt
+                or snapshot.get("film_generation") != generation.model_dump(mode="json")
+                or type(number) is not int or not isinstance(key, str)
+            ):
+                raise planned_execution_expired()
+            generation_facts = plan.plan_data.get("generation_facts")
+            if not isinstance(generation_facts, dict):
+                raise planned_execution_expired()
+            frozen = CompleteFilmGenerationFacts.model_validate(
+                generation_facts[film_media_key(number, key)],
+            )
+            current = await preview_film_voice(
+                session, project=project, generation=generation, shot_id=shot.id,
+                exclude_node_run_id=run.id,
+            )
+            if current != frozen.model_copy(update={"context_sources": ()}) or (
+                current.voice_execution is None
+                or snapshot.get("voice_execution") != (
+                    current.voice_execution.model_dump(mode="json")
+                )
+                or snapshot.get("egress") != current.egress.model_dump(mode="json")
+            ):
+                raise planned_execution_expired()
+            source_proof = await _planned_media_source_proof(
+                session, run=run, scope=scope, plan=plan, attempt=attempt,
+            )
+            await source_proof.recheck()
+            return source_proof
         planned = snapshot.get("workbench_plan")
         shot_id = snapshot.get("shot_id")
         if not isinstance(planned, dict) or not isinstance(shot_id, str):

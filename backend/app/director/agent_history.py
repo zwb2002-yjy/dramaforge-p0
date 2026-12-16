@@ -13,6 +13,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC
+from fractions import Fraction
 from typing import Literal
 from uuid import UUID
 
@@ -22,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.contracts.agent import AgentMessage
+from app.director.agent_budget import DEFAULT_TOKENS_PER_BYTE
 from app.director.agent_sources import (
     SOURCE_BASIS_VERSION,
     AgentSourceBasis,
@@ -46,14 +48,17 @@ class AgentHistoryInvalid(ValueError):
     reason = "history_invalid"
 
 
-def history_scan_groups(context_bytes: int, model: TextContextContract) -> int:
+def history_scan_groups(
+    context_bytes: int, model: TextContextContract,
+    tokens_per_byte: Fraction = DEFAULT_TOKENS_PER_BYTE,
+) -> int:
     """Bound the database scan before fitting actual complete groups to the prompt."""
     candidate_bytes = context_bytes
     if model.max_input_tokens is not None:
-        candidate_bytes = min(candidate_bytes, model.max_input_tokens * 3)
+        candidate_bytes = min(candidate_bytes, int(model.max_input_tokens / tokens_per_byte))
     if model.context_window_tokens is not None:
         input_tokens = max(0, model.context_window_tokens - model.reserved_output_tokens)
-        candidate_bytes = min(candidate_bytes, input_tokens * 3)
+        candidate_bytes = min(candidate_bytes, int(input_tokens / tokens_per_byte))
     return min(20, candidate_bytes // (4 * 1024))
 
 
@@ -84,6 +89,11 @@ class HistorySearchHit(BaseModel):
     message_id: UUID
     role: Literal["user", "assistant"]
     excerpt: str
+    source_thread_id: UUID | None = None
+    scope_type: str | None = None
+    scope_entity_id: UUID | None = None
+    # When the turn that said it started, so a hit can be told from last week or today.
+    at: str
 
 
 class HistorySearchRead(BaseModel):
@@ -107,6 +117,9 @@ class AgentHistory:
     source_basis: AgentSourceBasis
     scanned_turn_count: int
     search_hits: tuple[HistorySearchHit, ...] = ()
+    # When the retained earlier turns started, oldest and newest. A compact range
+    # only: a per-turn list would be required prompt bytes that compaction cannot shed.
+    time_range: tuple[str, str] | None = None
 
 
 def _json(value: object) -> str:
@@ -117,15 +130,15 @@ def _hash(value: object) -> str:
     return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()
 
 
-def _identity(turn: DirectorTurn) -> dict[str, object]:
+def _started(turn: DirectorTurn) -> str:
     created = turn.created_at
     if created.tzinfo is None:
         created = created.replace(tzinfo=UTC)
-    return {
-        "id": str(turn.id),
-        "revision": turn.revision,
-        "created_at": created.astimezone(UTC).isoformat(),
-    }
+    return created.astimezone(UTC).isoformat()
+
+
+def _identity(turn: DirectorTurn) -> dict[str, object]:
+    return {"id": str(turn.id), "revision": turn.revision, "created_at": _started(turn)}
 
 
 def _message_evidence(row: DirectorMessage) -> dict[str, object]:
@@ -371,6 +384,7 @@ async def load_agent_history(
         )
     search_hits: list[HistorySearchHit] = []
     if search is not None and search_match is not None and selected_ids:
+        started = {turn.id: _started(turn) for turn in selected}
         matches = await session.scalars(
             select(DirectorMessage).where(
                 DirectorMessage.project_id == project_id,
@@ -386,8 +400,10 @@ async def load_agent_history(
             assert row.turn_id is not None and row.role in {"user", "assistant"}
             search_hits.append(HistorySearchHit(
                 turn_id=row.turn_id, message_id=row.id,
+                source_thread_id=thread_id,
                 role="user" if row.role == "user" else "assistant",
                 excerpt=_search_excerpt(row.content, search.query),
+                at=started[row.turn_id],
             ))
     legacy_filter = (
         DirectorMessage.project_id == project_id,
@@ -516,4 +532,9 @@ async def load_agent_history(
         source_basis=merge_source_bases(*accessible_bases),
         scanned_turn_count=scanned_count,
         search_hits=tuple(search_hits),
+        time_range=(
+            (_started(selected[0]), _started(selected[-1]))
+            if selected and search is None
+            else None
+        ),
     )

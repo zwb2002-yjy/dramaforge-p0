@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import cast
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -25,7 +25,9 @@ from app.contracts.film_story_updates import (
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_film import (
     CompleteFilmDraftGeneration,
+    CompleteFilmDraftVoiceExecution,
     CompleteFilmGeneration,
+    CompleteFilmGenerationFacts,
     CompleteFilmGenerationInput,
 )
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
@@ -86,6 +88,12 @@ from app.production.film_port import (
     require_delivered_first_frame,
     require_film_first_frame,
 )
+from app.production.film_voice import (
+    PlannedVoiceSelection,
+    observe_film_voice,
+    queue_film_voice,
+    require_film_voice,
+)
 from app.production.final_film import (
     get_final_film_status,
     queue_final_film_render,
@@ -123,6 +131,29 @@ def _source_observations(
     for clip in raw_clips:
         if not isinstance(clip, dict):
             raise _invalid("无效的方案剪辑片段")
+        if clip.get("audio_id") is not None:
+            observations.append((f"{clip['id']}:audio", str(clip["audio_id"])))
+        audio_source = clip.get("audio_source")
+        if allow_generated_slot and isinstance(audio_source, dict) and (
+            audio_source.get("kind") == "generated_media"
+        ):
+            audio_source = None
+        if audio_source is not None:
+            audio_snapshot = clip.get("audio_selection_snapshot")
+            if (
+                not isinstance(audio_source, dict)
+                or audio_source.get("kind") not in {"asset_version", "public_material"}
+                or not isinstance(audio_snapshot, dict)
+                or audio_snapshot.get("media_kind") != "audio"
+                or not isinstance(audio_snapshot.get("artifact_id"), str)
+                or not isinstance(audio_snapshot.get("artifact_hash"), str)
+            ):
+                raise _invalid("方案音轨缺少有效的冻结来源")
+            observations.append((
+                f"{clip['id']}:audio",
+                {key: value for key, value in audio_source.items() if value is not None},
+                audio_snapshot["artifact_id"], audio_snapshot["artifact_hash"], "audio",
+            ))
         snapshot = clip.get("selection_snapshot")
         source = clip.get("source")
         if (
@@ -140,8 +171,6 @@ def _source_observations(
                 "shot_formal",
                 "shot_formal_keyframe",
             }
-            or clip.get("audio_source") is not None
-            or clip.get("audio_id") is not None
             or not isinstance(snapshot, dict)
             or not isinstance(snapshot.get("artifact_id"), str)
             or not isinstance(snapshot.get("artifact_hash"), str)
@@ -561,6 +590,34 @@ async def _generate_media(
     original_frame: DeliveredFirstFrameBinding | None,
 ) -> dict[str, object]:
     await _require_story_receipt(session, scope.project_id, story, all_shot_versions=False)
+    accepted_at = await session.scalar(
+        select(DirectorProposalItem.decided_at).where(
+            DirectorProposalItem.id == plan.decision_ref,
+            DirectorProposalItem.project_id == scope.project_id,
+        )
+    )
+    if accepted_at is None:
+        raise _stale("当前计划缺少用户的原批准事实")
+    expires_at = accepted_at.replace(tzinfo=accepted_at.tzinfo or UTC) + timedelta(hours=1)
+    if expires_at <= datetime.now(UTC):
+        raise _stale("本次生成授权已过期，请重新核对方案。")
+    if isinstance(generation, CompleteFilmDraftGeneration) and isinstance(
+        generation.execution, CompleteFilmDraftVoiceExecution,
+    ):
+        voice_shot_id = _generation_target(generation, story)
+        voice_version = cast(dict[str, int], story["shot_versions"]).get(str(voice_shot_id))
+        if voice_shot_id is None or voice_version is None:
+            raise _stale("配音缺少本集采用后的镜头身份。")
+        await require_open_film_generation_slot(
+            session, project_id=scope.project_id, run_id=scope.master_run_id,
+            episode_number=cast(int, story["episode_number"]), generation_key=generation.key,
+            shot_id=UUID(voice_shot_id), stage="voice", production=ProductionRunFacts(session),
+        )
+        return await queue_film_voice(
+            session, scope=scope, generation=generation,
+            facts=CompleteFilmGenerationFacts.model_validate(generation_facts),
+            shot_id=UUID(voice_shot_id), shot_version=voice_version, story=story,
+        )
     shot_id, body = await materialize_film_generation(
         FilmProduction(session),
         actor=actor,
@@ -592,15 +649,6 @@ async def _generate_media(
         episode_number=episode_number, generation_key=generation.key,
         shot_id=shot_id, stage=body.stage, production=ProductionRunFacts(session),
     )
-    accepted_at = await session.scalar(
-        select(DirectorProposalItem.decided_at).where(
-            DirectorProposalItem.id == plan.decision_ref,
-            DirectorProposalItem.project_id == scope.project_id,
-        )
-    )
-    if accepted_at is None:
-        raise _stale("当前计划缺少用户的原批准事实")
-    expires_at = accepted_at.replace(tzinfo=accepted_at.tzinfo or UTC) + timedelta(hours=1)
     authorizations = ProductionAuthorizations(session)
     authorization_id = await authorizations.approve_user_action(
         actor=actor,
@@ -646,6 +694,23 @@ async def _adopt_media(
     expected_version = cast(dict[str, int], story["shot_versions"]).get(str(expected_id))
     stage = generation.execution.stage
     candidate_id = UUID(str(accepted["node_run_id"]))
+    if stage == "voice":
+        if expected_id is None or expected_version is None or (
+            accepted.get("stage") != "voice" or accepted.get("shot_id") != expected_id
+            or accepted.get("input_shot_version") != expected_version
+        ):
+            raise _stale("配音回执与已批准的镜头版本不一致。")
+        voice = await observe_film_voice(
+            session, scope=scope, origin=PlannedExecution.model_validate(accepted["execution"]),
+            shot_id=UUID(expected_id), shot_version=expected_version, node_run_id=candidate_id,
+        )
+        if voice is None:
+            return None
+        return {
+            "shot_id": expected_id, "shot_version": expected_version,
+            "node_run_id": str(candidate_id), "artifact_id": str(voice.artifact_id),
+            "artifact_hash": voice.artifact_hash, "voice_selection": voice.model_dump(mode="json"),
+        }
     if (first_frame_receipt is not None or original_frame is not None) and (
         expected_id is not None and expected_version is not None
     ):
@@ -736,13 +801,17 @@ async def _resolve_generated_clips(
     project_id: UUID,
     frozen: dict[str, object],
     adopted: dict[str, PlannedTechnicalSelection],
+    voices: dict[str, PlannedVoiceSelection],
 ) -> dict[str, object]:
-    if not adopted:
+    if not adopted and not voices:
         return frozen
     rows = await session.scalars(
         select(Artifact)
         .where(
-            Artifact.id.in_({selection.artifact_id for selection in adopted.values()}),
+            Artifact.id.in_(
+                {selection.artifact_id for selection in adopted.values()}
+                | {voice.artifact_id for voice in voices.values()},
+            ),
             Artifact.project_id == project_id,
             Artifact.storage_state == "available",
             Artifact.deleted_at.is_(None),
@@ -752,6 +821,32 @@ async def _resolve_generated_clips(
     )
     artifacts = {artifact.id: artifact for artifact in rows}
     clips = [dict(clip) for clip in cast(list[dict[str, object]], frozen["clips"])]
+    bound_audio = {}
+    for clip in clips:
+        audio = clip.get("audio_source")
+        if isinstance(audio, dict) and audio.get("kind") == "generated_media":
+            voice = voices.get(str(audio.get("generation_key")))
+            if voice is None:
+                raise _stale("时间线缺少已批准配音的原产物回执。")
+            await require_film_voice(session, voice)
+            audio_artifact = artifacts.get(voice.artifact_id)
+            if audio_artifact is None or audio_artifact.duration_seconds is None:
+                raise _stale("新配音缺少可核对的实际时长。")
+            voice_duration = float(audio_artifact.duration_seconds)
+            clip_duration = float(str(clip["duration_seconds"]))
+            if voice_duration > clip_duration + 0.001:
+                raise ValidationAppError(
+                    "生成的配音长于本段画面，请调整片段时长后重新确认剪辑。",
+                    details={
+                        "code": "COMPLETE_FILM_VOICE_DURATION_MISMATCH",
+                        "shot_id": str(voice.shot_id),
+                        "voice_duration_seconds": voice_duration,
+                        "clip_duration_seconds": clip_duration,
+                    },
+                )
+            clip.pop("audio_source")
+            clip["audio_id"] = str(voice.artifact_id)
+            bound_audio[f"{clip['id']}:audio"] = str(voice.artifact_id)
     bound: dict[object, tuple[str, str]] = {}
     for clip in clips:
         source = cast(dict[str, object], clip["source"])
@@ -792,9 +887,12 @@ async def _resolve_generated_clips(
     )
     approved = _source_observations(frozen, allow_generated_slot=True)
     current = _source_observations(resolved)
-    if [observed for observed in current if observed[0] not in bound] != approved or {
+    if [observed for observed in current
+        if observed[0] not in bound and observed[0] not in bound_audio] != approved or {
         observed[0]: observed[2:4] for observed in current if observed[0] in bound
-    } != bound:
+    } != bound or {
+        observed[0]: observed[1] for observed in current if observed[0] in bound_audio
+    } != bound_audio:
         raise _stale("剪辑媒体与批准的实际来源不一致")
     return resolved
 
@@ -891,6 +989,7 @@ async def _queue_export(
     story: dict[str, object],
     title: str,
     technical_selections: tuple[PlannedTechnicalSelection, ...],
+    voice_selections: tuple[PlannedVoiceSelection, ...],
 ) -> dict[str, object]:
     edit = await _load_saved_edit(session, scope.project_id, saved)
     render_context = await freeze_planned_render_context(
@@ -911,6 +1010,25 @@ async def _queue_export(
         delivered_media=delivered_render_media(plan.plan_data, episode_number),
         render_context=render_context,
     )
+    render_run = await session.get(NodeRun, job.node_run_id)
+    if render_run is None:
+        raise _stale("导出任务缺少原排队回执。")
+    render_run.input_snapshot = {
+        **render_run.input_snapshot,
+        "voice_selections": [voice.model_dump(mode="json") for voice in voice_selections],
+    }
+    original_media = delivered_render_media(plan.plan_data, episode_number)
+    if original_media is not None:
+        original = await FilmProduction(session).original_delivery(
+            project_id=scope.project_id, evidence=original_media.original,
+        )
+        audio_ids = {str(binding.artifact_id) for binding in original_media.bindings.values()
+                     if binding.source_kind == "shot_voice"}
+        render_run.input_snapshot = {
+            **render_run.input_snapshot,
+            "delivered_voice_selections": [item for item in original.voice_selections
+                                           if item.get("artifact_id") in audio_ids],
+        }
     return {**saved, "node_run_id": str(job.node_run_id), "story": story}
 
 
@@ -1097,9 +1215,22 @@ async def execute_complete_film_step(
             delivered_render_media(plan.plan_data, episode.episode_number),
         )
         adopted: dict[str, PlannedTechnicalSelection] = {}
+        voices: dict[str, PlannedVoiceSelection] = {}
         shot_versions = dict(cast(dict[str, int], story["shot_versions"]))
         for item in episode.generations:
             receipt = _prior(receipts, f"adopt_media:{item.key}")
+            if item.execution.stage == "voice":
+                voice = PlannedVoiceSelection.model_validate(receipt.get("voice_selection"))
+                if (
+                    not scope.same_run(voice.execution)
+                    or str(voice.shot_id) != _generation_target(item, story)
+                    or voice.input_shot_version != shot_versions.get(str(voice.shot_id))
+                    or receipt.get("shot_version") != voice.input_shot_version
+                ):
+                    raise _stale("配音采用回执不属于此集已批准的镜头。")
+                await require_film_voice(session, voice)
+                voices[item.key] = voice
+                continue
             selection = PlannedTechnicalSelection.model_validate(receipt["technical_selection"])
             shot_id = str(selection.shot_id)
             version = receipt.get("shot_version")
@@ -1149,6 +1280,7 @@ async def execute_complete_film_step(
                 story=current_story,
                 title=episode.title,
                 technical_selections=tuple(adopted.values()),
+                voice_selections=tuple(voices.values()),
             )
         return await _save_edit(
             session,
@@ -1156,7 +1288,7 @@ async def execute_complete_film_step(
             project=project,
             story=current_story,
             title=episode.title,
-            timeline=await _resolve_generated_clips(session, project.id, timeline, adopted),
+            timeline=await _resolve_generated_clips(session, project.id, timeline, adopted, voices),
             prior_edit=receipts.get("prior_edit"),
         )
     raise _invalid("未注册的成片方案步骤")

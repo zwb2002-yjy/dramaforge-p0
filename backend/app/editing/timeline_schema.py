@@ -611,6 +611,22 @@ async def _observe_source(
     }
 
 
+async def observe_clip_audio_source(
+    session: AsyncSession, *, project_id: UUID, source: ClipSource, clip_id: str,
+) -> dict[str, Any]:
+    """Read the same audio-slot evidence before a planned visual exists."""
+    _require_kind_fields(source, index=0)
+    media = await _verify_source(
+        session, project_id=project_id, source=source, index=0,
+        media_kind="audio", episode_id=None,
+    )
+    observed = await _observe_source(
+        session, clip_id=clip_id, source=source, session_version=1, media_artifact=media,
+    )
+    observed.pop("confirmed_at", None)
+    return observed
+
+
 def _same_observation(previous: object, current: dict[str, Any]) -> bool:
     if not isinstance(previous, dict):
         return False

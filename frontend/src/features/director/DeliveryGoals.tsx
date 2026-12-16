@@ -14,7 +14,7 @@ import {
 import { BusinessFlowPanel } from "./BusinessFlowPanel";
 import { CompleteFilmPlanCard } from "./CompleteFilmPlanCard";
 import { FilmPlanRevision, OriginalFilmPlan } from "./FilmPlanRevision";
-import { filmStepNames } from "./completeFilmLabels";
+import { filmStepNames, filmStepWaitReasons } from "./completeFilmLabels";
 import { agentErrorMessage } from "./agentPanelLabels";
 import {
   deliveryGoalPath as base,
@@ -75,6 +75,7 @@ const statuses: Record<string, string> = {
   stopping: "正在停止",
 };
 const reasons: Record<string, string> = {
+  ...filmStepWaitReasons,
   media_download_failed: "原任务已生成，等待重新下载素材",
   user_decision: "等待你的确认",
   failed: "制作中有步骤未完成",

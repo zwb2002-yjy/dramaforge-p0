@@ -24,7 +24,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, ProjectCreativeProfile
 from app.assets.models import Shot
-from app.assets.voice import VoiceCommandSelection
 from app.config import get_settings
 from app.contracts.delivered_film import (
     DELIVERED_RENDER_MEDIA,
@@ -75,6 +74,7 @@ from app.shared.errors import (
     ValidationAppError,
 )
 from app.shared.production_source_evidence import RENDER_CONTEXT_SOURCE_EVIDENCE
+from app.shared.voice import VoiceCommandSelection
 from app.storage.materialized import MaterializedFile, MediaTransferError, materialize_stream
 from app.storage.minio_store import ObjectStore
 from app.storage.scratch import OwnedMediaDirectory

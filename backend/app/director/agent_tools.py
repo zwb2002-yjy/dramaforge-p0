@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, Self
@@ -22,7 +22,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project
 from app.assets.agent_read_service import AgentReadService
 from app.assets.models import Asset, Episode, Scene, Shot
-from app.contracts.agent import AgentMessage
 from app.contracts.director_model_tools import (
     ModelCapabilitiesInput,
     ModelCapabilitiesRead,
@@ -30,6 +29,8 @@ from app.contracts.director_model_tools import (
     ModelCompilePreviewRead,
     ModelToolScope,
     ModelToolsPort,
+    VoiceCapabilitiesInput,
+    VoiceCapabilitiesRead,
 )
 from app.contracts.director_shot_batch import SHOT_BATCH_TOOL, ShotBatchProposalInput
 from app.contracts.film_story_updates import (
@@ -42,13 +43,11 @@ from app.contracts.film_story_updates import (
 from app.contracts.production_facts import ExecutionDiagnosticsInput, ExecutionDiagnosticsRead
 from app.director.agent_facts import (
     DirectorLedgerRead,
-    FilmMaterialsRead,
     GoalExecutionRead,
     GoalStateFact,
     ProjectIntentFact,
     project_intent_fact,
     read_director_ledger,
-    read_film_materials,
     read_goal_execution,
     read_goal_state,
 )
@@ -59,6 +58,7 @@ from app.director.agent_history import (
     HistorySearchRead,
     load_agent_history,
 )
+from app.director.agent_paging import PageChanged, PageFits, PageTooLarge, fits_receipt
 from app.director.agent_proposals import (
     AgentProposalRead,
     DeliveryPlanProposalInput,
@@ -72,7 +72,9 @@ from app.director.creative_capabilities.agent_skills import (
     SkillProductTooLarge,
     compile_skill_product,
 )
+from app.director.film_materials import FilmMaterialsInput, FilmMaterialsRead, read_film_materials
 from app.director.film_revision import FilmPlanSectionInput, FilmPlanSectionRead
+from app.director.history_pages import HistoryRangeInput, HistoryRangeRead, history_page
 from app.director.library_tools import (
     LIBRARY_TOOLS,
     KnowledgeReadInput,
@@ -171,6 +173,7 @@ class ToolContext(_Strict):
     goal_planning: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     goal_revision: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     typed_result_limits: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+    external_materials: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
 
 
 class GoalFilmPlanInput(_Strict):
@@ -224,6 +227,7 @@ class AgentHistoryReader(Protocol):
     async def __call__(
         self, session: AsyncSession, context: ToolContext, *, max_turn_groups: int,
         offset_groups: int, search: HistorySearchInput | None = None,
+        collect_sources: bool = True,
     ) -> AgentHistory: ...
 
 
@@ -314,21 +318,6 @@ class CreativeMethodRead(_Strict):
     contract: dict[str, object]
     draft_inputs: dict[str, str]
     allowed_tools: list[str]
-
-
-class HistoryRangeInput(_Strict):
-    offset_groups: int = Field(default=0, ge=0, le=100_000, strict=True)
-    limit_groups: int = Field(default=2, ge=1, le=4, strict=True)
-
-
-class HistoryRangeRead(_Strict):
-    thread_id: UUID
-    messages: list[AgentMessage]
-    selected_turn_ids: list[UUID]
-    source_range_hash: str
-    source_evidence: dict[str, object]
-    omitted_groups: int
-    next_offset_groups: int | None
 
 
 class SkillMethodsRead(_Strict):
@@ -440,17 +429,21 @@ _DEFINITIONS = (
     _Definition(
         "knowledge_search",
         "Search authorized culture passages or project references. Use first for "
-        "library documents, cultural facts or project sources.",
+        "library documents, cultural facts or project sources. Keep arguments and pass "
+        "next_cursor as cursor to continue. Join fragments of one chunk in character order.",
         KnowledgeSearchInput, LibraryPassages,
     ),
     _Definition(
         "knowledge_read_chunk",
-        "Read 1–4 authorized passages by exact library doc_id and inclusive zero-based range.",
+        "Read 1–4 authorized passages by exact library doc_id and inclusive zero-based range. "
+        "Keep that range and pass next_cursor as cursor until complete. Join each chunk's "
+        "fragments by [start,end) character offsets.",
         KnowledgeReadInput, LibraryPassages,
     ),
     _Definition(
         "project_reference_list",
-        "List the project's AI-referenceable documents without reading their text.",
+        "List the project's AI-referenceable documents without reading their text. "
+        "Keep limit and offset and pass next_cursor as cursor to continue.",
         ReferenceListInput, LibraryReferences,
     ),
     _Definition(
@@ -532,7 +525,9 @@ _DEFINITIONS = (
     ),
     _Definition(
         "director_history_read",
-        "Read advisory excerpts from this thread's history. Protected replies are excluded.",
+        "Read advisory history. Pass next_cursor as cursor with the original offset_groups "
+        "and limit_groups to continue, including across older groups. Join text by message_id "
+        "and character range. If evidence is too large, request fewer groups.",
         HistoryRangeInput,
         HistoryRangeRead,
     ),
@@ -612,11 +607,20 @@ _EPISODE_GET = _Definition(
 
 _FILM_MATERIALS = _Definition(
     "film_materials_list", "Read only fixed project pictures/video eligible for this film draft. "
-    "Copy one of the returned exact source pointers into the plan; never guess a member ID.",
-    EmptyInput, FilmMaterialsRead, ("project",),
+    "Follow next_cursor with unchanged limit for [start,end). Restart if content changes. "
+    "Copy the exact source into the plan. Never guess a member ID.",
+    FilmMaterialsInput, FilmMaterialsRead, ("project",),
 )
 
 _MODEL_DEFINITIONS = (
+    _Definition(
+        "voice_capabilities",
+        "Read the project's current voice Binding, available voice IDs and revision hashes. "
+        "Use its exact binding_id and voices for a speech generation slot in the film plan. "
+        "A missing or unavailable selection requires an explicit configuration decision.",
+        VoiceCapabilitiesInput,
+        VoiceCapabilitiesRead,
+    ),
     _Definition(
         "model_capabilities",
         "Inspect the current media binding and exact capability/revision hashes. "
@@ -632,6 +636,24 @@ _MODEL_DEFINITIONS = (
         ModelCompilePreviewRead,
     ),
 )
+
+
+_READ_INPUTS = {
+    definition.name: definition.inputs
+    for definition in (*_DEFINITIONS, _EPISODE_GET)
+    if definition.risk == "READ"
+}
+
+
+def read_arguments_identity(name: str, arguments: Mapping[str, object]) -> str | None:
+    """Use the executor's input schema without running a read or opening a session."""
+    schema = _READ_INPUTS.get(name)
+    if schema is None:
+        return None
+    try:
+        return _hash(schema.model_validate(arguments).model_dump(mode="json"))
+    except ValidationError:
+        return None
 
 
 class ToolRegistry:
@@ -778,7 +800,7 @@ class ToolExecutor:
         execution_diagnostics_reader: ExecutionDiagnosticsReader | None = None,
         goal_film_plan_reader: GoalFilmPlanReader | None = None,
         library_reader: Callable[
-            [AsyncSession, ToolContext, LibraryRequest], Awaitable[LibraryRead],
+            [AsyncSession, ToolContext, LibraryRequest, str, PageFits], Awaitable[LibraryRead],
         ] | None = None,
     ) -> None:
         self._factory = factory
@@ -835,9 +857,17 @@ class ToolExecutor:
                     recoverable=False,
                     retry_class="none",
                 )
+
+            def fits(page: BaseModel) -> bool:
+                assert spec is not None
+                return fits_receipt(
+                    page, call_id=call_id, provenance=provenance, observed=observed,
+                    schema_hash=spec.schema_hash, max_bytes=spec.max_result_bytes,
+                )
+
             async with asyncio.timeout(timeout):
                 try:
-                    output = await self._read(definition, inputs, context, observed)
+                    output = await self._read(definition, inputs, context, observed, fits)
                 except DBAPIError as exc:
                     sqlstate = getattr(exc.orig, "sqlstate", None)
                     if name in LIBRARY_TOOLS or recheck is None or not (
@@ -850,7 +880,7 @@ class ToolExecutor:
                         raise _ReadFenceFailed(fence_error) from fence_error
                     observed.clear()
                     provenance["read_attempts"] = "2"
-                    output = await self._read(definition, inputs, context, observed)
+                    output = await self._read(definition, inputs, context, observed, fits)
             result = ToolResult(
                 call_id=call_id,
                 ok=True,
@@ -871,6 +901,19 @@ class ToolExecutor:
                         retry_class="correct_input",
                     ),
                 )
+        except (PageChanged, PageTooLarge) as exc:
+            stale = isinstance(exc, PageChanged)
+            result = ToolResult(
+                call_id=call_id, ok=False, provenance=provenance,
+                error=ToolError(
+                    code="ContextStale" if stale else "ToolResultTooLarge",
+                    message="内容已变化，请重新读取。" if stale else (
+                        "单项或证据超过工具上限，请缩小范围或减少请求的轮次。"
+                    ),
+                    recoverable=not stale,
+                    retry_class="refresh_context" if stale else "correct_input",
+                ),
+            )
         except _ReadFenceFailed as exc:
             raise exc.cause from None
         except _ToolFailure as exc:
@@ -954,8 +997,11 @@ class ToolExecutor:
         inputs: BaseModel,
         context: ToolContext,
         observed: dict[str, int],
+        fits: PageFits,
     ) -> BaseModel:
-        if isinstance(inputs, (ModelCapabilitiesInput, ModelCompilePreviewInput)):
+        if isinstance(
+            inputs, (ModelCapabilitiesInput, ModelCompilePreviewInput, VoiceCapabilitiesInput)
+        ):
             if self._model_tools is None:
                 raise _failure("ToolNotFound", "Model tools are not available.")
             scope = ModelToolScope.model_validate(
@@ -963,11 +1009,18 @@ class ToolExecutor:
                     exclude={
                         "turn_id",
                         "goal_planning",
+                        "goal_revision",
+                        "typed_result_limits",
+                        "external_materials",
                         "thread_id",
                         "deadline",
                     }
                 )
             )
+            if isinstance(inputs, VoiceCapabilitiesInput):
+                voice = await self._model_tools.inspect_voice(scope=scope)
+                observed.update(voice.observed_versions)
+                return voice
             if isinstance(inputs, ModelCapabilitiesInput):
                 inspected = await self._model_tools.inspect(scope=scope, request=inputs)
                 observed.update(inspected.observed_versions)
@@ -1023,7 +1076,13 @@ class ToolExecutor:
             if isinstance(inputs, (KnowledgeSearchInput, KnowledgeReadInput, ReferenceListInput)):
                 if self._library_reader is None:
                     raise _failure("ToolPermissionDenied", "Library reads are unavailable.")
-                return await self._library_reader(session, context, inputs)
+                binding = _hash([
+                    definition.name, str(context.thread_id), str(context.turn_id),
+                    context.scope_type, str(context.scope_entity_id), observed,
+                    context.goal_planning, context.goal_revision, project.allow_external_cloud,
+                    project.external_cloud_revision,
+                ])
+                return await self._library_reader(session, context, inputs, binding, fits)
             if isinstance(inputs, GoalStateInput):
                 goal = await read_goal_state(
                     session,
@@ -1081,39 +1140,38 @@ class ToolExecutor:
                 return HistorySearchRead(
                     thread_id=context.thread_id, hits=list(history.search_hits),
                 )
-            if isinstance(inputs, HistoryRangeInput):
-                try:
-                    if self._history_reader is None:
-                        history = await load_agent_history(
-                            session,
-                            project_id=project.id,
-                            thread_id=context.thread_id,
-                            max_turn_groups=inputs.limit_groups,
-                            offset_groups=inputs.offset_groups,
-                            model_visible=True,
+            if isinstance(inputs, (HistoryRangeInput, FilmMaterialsInput)):
+                page_scope = _hash([
+                    definition.name, str(context.actor_id), str(context.workspace_id),
+                    str(project.id), project.version, str(context.thread_id), str(context.turn_id),
+                    context.scope_type, str(context.scope_entity_id), context.goal_planning,
+                    context.goal_revision,
+                ])
+                if isinstance(inputs, FilmMaterialsInput):
+                    return await read_film_materials(
+                        session, project=project, actor_id=context.actor_id, scope=page_scope,
+                        request=inputs, fits=fits, external=context.external_materials,
+                    )
+                limit_groups = inputs.limit_groups
+
+                async def load_range(offset_groups: int, collect_sources: bool) -> AgentHistory:
+                    try:
+                        if self._history_reader is None:
+                            return await load_agent_history(
+                                session, project_id=project.id, thread_id=context.thread_id,
+                                max_turn_groups=limit_groups, offset_groups=offset_groups,
+                                model_visible=True,
+                            )
+                        return await self._history_reader(
+                            session, context, max_turn_groups=limit_groups,
+                            offset_groups=offset_groups, collect_sources=collect_sources,
                         )
-                    else:
-                        history = await self._history_reader(
-                            session, context, max_turn_groups=inputs.limit_groups,
-                            offset_groups=inputs.offset_groups,
-                        )
-                except AgentHistoryInvalid as exc:
-                    raise _failure(
-                        "ContextStale", "The source history range is unavailable."
-                    ) from exc
-                offset = inputs.offset_groups + history.scanned_turn_count
-                return HistoryRangeRead(
-                    thread_id=context.thread_id,
-                    messages=list(history.messages),
-                    selected_turn_ids=list(history.selected_turn_ids),
-                    source_range_hash=history.source_range_hash,
-                    source_evidence=history.audit,
-                    omitted_groups=history.window_omitted_groups,
-                    next_offset_groups=offset if offset < history.total_completed_groups else None,
-                )
-            if definition.name == "film_materials_list":
-                return await read_film_materials(
-                    session, project=project, actor_id=context.actor_id
+                    except AgentHistoryInvalid as exc:
+                        raise PageChanged from exc
+
+                return await history_page(
+                    load_range, thread_id=context.thread_id, request=inputs,
+                    scope=_hash([page_scope, observed]), fits=fits,
                 )
             if isinstance(inputs, CreativeMethodInput):
                 return self._skill_method(inputs)

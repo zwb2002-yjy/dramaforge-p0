@@ -9,8 +9,8 @@ from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.assets.voice import VoiceExecutionSpec
 from app.providers.errors import ProviderNotConfiguredError
+from app.shared.voice import VoiceExecutionSpec
 
 
 class VoiceAdapter(Protocol):

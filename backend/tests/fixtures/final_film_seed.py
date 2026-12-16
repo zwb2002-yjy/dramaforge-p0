@@ -148,8 +148,11 @@ async def _seed_voice_binding(session: AsyncSession, project: Project, user: Use
     )
     session.add(binding)
     await session.flush()
-    session.add(
-        ProductionModelProfile(
+    profile = await session.scalar(select(ProductionModelProfile).where(
+        ProductionModelProfile.project_id == project.id,
+    ))
+    if profile is None:
+        profile = ProductionModelProfile(
             workspace_id=project.workspace_id,
             project_id=project.id,
             name="default",
@@ -160,7 +163,9 @@ async def _seed_voice_binding(session: AsyncSession, project: Project, user: Use
             created_by=user.id,
             updated_by=user.id,
         )
-    )
+        session.add(profile)
+    profile.voice_model_binding_id = binding.id
+    profile.voice_options = {"voice_id": "v1"}
     await session.flush()
 
 

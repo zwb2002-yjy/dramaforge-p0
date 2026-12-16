@@ -3,8 +3,10 @@ import { useState } from "react";
 
 import { Button, Card } from "../../components/ui";
 import { listBusinessFlowAttempts, listBusinessFlowSteps, listBusinessFlows } from "./api";
+import { filmStepWaitReasons } from "./completeFilmLabels";
 
 const labels: Record<string, string> = {
+  ...filmStepWaitReasons,
   proposal: "提案",
   artifact: "产物",
   asset_version: "素材版本",

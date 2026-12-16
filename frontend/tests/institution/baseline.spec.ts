@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 
 import { expect, test, type APIRequestContext } from "@playwright/test";
 
+import type { components } from "../../src/shared/api/generated";
+
+type Schema = components["schemas"];
+
 const sourceText = "合成资料：示例古城的灯会每年举行。本段不含真实机构资料。";
 
 async function createInstitutionProject(request: APIRequestContext) {
@@ -41,7 +45,307 @@ async function expectNoExternalDispatch(request: APIRequestContext) {
   expect(await upstream.json()).toEqual([]);
 }
 
-// Both journeys use the real application role, object store and dispatcher.
+test("空项目配置导演模型后保留一句创意，显式重发一次并完成普通讨论", async ({ page }) => {
+  test.setTimeout(90_000);
+  const request = page.request;
+  // The isolated API has no Proxy management key. Reuse the gateway bootstrap's
+  // ready synthetic connection in a new, unconfigured project.
+  const login = await request.post("/api/v1/auth/login", {
+    data: { email: "n13-institution@example.com", password: "Synthetic-N13-journey-2026" },
+  });
+  expect(login.status()).toBe(200);
+  const workspaces = await request.get("/api/v1/workspaces");
+  expect(workspaces.ok()).toBe(true);
+  const spaces: Schema["WorkspaceRead"][] = await workspaces.json();
+  expect(spaces).toHaveLength(1);
+  const [workspace] = spaces;
+  const scope = { "X-Workspace-Id": workspace.id };
+  async function writeHeaders() {
+    const csrf = await request.get("/api/v1/auth/csrf");
+    expect(csrf.ok()).toBe(true);
+    return { ...scope, "X-CSRF-Token": (await csrf.json()).csrf_token as string };
+  }
+  const projectResponse = await request.post("/api/v1/projects", {
+    headers: await writeHeaders(),
+    data: {
+      workspace_id: workspace.id,
+      name: `机构首用 ${randomUUID()}`,
+      aspect_ratio: "16:9",
+      work_type: "animation_promo",
+    },
+  });
+  expect(projectResponse.status()).toBe(201);
+  const project: Schema["ProjectRead"] = await projectResponse.json();
+  const root = `/api/v1/projects/${project.id}`;
+  const projectPage = `/projects/${project.id}`;
+  const upstream = "http://institution-upstream-quality:9000";
+  const fixtureModel = "institution-film-fixture";
+  async function read<T>(path: string): Promise<T> {
+    const response = await request.get(path, {
+      headers: path.startsWith(root) ? scope : undefined,
+    });
+    expect(response.ok(), `${path} returned ${response.status()}`).toBe(true);
+    return response.json() as Promise<T>;
+  }
+  const connectionsPath = `/api/v1/workspaces/${workspace.id}/provider-connections`;
+  const listed = await request.get(connectionsPath, { headers: scope });
+  expect(listed.ok()).toBe(true);
+  const connections: Schema["ConnectionRead"][] = await listed.json();
+  const connection = connections.find((item) => item.gateway_ref?.remote_model_id === fixtureModel);
+  if (!connection?.gateway_ref) throw new Error("Institution synthetic model was not provisioned");
+  expect(connection).toMatchObject({ enabled: true, gateway_ref: { state: "ready" } });
+  const { id: connectionId, connection_revision_id: connectionRevision } = connection;
+  const modelId = `litellm/${connectionId}/${connection.gateway_ref.alias}`;
+  async function setSyntheticConnectionEnabled(enabled: boolean) {
+    const response = await request.patch(`${connectionsPath}/${connectionId}`, {
+      headers: await writeHeaders(),
+      data: { enabled },
+    });
+    expect(response.status(), await response.text()).toBe(200);
+    expect(await response.json()).toMatchObject({
+      enabled,
+      connection_revision_id: connectionRevision,
+    });
+  }
+  // This authorizes only the new project in the internal, fixture-only quality network.
+  const cloudAccessPath = `${root}/library/cloud-access`;
+  const policy = await read<Schema["ProjectCloudAccess"]>(cloudAccessPath);
+  expect(policy.allow_external_cloud).toBe(false);
+  const allowed = await request.put(cloudAccessPath, {
+    headers: await writeHeaders(),
+    data: { allow_external_cloud: true, expected_permission_revision: policy.permission_revision },
+  });
+  expect(allowed.status(), await allowed.text()).toBe(200);
+  await page.addInitScript(
+    (id) => sessionStorage.setItem("dramaforge.selected-workspace-id", id),
+    workspace.id,
+  );
+  const messages: string[] = [];
+  const isMessagePost = (method: string, url: string) => {
+    const path = new URL(url).pathname;
+    return (
+      method === "POST" &&
+      path.startsWith(`${root}/director/threads/`) &&
+      path.endsWith("/messages")
+    );
+  };
+  page.on("request", (event) => {
+    if (isMessagePost(event.method(), event.url())) messages.push(event.postDataJSON().content);
+  });
+  const nextMessageResponse = () =>
+    page.waitForResponse((response) => isMessagePost(response.request().method(), response.url()));
+  const idea = "为本地家庭做一部元宵灯会宣传片。";
+  const reply = "可以从一家人沿河看灯的场景开始，先讨论适合家庭观众的叙事重点。";
+  const panel = page.getByRole("complementary", { name: "项目导演对话" });
+  const draft = panel.getByRole("textbox", { name: "给导演的想法" });
+  const send = panel.getByRole("button", { name: "发送给导演", exact: true });
+  const upstreamBefore = await read<unknown[]>(`${upstream}/film-events`);
+  let threadPath: string;
+  // A sole ready workspace model resolves without a project binding. Disable it
+  // just for the refusal, restoring the shared fixture before editing the project.
+  try {
+    await setSyntheticConnectionEnabled(false);
+    await page.goto(projectPage);
+    await draft.fill(idea);
+    const sending = nextMessageResponse();
+    await send.click();
+    const refusal = await sending;
+    expect(refusal.status()).toBe(422);
+    expect(await refusal.json()).toMatchObject({
+      details: { code: "MODEL_PROFILE_NO_AVAILABLE_MODEL", request_accepted: false },
+    });
+    threadPath = new URL(refusal.url()).pathname.replace(/\/messages$/, "");
+    await expect(
+      panel.getByRole("alert").filter({ hasText: "没有可用的导演文本模型" }),
+    ).toBeVisible();
+    await expect(draft).toHaveValue(idea);
+  } finally {
+    await setSyntheticConnectionEnabled(true);
+  }
+
+  await panel.getByRole("link", { name: "配置项目模型" }).click();
+  const settings = page.getByTestId("global-settings-drawer");
+  await settings
+    .getByTestId("model-profile-settings")
+    .getByRole("button", { name: "语言模型", exact: true })
+    .click();
+  const save = settings.getByRole("button", { name: "保存语言模型" });
+  await expect(save).toBeVisible();
+  await settings.getByRole("combobox", { name: "剧本", exact: true }).click();
+  await page
+    .getByRole("option", { name: `${fixtureModel} · ${connection.display_name}`, exact: true })
+    .click();
+  await save.click();
+  await expect(settings.getByText("语言模型已保存。", { exact: true })).toBeVisible();
+  const profile = await read<Schema["ProjectProfileRead"]>(`${root}/model-profile`);
+  expect(profile.bindings).toMatchObject({
+    "planning.script": { model_id: modelId, enabled: true },
+  });
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(settings).toBeHidden();
+  await page.reload();
+  await expect(draft).toHaveValue(idea);
+  await expect(send).toBeEnabled();
+  expect((await read<Schema["DirectorAgentThreadRead"]>(threadPath)).total).toBe(0);
+  expect(await read(`${upstream}/film-events`)).toEqual(upstreamBefore);
+  await expectNoExternalDispatch(request);
+  expect(messages).toEqual([idea]);
+
+  const submitting = nextMessageResponse();
+  await send.click();
+  const submitted = await submitting;
+  expect(submitted.status(), await submitted.text()).toBe(202);
+  const accepted: Schema["AgentAcceptance"] = await submitted.json();
+  expect(new URL(submitted.url()).pathname).toBe(`${threadPath}/messages`);
+  expect(submitted.request().postDataJSON()).toMatchObject({
+    content: idea,
+    intent: "conversation",
+    request_key: accepted.request_key,
+  });
+  expect(accepted).toMatchObject({ status: "queued", master_run_id: null });
+  await expect
+    .poll(async () => (await read<Schema["AgentRequestState"]>(accepted.read_url)).turn, {
+      timeout: 35_000,
+    })
+    .toMatchObject({
+      turn_id: accepted.turn_id,
+      thread_id: accepted.thread_id,
+      status: "completed",
+      master_run_id: null,
+      model_calls: 1,
+      tool_calls: 0,
+      proposal_ids: [],
+    });
+  await expect(panel.getByText(reply, { exact: true })).toBeVisible();
+  await expect(draft).toHaveValue("");
+  const thread = await read<Schema["DirectorAgentThreadRead"]>(threadPath);
+  expect(thread.total).toBe(2);
+  expect(thread.messages.map(({ role, content, turn_id }) => ({ role, content, turn_id }))).toEqual(
+    [
+      { role: "user", content: idea, turn_id: accepted.turn_id },
+      { role: "assistant", content: reply, turn_id: accepted.turn_id },
+    ],
+  );
+  expect(thread.messages[0].id).toBe(accepted.user_message_id);
+  expect(await read(`${root}/script`)).toMatchObject({ document: null, episodes: [] });
+  expect(await read(`${root}/production-history/runs`)).toMatchObject({ items: [] });
+  expect(await read(`${upstream}/film-events`)).toEqual([
+    ...upstreamBefore,
+    {
+      kind: "text",
+      phase: "first-use-discussion",
+      model: fixtureModel,
+      path: "/n13-film/v1/chat/completions",
+      episode_count: null,
+    },
+  ]);
+  await expectNoExternalDispatch(request);
+  expect(messages).toEqual([idea, idea]);
+});
+
+test("灯会日期表解析失败后只重试该文件，修复新版并保留原件和独立资料", async ({ page }) => {
+  const request = page.request;
+  const { project, workspace, headers, files } = await createInstitutionProject(request);
+  const root = `/api/v1/projects/${project.id}`;
+  const materials = `/projects/${project.id}?tool=materials`;
+  const broken = '活动,日期\n灯会,"正月十四';
+  const corrected = "活动,日期\n灯会,正月十五";
+  async function upload(filename: string, data: string, replace?: { id: string; version: number }) {
+    const csrf = await request.get("/api/v1/auth/csrf");
+    expect(csrf.ok()).toBe(true);
+    const response = await request.post(files, {
+      params: {
+        filename,
+        request_key: randomUUID(),
+        ...(replace && { file_id: replace.id, expected_version: replace.version }),
+      },
+      headers: {
+        ...headers,
+        "X-CSRF-Token": (await csrf.json()).csrf_token,
+        "Content-Type": filename.endsWith(".csv") ? "text/csv" : "text/plain",
+      },
+      data: Buffer.from(data),
+    });
+    expect(response.status()).toBe(201);
+    return response.json();
+  }
+  async function current(id: string) {
+    const response = await request.get(`${files}/${id}`, { headers });
+    expect(response.ok()).toBe(true);
+    return response.json();
+  }
+  const table = await upload("festival.csv", broken);
+  const note = await upload("notice.txt", "灯会以公告日期为准。");
+  await page.addInitScript(
+    (id) => sessionStorage.setItem("dramaforge.selected-workspace-id", id),
+    workspace.id,
+  );
+  async function openTable() {
+    await page.goto(materials);
+    await page.getByRole("button", { name: /festival\.csv/ }).click();
+    await page.getByRole("button", { name: "解析记录", exact: true }).click();
+  }
+  await openTable();
+  await expect(page.getByText(/解析失败：source_table_invalid。原件仍保留/)).toBeVisible({
+    timeout: 45_000,
+  });
+  await expect
+    .poll(async () => (await current(note.id)).status, { timeout: 45_000 })
+    .toBe("parsed");
+  const independent = await current(note.id);
+  expect(independent.current_extraction_id).toEqual(expect.any(String));
+  const revision = `${root}/file-revisions/${table.revision_id}`;
+  const retried = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `${revision}/retry`,
+  );
+  await page.getByRole("button", { name: "重试解析", exact: true }).click();
+  const accepted = await retried;
+  expect(accepted.status()).toBe(202);
+  expect(await accepted.json()).toMatchObject({
+    file_revision_id: table.revision_id,
+    accepted_attempt: 2,
+  });
+  await expect
+    .poll(() => current(table.id), { timeout: 45_000 })
+    .toMatchObject({
+      revision_id: table.revision_id,
+      attempt: 2,
+      status: "failed",
+      error_code: "source_table_invalid",
+      current_extraction_id: null,
+    });
+  const repaired = await upload("festival.csv", corrected, table);
+  expect(repaired).toMatchObject({ id: table.id, content_version: 2 });
+  expect(repaired.revision_id).not.toBe(table.revision_id);
+  await openTable();
+  const date = page.getByTestId("source-fragment").filter({ hasText: "正月十五" });
+  await expect(date).toContainText("第 2 行 · 第 2 列", { timeout: 45_000 });
+  expect(await current(table.id)).toMatchObject({
+    revision_id: repaired.revision_id,
+    status: "parsed",
+    attempt: 1,
+    current_extraction_id: expect.any(String),
+  });
+  const original = await request.get(`${revision}/original`, { headers });
+  expect(original.status()).toBe(200);
+  expect(await original.text()).toBe(broken);
+  const failedVersion = await request.get(revision, { headers });
+  expect(failedVersion.ok()).toBe(true);
+  expect(await failedVersion.json()).toMatchObject({
+    source: {
+      revision_number: 1,
+      status: "failed",
+      attempt: 2,
+      error_code: "source_table_invalid",
+    },
+    extraction: null,
+  });
+  expect(await current(note.id)).toEqual(independent);
+  await expectNoExternalDispatch(request);
+});
+
 test("real source upload, local analysis preview and owner isolation", async ({
   page,
   playwright,

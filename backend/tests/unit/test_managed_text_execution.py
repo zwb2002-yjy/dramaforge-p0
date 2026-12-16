@@ -14,7 +14,11 @@ from app.providers.contracts.common import ExecutionContext
 from app.providers.contracts.text import TextGenerateRequest, TextMessage
 from app.providers.errors import ProviderError, SubmissionOutcomeUnknownError
 from app.providers.litellm_gateway.client import LiteLLMGatewayClient
-from app.providers.litellm_gateway.management import GatewayReference
+from app.providers.litellm_gateway.management import (
+    GatewayKeyWrite,
+    GatewayModelWrite,
+    GatewayReference,
+)
 from app.providers.litellm_gateway.workspace_registry import workspace_model_registry
 from app.providers.registry import ModelRegistry
 from app.providers.selector import DefaultModelSelector
@@ -22,6 +26,8 @@ from app.providers.workspace_credentials import (
     WorkspaceCredentialConfigurationError,
     runtime_text_gateway_settings,
 )
+from app.shared.errors import ConflictError
+from pydantic import ValidationError
 from tests.fixtures.gateway_model_management import fixture, model
 
 
@@ -114,6 +120,59 @@ async def test_tools_require_explicit_versioned_contract_without_upgrading_exist
     assert "text_capabilities" not in original.manifest.metadata
     # Only mocked model-management writes occur; no generation probe was submitted.
     assert remote.creates == 2
+
+
+@pytest.mark.parametrize("profile", ["chat_tools_v1", "chat_tools_vision_v1"])
+async def test_parallel_calls_are_opt_in_and_bound_to_the_connection_revision(
+    session, monkeypatch, profile,
+):
+    actor, workspace, cfg, remote, manager = await fixture(session)
+    monkeypatch.setattr("app.providers.workspace_credentials.get_settings", lambda: cfg)
+    owner = {"workspace_id": workspace.id, "actor": actor}
+    serial = model().model_copy(update={"contract_profile": profile})
+    assert "parallel_calls" not in serial.model_dump(mode="json")
+    connection = await manager.register(**owner, body=serial)
+    old = GatewayReference.model_validate(connection.gateway_ref)
+    assert "parallel_calls" not in old.model_dump(mode="json")
+    assert "parallel_calls" not in old.execution_reference()
+    parallel = serial.model_copy(update={"parallel_calls": True})
+    with pytest.raises(ConflictError):
+        await manager.register(**owner, body=parallel, connection_id=connection.id)
+    updated = await manager.register(
+        **owner, connection_id=connection.id,
+        body=parallel.model_copy(update={"request_id": uuid4()}),
+    )
+    reference = GatewayReference.model_validate(updated.gateway_ref)
+    assert reference.deployment_id != old.deployment_id and reference.parallel_calls
+    assert reference.execution_reference()["parallel_calls"] is True
+    assert remote.creates == 2 and not old.parallel_calls
+    await manager.rotate_key(
+        **owner, connection_id=connection.id,
+        body=GatewayKeyWrite(request_id=uuid4(), api_key="rotated-synthetic"),
+    )
+    config = await manager.configuration(**owner, connection_id=connection.id)
+    assert config.parallel_calls and config.key_revision == 2
+    registry = await workspace_model_registry(
+        session, workspace_id=workspace.id, base_registry=ModelRegistry(),
+    )
+    [registered] = registry.find_by_capability(Capability.TEXT_GENERATE)
+    assert registered.manifest.metadata["text_capabilities"]["parallel_calls"] is True
+    assert inspect_manifest(registered.manifest).controls["parallel_calls"] == "native"
+    info = remote.rows[str(reference.deployment_id)]["model_info"]
+    assert info.pop("df_parallel_calls") is True
+    with pytest.raises(ConflictError):
+        await manager.configuration(**owner, connection_id=connection.id)
+    assert (remote.creates, remote.updates) == (2, 1)
+
+
+@pytest.mark.parametrize(("profile", "value"), [
+    ("chat_text_v1", True), ("chat_tools_v1", 1), ("chat_tools_v1", "true"),
+])
+def test_parallel_capability_requires_a_boolean_and_tool_protocol(profile, value):
+    with pytest.raises(ValidationError):
+        GatewayModelWrite.model_validate({
+            **model().model_dump(), "contract_profile": profile, "parallel_calls": value,
+        })
 
 
 @pytest.mark.parametrize("kind", [httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout])

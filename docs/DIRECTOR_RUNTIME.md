@@ -22,7 +22,53 @@ worker lease prevents checkpoint continuation.
 
 ## Conversation history and memory
 
-The active prompt uses a bounded window of complete turns and evidence-backed pinned memory. The `history_search` tool can recover excerpts outside that window from completed turns in the current actor's project conversation. Results identify the exact message and turn and are advisory. Search excludes inaccessible history and messages suppressed by the current memory record. It applies the same source checks as prompt assembly. Each search has its own result limit.
+The project conversation stays open across episode, scene and shot changes. The server
+resolves the selected object chain and freezes the applicable notes at acceptance. A note
+binds its original quote, actor, thread, target, dependencies, explicit replacements and
+any broader rule it qualifies. A local exception becomes stale when its parent changes.
+An incidental edit alone does not set a lasting preference. Historical notes without
+verified scope remain available for review in their own thread.
+
+Scene and shot threads may also read matching user constraints, preferences and vetoes
+from their direct ancestor chain. Only source-free user quotes may cross this boundary.
+The child cannot write, replace, forget or save the ancestor's notes as personal skills.
+The combined selection is limited to 16 notes and 8 KiB of serialized note data. Labels
+and instructions also count toward the overall prompt. Overflow preserves the previous
+record and requires the user to narrow the selection or explicitly free space.
+
+Model-visible history, `director_history_read` and `history_search` exclude mixed-scope,
+unproven and suppressed turns, including replies that used a revoked note. Search checks
+this thread first and may then return a still-authorized quote with its exact origin.
+The user can still inspect the original dialogue. If the latest record is corrupt or more
+than 128 suppression keys accumulate, historical recall closes without falling back to
+an earlier record. Explicit new messages have independent evidence identities.
+
+Guards recheck relevant parent notes and the active sources before further processing,
+including recovery and settlement. Responses arriving after revocation stay on the original
+invocation. They cannot publish an answer, authorize another request or replace a decision.
+
+Every request tells the model the current UTC time, frozen with the turn, and when its
+retained earlier turns started and ended. A search
+hit carries the UTC time of the turn that said it. A client may report the user's clock
+with `utc_offset_minutes`; it is frozen with the request and the model then reads a
+relative date such as tomorrow or last week in that clock instead of UTC. A request
+without it keeps its previous identity. The model is told never to guess a date.
+
+### Asking the user
+
+The closing answer may offer two to four short choices. The reply protocol's optional
+`question` key holds them and the answer is the question itself. Only the closing answer
+keeps them: choices sent with a tool call are dropped, and unusable choices leave the
+question as a plain answer. The assistant message stores its choices and the thread read
+returns them. The conversation shows them as buttons under the latest assistant message.
+Tapping one sends only the choice and its verified question and object references as a
+read-only discussion. The original draft and attachments stay in place. A successful formal
+proposal stops at the review gate. Other discussion reads can continue. Apply, Save, Formal selection and Export stay
+explicit actions and are never offered as a choice.
+
+The server verifies the originating invocation, selected notes, personal skill and permissions
+before accepting a choice. Its source references stay attached even when the question falls
+outside the retained history. A repeated request key returns the original admission.
 
 A connection that explicitly supports image input can replay visual attachments from the
 three most recent complete turns in the active history window. The original user message
@@ -58,10 +104,26 @@ compacted within that budget. Required instructions, the current turn, and match
 receipts stay intact. The preflight of a strictly verified connection still checks its
 exact outgoing request before submission.
 
+When complete groups are omitted, the frozen prompt version identifies the compaction
+policy. A directory of up to 4 KiB indexes the authorized goal, memory and ledger, including
+the latest veto, pending decision, recovery receipt and omitted counts when present.
+The directory and tool definitions count toward the same limit. A repeated projection or a
+change after strict counting stops submission. Metrics keep the estimate, count and model
+usage separate and identify the tool-set digest and reasons for omission.
+
 The default prompt byte budget follows a declared window up to the runtime's 512,000-byte
 transport cap. Other supplied byte budgets remain limits. Connections with no declared
 window keep the current byte budget. Existing turns retain their recorded prompt limits and
 projection behavior.
+
+The estimate behind that budget is learned per model. Admission looks at the project's
+completed text calls of the exact same model and needs at least six. It freezes the highest
+recorded prompt-token ratio with a five percent margin, kept between one eighth and three
+fifths of a token per byte. The default byte budget and the retained history follow the
+frozen ratio for the whole turn. A turn that supplies its own byte budget, or whose model
+declares no window, keeps that byte budget. A model without recorded usage keeps the
+original three-bytes-per-token estimate. The turn receipt reports the ratio, how many
+calls taught it, the declared window and how much of it the latest model pass used.
 
 New turns freeze a result budget for each tool. Identity and status reads use a small
 response budget, transcript excerpt tools use a separate advisory budget, and paginated
@@ -69,10 +131,45 @@ source reads keep room for their structured results. Library reads have a longer
 timeout within the turn deadline. Tool result limits and timeouts from existing turns stay
 bound to the original tool snapshot.
 
+`film_materials_list` pages through eligible private references and linked public members.
+The inventory includes licensed image, video and audio members. A complete-film clip can
+bind one fixed `audio_source` through its existing project or public-library reference.
+The plan freezes that audio's identity and hash before Apply, checks current permissions
+again at Save and Export, and keeps its audio source fact distinct from the visual fact.
+An adopted character shot can also declare a speech generation slot with its exact dialogue,
+speaking AssetVersion, Binding, voice and rate. `voice_capabilities` reads the project's
+selected Binding, available voice IDs, default voice, current status and revision hashes
+through the scoped read-only model port. The plan previews its frozen voice identity
+and counts the operation before confirmation. The existing shot voice worker produces the
+audio, and the original generation/adoption receipts bind it to the clip before Save.
+The sender rechecks plan control, shot version, speaker, source permissions and destination.
+Unknown submissions retain their original operation. A later goal can reuse the delivered
+take through the original export's audio binding after current source permissions validate.
+`knowledge_read_chunk`, `knowledge_search`, `project_reference_list` and `director_history_read`
+can continue a bounded selection. Follow `next_cursor` with the original arguments. A changed
+scope, query, revision or authorization invalidates the cursor. History continuations use the
+same signed `next_cursor` across complete turn groups and oversized message fragments.
+Long passages carry their citation and
+character range. Receipts include the exact page, and the byte budget includes the envelope.
+The original search ranking is reused without sending another embedding query.
+
+Material pages expose eligible source pointers and descriptive metadata. They do not grant
+access to media bytes. The journal links each page to its turn and result hash. Later prompts
+and checkpoints check the actual members and current grants, including external processing
+where applicable. A checkpoint drops changed story reads even for hand-written shots.
+
+Parallel tool calls require an explicit declaration on the accepted connection and a frozen
+read-only tool set. Project discussions can run up to three independent inventory reads at
+once, each in its own session. Results return in request order. Mixed calls, repeated arguments,
+scoped reads and production planning run sequentially. The model may issue one call at a time.
+
 ## Live conversation
 
 The worker coalesces public answer deltas over 200 ms and publishes them to the authenticated
 workspace SSE connection. The API filters Director updates by actor and current project access.
+Answers that depend on revocable sources, active discussion notes or a personal skill stay out of
+the live stream and Redis replay until the authorized transcript is committed. Operation
+progress and first-token timing remain available while the worker checks the answer.
 The browser reconciles the scoped live snapshot on reconnect and displays the committed
 transcript once the turn settles. Redis projections expire and do not change turn state.
 The workspace stream invalidates the scoped turn, goal and final film queries when durable
@@ -83,6 +180,13 @@ The same stream publishes token totals from completed calls as the turn runs. A 
 can restore those totals from the turn receipt. The conversation shows a monetary amount
 when every invocation has reported a cost. The provider's account remains authoritative
 for billing.
+
+While a turn runs, the conversation shows how many model steps and tool operations have
+happened, the newest four operations and their state, and the time since execution started.
+Once the turn reports its window it also shows how much of that window is used. The
+live snapshot carries the turn's newest four operations with their state, so a browser
+that reloads or reconnects shows them and the current step at once. A snapshot of another
+turn starts with an empty trace.
 
 ## Interjections and interrupted turns
 

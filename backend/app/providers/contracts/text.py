@@ -29,6 +29,12 @@ TEXT_STRICT_WIRE_KEYS = frozenset({
 })
 
 
+def supports_parallel_calls(capabilities: object) -> bool:
+    return isinstance(capabilities, dict) and all(
+        capabilities.get(key) is True for key in ("tool_calling", "tool_results", "parallel_calls")
+    )
+
+
 class TextContextContract(BaseModel):
     """Explicit per-connection input-window contract; missing facts stay unknown."""
 
@@ -210,7 +216,7 @@ class TextGenerateRequest(BaseModel):
     max_tokens: int | None = None
     tools: list[dict[str, Any]] | None = None
     tool_choice: Literal["none", "auto", "required"] | dict[str, Any] | None = None
-    parallel_tool_calls: bool | None = None
+    parallel_tool_calls: bool | None = Field(default=None, strict=True)
     response_format: dict[str, Any] | None = None
     native_options: dict[str, Any] = Field(default_factory=dict)
     estimate_context: bool = Field(default=False, exclude=True)

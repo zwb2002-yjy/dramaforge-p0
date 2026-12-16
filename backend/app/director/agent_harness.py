@@ -6,6 +6,7 @@ import asyncio
 import json
 import sys
 from collections.abc import Awaitable, Callable
+from fractions import Fraction
 from hashlib import sha256
 from time import monotonic
 from typing import Any, Literal, TypedDict, TypeVar, cast
@@ -23,13 +24,19 @@ from app.contracts.agent import (
     parse_director_reply,
 )
 from app.director.agent_audit import fingerprint
-from app.director.agent_budget import DEFAULT_CONTEXT_BYTES, MAX_CONTEXT_BYTES, MIN_CONTEXT_BYTES
+from app.director.agent_budget import (
+    DEFAULT_CONTEXT_BYTES,
+    DEFAULT_TOKENS_PER_BYTE,
+    MAX_CONTEXT_BYTES,
+    MIN_CONTEXT_BYTES,
+)
 from app.director.agent_context import (
     AgentContext,
     AgentContextInvalid,
     AgentContextOverflow,
     fit_agent_context,
 )
+from app.director.agent_tools import read_arguments_identity
 from app.director.answer_stream import public_answer
 from app.director.runtime.checkpoint_refs import CheckpointRef, reference_from_snapshot
 from app.director.runtime.versions import AGENT_V2
@@ -123,6 +130,7 @@ class AgentState(TypedDict):
     memory_status: str
     memory_model_step: int
     citation_chunk_ids: list[str]
+    question_options: list[str]
 
 
 class AgentHalt(Exception):
@@ -150,8 +158,10 @@ class DirectorAgentHarness:
             [int, bool], Awaitable[tuple[int, list[AgentMessage]]]
         ] | None = None,
         clock: Callable[[], float] = monotonic,
+        tokens_per_byte: Fraction = DEFAULT_TOKENS_PER_BYTE,
     ) -> None:
         self._limits = limits
+        self._tokens_per_byte = tokens_per_byte
         self._model = model
         self._tool = tool
         self._guard = guard
@@ -211,6 +221,7 @@ class DirectorAgentHarness:
             "memory_status": "missing",
             "memory_model_step": 0,
             "citation_chunk_ids": [],
+            "question_options": [],
         }
         self._deadline = self._clock() + (
             self._limits.deadline_seconds if remaining_seconds is None else remaining_seconds
@@ -255,6 +266,7 @@ class DirectorAgentHarness:
             "memory_status": "missing",
             "memory_model_step": 0,
             "citation_chunk_ids": [],
+            "question_options": [],
         }
         return await self._invoke(resume, ref.thread_id)
 
@@ -318,6 +330,7 @@ class DirectorAgentHarness:
             projection = fit_agent_context(
                 messages=inputs, tools=self._tools, max_bytes=self._limits.context_bytes,
                 required_user_groups=1 + sequence + carried_user_groups,
+                tokens_per_byte=self._tokens_per_byte,
             )
             try:
                 response = await self._bounded(lambda: submit(projection))
@@ -333,6 +346,7 @@ class DirectorAgentHarness:
                     minimum_omitted_history_groups=(
                         projection.omitted_history_groups + projection.retained_history_groups
                     ),
+                    tokens_per_byte=self._tokens_per_byte,
                 )
                 try:
                     response = await self._bounded(lambda: submit(compacted))
@@ -370,6 +384,12 @@ class DirectorAgentHarness:
                 "memory_status": reply.memory_status,
                 "memory_model_step": count,
                 "citation_chunk_ids": [str(value) for value in reply.citation_chunk_ids],
+                # A tool call continues the turn; its closing answer asks its own question.
+                "question_options": (
+                    list(reply.question.options)
+                    if reply.question is not None and not response.tool_calls
+                    else []
+                ),
                 "stop_reason": "" if response.tool_calls or redirected else "completed",
             }
         except (AgentHalt, AgentContextInvalid, AgentContextOverflow) as exc:
@@ -384,41 +404,59 @@ class DirectorAgentHarness:
                 ).model_dump(mode="json"),
             }
 
-    def _batch(self, pending: list[AgentToolCall], index: int) -> list[AgentToolCall]:
-        first = pending[index]
-        batch = [first]
-        if first.name in self._parallel_reads:
-            for following in pending[index + 1:index + 3]:
-                if following.name not in self._parallel_reads or any(
-                    previous.name == following.name and previous.arguments == following.arguments
-                    for previous in batch
-                ):
-                    break
-                batch.append(following)
-        return batch
-
-    async def _execute_tool(self, call: AgentToolCall, step: int) -> dict[str, Any]:
-        if self._stream:
-            name = call.name if call.name in self._public_tools else "unknown_tool"
-            await self._stream.tool_call(step, name)
-        return await self._tool(call, step)
+    def _batch_size(self, pending: list[AgentToolCall]) -> int:
+        # Decide for the whole assistant message. A proposal, dependent read or
+        # duplicate anywhere in it keeps even the leading reads sequential.
+        seen: set[tuple[str, str]] = set()
+        for call in pending:
+            if call.name not in self._parallel_reads:
+                return 1
+            arguments = read_arguments_identity(call.name, call.arguments)
+            if arguments is None or (call.name, arguments) in seen:
+                return 1
+            seen.add((call.name, arguments))
+        return 3
 
     async def _execute_batch(
         self,
         numbered: list[tuple[AgentToolCall, int]],
         attempted: set[str],
-    ) -> list[dict[str, Any] | BaseException]:
-        async def execute() -> list[dict[str, Any] | BaseException]:
+        *,
+        parallel_group: bool,
+    ) -> list[dict[str, Any]]:
+        async def execute() -> list[dict[str, Any]]:
+            # The shared emitter resets the previous answer on the first tool call.
+            if self._stream:
+                for call, step in numbered:
+                    name = call.name if call.name in self._public_tools else "unknown_tool"
+                    await self._stream.tool_call(step, name)
             attempted.update(call.call_id for call, _ in numbered)
-            if len(numbered) == 1:
+            if not parallel_group:
                 call, step = numbered[0]
-                return [await self._execute_tool(call, step)]
-            return await asyncio.gather(
-                *(self._execute_tool(call, step) for call, step in numbered),
+                return [await self._tool(call, step)]
+            outcomes = await asyncio.gather(
+                *(self._tool(call, step) for call, step in numbered),
                 return_exceptions=True,
             )
+            # Drain all independent sessions before publishing any sibling content.
+            # The durable audits remain authoritative even if the batch loses access.
+            results: list[dict[str, Any]] = []
+            for result in outcomes:
+                if isinstance(result, BaseException):
+                    raise result
+                error = result.get("error")
+                if isinstance(error, dict):
+                    if error.get("code") == "ToolPermissionDenied":
+                        raise AgentHalt("permission_denied")
+                    if error.get("code") == "ContextStale":
+                        raise AgentHalt("context_stale")
+                results.append(result)
+            return results
 
-        return await self._bounded(execute)
+        results = await self._bounded(execute)
+        if parallel_group:
+            await self._bounded(self._guard)
+        return results
 
     async def _tool_step(self, state: AgentState) -> dict[str, Any]:
         messages = list(state["messages"])
@@ -430,23 +468,21 @@ class DirectorAgentHarness:
         attempted: set[str] = set()
         answer = state["answer"]
         pending = [AgentToolCall.model_validate(raw) for raw in state["pending"]]
+        batch_size = self._batch_size(pending)
         index = 0
         try:
             while index < len(pending) and not reason:
                 await self._bounded(self._guard)
-                batch = self._batch(pending, index)
+                batch = pending[index:index + batch_size]
                 numbered = list(zip(batch, range(count + 1, count + 1 + len(batch)), strict=True))
                 try:
-                    outcomes = await self._execute_batch(numbered, attempted)
+                    outcomes = await self._execute_batch(
+                        numbered, attempted, parallel_group=batch_size > 1 and len(pending) > 1,
+                    )
                 finally:
                     count += sum(call.call_id in attempted for call in batch)
                 index += len(batch)
                 for (call, step), result in zip(numbered, outcomes, strict=True):
-                    if isinstance(result, BaseException):
-                        if isinstance(result, AgentHalt):
-                            reason = reason or result.reason
-                            continue
-                        raise result
                     name = call.name if call.name in self._public_tools else "unknown_tool"
                     ok = result.get("ok") is True
                     if self._stream:

@@ -155,12 +155,11 @@ ARCHITECTURE_MAPPING 只记录长期架构决策、真实结构债务及已授�
 ### 完整验证
 
 ```powershell
-pwsh -NoProfile -File .\scripts\run_quality_in_docker.ps1 -Stage Full
+pwsh -NoProfile -File ./scripts/run_quality_in_docker.ps1 -Stage Full
 ```
 
-使用 PowerShell 7（`pwsh`）运行同一编排入口。手工运行其中的 Compose 步骤只能证明相应分项。
-该门构建 backend 质量容器（Python 3.14.x / Debian Bookworm）与 frontend 质量容器
-（Node 24 LTS + Chromium），执行：
+各平台均用 PowerShell 7 运行同一入口。该门构建 backend（Python 3.14.x / Debian Bookworm）、
+frontend（Node 24 LTS + Chromium）和代理质量镜像，执行下列检查。
 
 - 目录合规、canonical-surface、Provider 权威、增量架构依赖门（`arch_import_scan.py --check`）、
   模型支持文档生成一致性（`generate_model_support_docs.py --check`）、ruff、mypy；
@@ -172,6 +171,21 @@ pwsh -NoProfile -File .\scripts\run_quality_in_docker.ps1 -Stage Full
   429/Retry-After、伪造 IP 头、跨客户端隔离与窗口恢复；业务认证另由 API 单测覆盖；
 - LiteLLM 集成（固定 digest 官方 Proxy + 独立数据库、内核 namespace ACL、计数 Mock
   上游；覆盖重试覆盖、同名创建竞争、凭据覆盖、重定向及 metadata 拒绝，无外部 Provider 调用）。
+
+Full 用 `--pull missing` 启动 PostgreSQL、Redis、MinIO。三者就绪后，`image_pull` 只对
+`auth-gateway-quality`、`litellm-quality`、`litellm-db-quality` 执行一次 `compose pull --policy missing`，
+按当前输入的 Compose 配置补齐缺失镜像，不强制刷新已有镜像，也不连带拉取自建服务。
+随后构建并校验代理镜像，再开始后端测试。此后的 Compose `run` 和 `up` 均使用 `--pull never`。
+媒体资源、认证网关和 LiteLLM 检查完成后，先回收本次质量项目的资源。每个浏览器组再由同一冻结镜像
+在独立空 Compose 项目运行；前端组接收已导出 OpenAPI 和可写的 Playwright 结果目录，机构组接收其
+独立服务栈。每次尝试都核对资源归属并独立回收。
+浏览器环境失败后的原有一次重试先等待 60 秒，再复核调用工作树、冻结镜像身份和可用内存。
+预拉或镜像核验失败时停止，产品检查保留为 `not_run`，只回收本次已接管的资源。摘要分别记录
+失败阶段与回收结果。主项目回收失败时脚本保留首次结果，避免重复执行 `down` 覆盖失败记录。
+
+运行 `pwsh -NoProfile -File ./backend/tests/unit/test_quality_output_lifecycle.ps1` 可用模拟 Docker
+验证空缓存、缓存命中、预拉失败、候选镜像身份及清理归属。该检查不访问镜像仓库或启动服务。
+实际镜像可用性及冷启动仍须在真实运行器验证，无需清除共享缓存来运行这组隔离测试。
 
 `scripts/check_litellm_runtime_contract.py` 对同一 synthetic quality stack 自动演练 Proxy
 DB 备份/恢复与 guard/Proxy namespace 重建，保留同一部署 ID、SALT 和上游请求计数证据。
@@ -228,18 +242,18 @@ Node 跨主版本、Python 跨次版本升级由独立任务评估。安全更�
 CI/Release 用 run ID 和 attempt 绑定项目。显式设置 `COMPOSE_PROJECT_NAME` 时必须
 使用 `df-quality-` 前缀；项目已有容器（含停止状态）、网络或卷时拒绝运行，输出目录非空
 也拒绝覆盖。结束时只回收本次创建的资源，不再在启动时清空旧质量栈。可通过
-`QUALITY_CONTRACT_DIR` 指定本任务的空输出目录。前后端质量镜像分别固定为
-`dramaforge-backend-quality:local`、`dramaforge-frontend-quality:local`。Full 构建通过
-`--iidfile` 捕获各自的不可变 ID，所有后续 Compose 服务通过 `QUALITY_BACKEND_IMAGE` /
-`QUALITY_FRONTEND_IMAGE` 使用本次 ID；共享标签被其他构建覆盖也不会切换执行源码。同一
-Docker 守护进程上的并发门重指共享标签后，本次镜像 ID 可能失去引用并在后续阶段前被回收；
-因此每次构建同时打上以本次 Compose 项目名命名的唯一标签，运行结束时删除该唯一标签，
-删除失败不改变门的结果。不同运行仍必须使用独立项目和输出目录；不要对活跃任务做全局 prune。
+`QUALITY_CONTRACT_DIR` 指定本任务的空输出目录。
+
+Full 通过 `--iidfile` 捕获后端、前端、代理的不可变镜像 ID，逐一核对本地 ID 和 OCI revision
+与本次构建和指定候选（默认调用方 HEAD）一致。Compose 分别通过 `QUALITY_BACKEND_IMAGE`、
+`QUALITY_FRONTEND_IMAGE`、`QUALITY_PROXY_IMAGE` 使用已核验的 ID。三个 `dramaforge-<组件>-quality:local`
+共享标签供后续构建复用。为防并发构建改指共享标签后本次镜像失去引用，每次运行另生成随机专属标签，
+与可复用的项目名分开。只登记构建成功且取得有效 ID 的标签。结束时再次核对 ID，只尝试删除仍归本次的
+专属标签，无法确认归属时保留。删标签失败只警告，不改变门的结果。不同运行仍须使用独立项目和输出目录。
+
 Playwright 结果写入该目录的 `playwright-results/`。普通 Full 在全部检查及容器回收成功后，
 清理本次独占且位于仓库 `tmp/` 内的临时输出，保留 `summary.json` 和归属标记。发生浏览器环境重试时，
-即使最终通过也保留该次浏览器结果及首次失败日志和错误上下文。两个固定质量镜像保留，供后续构建与
-发布步骤复用；每次运行只增删自己的唯一标签，不删除固定镜像。固定标签不等于 Docker 层缓存自动清空，
-也不授权清除其他任务的旧镜像或全局 prune。
+即使最终通过也保留该次浏览器结果及首次失败日志和错误上下文。禁止删除共享标签、清除其他任务的镜像或全局 prune。
 失败、中断和容器回收失败保留输出与镜像。已有非空目录仍拒绝覆盖；外部路径不自动删除，
 目录归属变化或内部链接使清理失败并保留材料。正式候选需要保留成功输出时显式传
 `-Stage Full -KeepArtifacts`；Release workflow 使用此开关。
@@ -425,7 +439,7 @@ CI 调用同一 `-Stage Full`。远端运行与生效规则以实际远端结果
 该套件从独立目录测试真实 API、PG 和 Worker，普通 `director-agent`、`editing-deliverables` 等 Mock 用例继续验证隔离交互。
 通过现有 npm 脚本传入 `--config playwright.institution.config.ts`。配置只接受隔离 API 地址，业务测试保留真实受理与持久化验证，所有必需用例均运行。
 
-新增或修改机构 spec，在集成候选前必须先用干净工作树冒烟该 spec。将 `QUALITY_BACKEND_IMAGE` 与 `QUALITY_FRONTEND_IMAGE` 设为由当前 HEAD 构建的不可变镜像 ID（构建时加 `--label org.opencontainers.image.revision=<HEAD>`），再执行 `./scripts/run_institution_checks.ps1 -Spec frontend/tests/institution/complete-film.spec.ts`。此定向结果不替代 Full。
+新增或修改机构 spec，在集成候选前必须先用干净工作树冒烟该 spec。将 `QUALITY_BACKEND_IMAGE`、`QUALITY_FRONTEND_IMAGE` 和 `QUALITY_PROXY_IMAGE` 设为由当前 HEAD 构建的不可变镜像 ID（构建时加 `--label org.opencontainers.image.revision=<HEAD>`），再执行 `./scripts/run_institution_checks.ps1 -Spec frontend/tests/institution/complete-film.spec.ts`。此定向结果不替代 Full。
 冒烟成功后清理本次截图与 trace，保留已校验的媒体、日志和摘要。失败尝试仅保留现有的 `error-context.md`、
 诊断日志及必要的运行摘要和归属标记。
 摘要中的机构阶段检查项（内网、数据库角色）与 `cleanup_exit` 取最近一次实际执行了该项的尝试：重试比

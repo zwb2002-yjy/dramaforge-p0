@@ -120,6 +120,7 @@ it.each([
       resume_policy: "manual",
       content: "我有自己的问题",
       intent: "conversation",
+      utc_offset_minutes: 0 - new Date().getTimezoneOffset(),
       request_key: expect.any(String),
       research_ref: ref,
     });

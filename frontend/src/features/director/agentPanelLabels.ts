@@ -4,19 +4,30 @@ import { isDirectorTargetChanged } from "./api";
 const toolNames: Record<string, string> = {
   project_get: "读取项目",
   project_intent_get: "理解创作要求",
+  project_reference_list: "查看项目参考",
   goal_state_get: "读取制作目标",
+  goal_execution_get: "核对制作进度",
+  goal_film_plan_get: "读取成片方案",
+  project_film_plan_section_get: "读取方案片段",
   director_ledger_get: "核对已作决定",
   director_history_read: "回读之前的对话",
+  history_search: "检索之前的对话",
+  knowledge_search: "检索项目资料",
+  knowledge_read_chunk: "阅读资料原文",
+  episode_get: "读取分集",
   scenes_list: "查看场景",
   scene_get: "读取场景",
   shots_list: "查看镜头",
   shot_get: "读取镜头",
+  shot_execution_diagnostics: "诊断镜头制作",
   assets_list: "查看项目素材",
   asset_get: "读取素材",
   film_materials_list: "核对可用素材",
   creative_skill_list: "发现可用工作方法",
   creative_skill_prepare: "准备创作方法",
   creative_skill_run: "组合工作方法",
+  model_capabilities: "核对模型能力",
+  model_compile_preview: "预览生成设置",
   shot_prompt_propose: "提出镜头修改",
   project_delivery_plan_propose: "制定制作方案",
 };
@@ -121,9 +132,20 @@ export function agentInterjectionLabel(status?: string | null): string | null {
   return null;
 }
 
-export function agentMemoryStatusLabel(status?: string | null): string | null {
+export function agentMemoryStatusLabel(
+  status?: string | null,
+  issue?: string | null,
+): string | null {
   if (status === "updated") return "讨论记录已更新。";
-  if (status === "invalid") return "本轮讨论记录未能更新。先前的讨论仍可查看。";
+  if (status === "invalid") {
+    if (issue === "memory_budget_exceeded")
+      return "记忆容量不足，本轮新增或修改的创作参考未保存。请先忘记不再需要的记忆，或明确说出要替换哪一条。";
+    if (issue === "scope_unconfirmed")
+      return "尚未确认适用范围，本轮创作参考未保存。请选中对应对象，指定记忆范围后再发送。";
+    if (issue === "exception_unconfirmed")
+      return "尚未确认例外，本轮创作参考未保存。请说明要在哪个范围对哪条原规则破例。";
+    return "本轮讨论记录未能更新。先前的讨论仍可查看。";
+  }
   if (status === "missing") return "本轮未更新讨论记录，可从对话历史回读。";
   return null;
 }

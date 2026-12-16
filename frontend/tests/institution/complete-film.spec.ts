@@ -13,18 +13,21 @@ const filmCases = [
   {
     projectName: "N13 机构宣传片",
     workType: "animation_promo",
+    caption: "正月十五，欢迎来古城赏灯。",
     episodeCount: 1,
     instruction: "请制作一部介绍灯会的宣传片。",
   },
   {
     projectName: "N13 机构单集漫剧",
     workType: "single_comic",
+    caption: "小满：桥下的灯还亮着。",
     episodeCount: 1,
     instruction: "请制作一部关于水巷灯会的单集漫剧。",
   },
   {
     projectName: "N13 机构连续漫剧",
     workType: "serial_comic",
+    caption: "第二集，桥头再会。",
     episodeCount: 2,
     instruction: "请把古城水巷灯会做成两集连续漫剧。",
   },
@@ -81,6 +84,22 @@ function sha256(bytes: Buffer) {
 async function openEpisode(card: Locator, number: number, title: string) {
   const disclosure = card.getByRole("button", { name: `第 ${number} 集 · ${title}`, exact: true });
   if ((await disclosure.getAttribute("aria-expanded")) !== "true") await disclosure.click();
+}
+
+async function expectPlayback(player: Locator) {
+  await player.evaluate(async (node: HTMLVideoElement) => {
+    node.muted = true;
+    await node.play();
+  });
+  await expect
+    .poll(() =>
+      player.evaluate((node: HTMLVideoElement) => ({
+        decodable: node.readyState >= 2 && node.videoWidth > 0 && node.videoHeight > 0,
+        duration: Math.round(node.duration * 10) / 10,
+        played: node.currentTime > 0,
+      })),
+    )
+    .toEqual({ decodable: true, duration: 2, played: true });
 }
 
 async function verifyDelivery(
@@ -164,19 +183,7 @@ async function verifyDelivery(
 
   const player = delivery.getByLabel(`第 ${number} 集成片播放器`);
   await expect(player).toHaveAttribute("src", (await mp4Link.getAttribute("href"))!);
-  await player.evaluate(async (node: HTMLVideoElement) => {
-    node.muted = true;
-    await node.play();
-  });
-  await expect
-    .poll(() =>
-      player.evaluate((node: HTMLVideoElement) => ({
-        decodable: node.readyState >= 2 && node.videoWidth > 0 && node.videoHeight > 0,
-        duration: Math.round(node.duration * 10) / 10,
-        played: node.currentTime > 0,
-      })),
-    )
-    .toEqual({ decodable: true, duration: 2, played: true });
+  await expectPlayback(player);
   const testInfo = test.info();
   const mp4Path = testInfo.outputPath(`episode-${number}.mp4`);
   const srtPath = testInfo.outputPath(`episode-${number}.srt`);
@@ -202,10 +209,195 @@ async function verifyDelivery(
     path: srtPath,
     contentType: "application/x-subrip",
   });
-  return String(receipt.node_run_id);
+  return job.result!;
 }
 
-for (const { projectName, workType, episodeCount, instruction } of filmCases) {
+async function reviseCaption(
+  card: Locator,
+  root: string,
+  headers: Headers,
+  episodes: Schema["CompleteFilmEpisodePreview"][],
+  originals: Schema["FinalFilmRead"][],
+  caption: string,
+  writes: string[],
+  before: Awaited<ReturnType<typeof businessSnapshot>>,
+) {
+  const page = card.page();
+  const request = page.request;
+  const target = episodes.at(-1)!;
+  const original = originals.at(-1)!;
+  const session = `${root}/edit-sessions/${original.edit_session_id}`;
+  const series = async () => {
+    const deliveries = await read<Schema["EpisodeDeliveryRead"]>(
+      request,
+      `${root}/deliveries/episodes`,
+      headers,
+    );
+    expect(deliveries.summary?.episodes).toHaveLength(2);
+    return deliveries.summary!;
+  };
+  const initialSeries = originals.length > 1 ? await series() : null;
+  const first = initialSeries?.episodes[0];
+  if (initialSeries) {
+    expect(initialSeries.ready).toBe(true);
+    expect(first).toMatchObject({
+      episode_number: 1,
+      export_id: originals[0].export_id,
+      mp4_content_hash: originals[0].content_hash,
+      srt_content_hash: originals[0].subtitle_content_hash,
+      blockers: [],
+    });
+  }
+  await openEpisode(card, target.episode_number, target.title);
+  await card
+    .getByRole("region", { name: `第 ${target.episode_number} 集成片`, exact: true })
+    .getByRole("link", { name: "查看本集成片与剪辑" })
+    .click();
+  const editor = page.getByTestId("clip-subtitle-0");
+  await expect(editor).toHaveValue(`第 ${target.episode_number} 集，灯影映水。`);
+  await editor.fill(caption);
+  const exportFilm = page.getByTestId("export-final-film");
+  await expect(exportFilm).toBeDisabled();
+  const saving = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PATCH" &&
+      new URL(response.url()).pathname === `${session}/timeline`,
+  );
+  await page.getByTestId("save-edit-timeline").click();
+  const saved = await saving;
+  expect(saved.status()).toBe(200);
+  expect(saved.request().postDataJSON().expected_session_version).toBe(original.timeline_version);
+  const edit: Schema["EditSessionRead"] = await saved.json();
+  expect(edit).toMatchObject({
+    id: original.edit_session_id,
+    episode_id: original.episode_id,
+    version: original.timeline_version + 1,
+    timeline: {
+      clips: [
+        {
+          subtitle: caption,
+          selection_snapshot: {
+            artifact_id: target.source_facts[0].artifact_id,
+            artifact_hash: target.source_facts[0].artifact_hash,
+          },
+        },
+      ],
+    },
+  });
+  await expect(exportFilm).toBeEnabled();
+  await page.reload();
+  await expect(editor).toHaveValue(caption);
+  await expect(page.getByTestId("final-film-result")).toContainText("历史版本");
+  expect((await businessSnapshot(request, root, headers)).production).toEqual(before.production);
+  if (first) {
+    const pending = await series();
+    expect(pending.ready).toBe(false);
+    expect(pending.episodes[0]).toEqual(first);
+    expect(pending.episodes[1].blockers).toEqual(["DELIVERY_CURRENT_EXPORT_MISSING"]);
+  }
+
+  const rendering = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `${root}/final-film/render`,
+  );
+  await exportFilm.click();
+  const submitted = await rendering;
+  expect(submitted.status()).toBe(202);
+  expect(submitted.request().postDataJSON()).toMatchObject({
+    edit_session_id: edit.id,
+    expected_timeline_version: edit.version,
+  });
+  const queued: Schema["FinalFilmJobRead"] = await submitted.json();
+  const result = page.getByTestId("final-film-result");
+  await expect(result).toContainText("当前版本", { timeout: 45_000 });
+  const history = await read<Schema["FinalFilmJobRead"][]>(
+    request,
+    `${session}/final-films`,
+    headers,
+  );
+  expect(history).toHaveLength(2);
+  expect(history).toContainEqual(
+    expect.objectContaining({
+      node_run_id: original.node_run_id,
+      export_id: original.export_id,
+      timeline_version: original.timeline_version,
+      artifact_id: original.artifact_id,
+    }),
+  );
+  const completed = history.find((job) => job.node_run_id === queued.node_run_id);
+  expect(completed?.status).toBe("completed");
+  const revised = completed!.result!;
+  expect(revised).toMatchObject({
+    timeline_version: edit.version,
+    episode_id: original.episode_id,
+    edit_session_id: edit.id,
+    subtitle_cue_count: 1,
+    render_summary: { subtitle_burn_applied: true },
+  });
+  expect(revised.export_id).not.toBe(original.export_id);
+  expect(revised.artifact_id).not.toBe(original.artifact_id);
+  expect(revised.subtitle_artifact_id).not.toBe(original.subtitle_artifact_id);
+  expect(revised.timeline_hash).not.toBe(original.timeline_hash);
+  expect(revised.content_hash).not.toBe(original.content_hash);
+  expect(revised.subtitle_content_hash).not.toBe(original.subtitle_content_hash);
+  const url = (id: string) =>
+    `${root}/artifacts/${id}/content?workspace_id=${headers["X-Workspace-Id"]}`;
+  const player = result.getByTestId("final-film-player");
+  await expect(player).toHaveAttribute("src", url(revised.artifact_id));
+  await expectPlayback(player);
+  await expect(result.getByTestId("final-film-subtitle-download")).toHaveAttribute(
+    "href",
+    url(revised.subtitle_artifact_id!),
+  );
+  for (const film of [...originals, revised]) {
+    const video = await request.get(url(film.artifact_id), { headers });
+    const srt = await request.get(url(film.subtitle_artifact_id!), { headers });
+    expect(video.ok()).toBe(true);
+    expect(srt.ok()).toBe(true);
+    expect(sha256(await video.body())).toBe(film.content_hash);
+    expect(sha256(await srt.body())).toBe(film.subtitle_content_hash);
+    if (film === revised) {
+      expect((await srt.text()).replaceAll("\r\n", "\n").trim()).toBe(
+        `1\n00:00:00,000 --> 00:00:02,000\n${caption}`,
+      );
+    }
+  }
+  await page
+    .getByRole("button", { name: new RegExp(`查看成片 · v${original.timeline_version} ·`) })
+    .click();
+  await expect(result).toContainText("历史版本");
+  await expect(player).toHaveAttribute("src", url(original.artifact_id));
+  await expect(result.getByTestId("final-film-subtitle-download")).toHaveAttribute(
+    "href",
+    url(original.subtitle_artifact_id!),
+  );
+  await expect(editor).toHaveValue(caption);
+  if (first) {
+    const delivered = await series();
+    expect(delivered.ready).toBe(true);
+    expect(delivered.episodes[0]).toEqual(first);
+    expect(delivered.episodes[1]).toMatchObject({
+      episode_number: 2,
+      export_id: revised.export_id,
+      render_node_run_id: revised.node_run_id,
+      mp4_content_hash: revised.content_hash,
+      srt_content_hash: revised.subtitle_content_hash,
+      blockers: [],
+    });
+  }
+  const after = await businessSnapshot(request, root, headers);
+  expect(after.story).toEqual(before.story);
+  expect(after.production).toEqual([...before.production, revised.node_run_id].sort());
+  expect(writes.filter((path) => path.endsWith("/timeline"))).toEqual([`${session}/timeline`]);
+  expect(writes.filter((path) => path.startsWith(`${root}/final-film/`))).toEqual([
+    `${root}/final-film/prepare-preview`,
+    `${root}/final-film/prepare`,
+    `${root}/final-film/render`,
+  ]);
+}
+
+for (const { projectName, workType, episodeCount, instruction, caption } of filmCases) {
   test(`${projectName} 从真实导演方案一次确认到可播放成品`, async ({ page }) => {
     test.setTimeout(150_000);
     const request = page.request;
@@ -316,18 +508,31 @@ for (const { projectName, workType, episodeCount, instruction } of filmCases) {
     const saved = panel.getByRole("region", { name: "项目持续目标" }).getByRole("region", {
       name: "完整制作方案",
     });
-    const renderRunIds = [];
+    const originals: Schema["FinalFilmRead"][] = [];
     for (const episode of actual.complete_film!.episodes) {
-      renderRunIds.push(await verifyDelivery(request, root, headers, saved, episode));
+      originals.push(await verifyDelivery(request, root, headers, saved, episode));
     }
     const after = await businessSnapshot(request, root, headers);
     expect(after.story.episodes).toHaveLength(episodeCount);
     expect(after.editing).toHaveLength(episodeCount);
+    const renderRunIds = originals.map((film) => film.node_run_id);
     expect(after.production).toEqual([...before.production, ...renderRunIds].sort());
     expect(writes.filter((path) => path.endsWith("/apply"))).toEqual([applyPath]);
     expect(writes.filter((path) => /\/(executions|render|exports?|timeline)$/.test(path))).toEqual(
       [],
     );
+    await test.step("只改最后一集字幕，保存后单独导出并回看旧版", async () => {
+      await reviseCaption(
+        saved,
+        root,
+        headers,
+        actual.complete_film!.episodes,
+        originals,
+        caption,
+        writes,
+        after,
+      );
+    });
     const events = await read<unknown[]>(request, `${upstream}/film-events`);
     expect(events.slice(upstreamBefore.length)).toEqual([
       expect.objectContaining({ kind: "text", phase: "materials", episode_count: episodeCount }),

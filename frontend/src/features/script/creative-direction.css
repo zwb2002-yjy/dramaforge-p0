@@ -101,6 +101,53 @@
   overflow-wrap: anywhere;
 }
 
+/* Running-turn work trace: counts, the newest operations and the elapsed time. */
+.studio-chat-trace {
+  display: grid;
+  gap: var(--df-space-1);
+  font-size: var(--df-font-size-meta);
+  color: var(--df-text-secondary);
+}
+
+.studio-chat-trace ol {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding-inline-start: var(--df-space-4);
+}
+
+.studio-chat-trace li[data-status="running"] {
+  color: var(--df-text-primary);
+  font-weight: 600;
+}
+
+.studio-chat-trace li[data-status="failed"] {
+  color: var(--df-danger-text);
+}
+
+/* Tappable answers to the Director's latest question. */
+.studio-chat-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--df-space-1);
+}
+
+.studio-chat-choices > small {
+  flex-basis: 100%;
+  color: var(--df-text-secondary);
+}
+
+.studio-chat-choices > button {
+  height: auto;
+  min-height: var(--df-space-8);
+  max-width: 100%;
+  padding: var(--df-space-1) var(--df-space-3);
+  border-radius: var(--df-radius-chip);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
 .studio-chat-row {
   display: flex;
   align-items: flex-start;
@@ -310,4 +357,28 @@
 }
 .director-action-card .df-section-actions {
   flex-wrap: wrap;
+}
+
+.studio-memory-scope {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--df-space-1);
+  margin-block: var(--df-space-1);
+}
+
+.studio-memory-scope small {
+  flex-basis: 100%;
+}
+
+.studio-memory-notes {
+  overflow-wrap: anywhere;
+}
+
+.studio-memory-notes ul {
+  padding-inline-start: var(--df-space-4);
+}
+
+.studio-memory-notes li + li {
+  margin-top: var(--df-space-3);
 }

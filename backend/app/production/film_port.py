@@ -24,6 +24,7 @@ from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
 from app.contracts.production_film import (
     CompleteFilmDraftExecution,
     CompleteFilmDraftGeneration,
+    CompleteFilmDraftVoiceExecution,
     CompleteFilmFirstFrame,
     CompleteFilmFirstFrameApproval,
     CompleteFilmGeneration,
@@ -177,6 +178,8 @@ async def _freeze_draft_generation(
     )
 
     body = generation.execution
+    if isinstance(body, CompleteFilmDraftVoiceExecution):
+        raise ValidationAppError("配音须使用已批准的语音执行入口。")
     video = isinstance(body, CompleteFilmDraftExecution)
     first_frame = generation.first_frame
     duration = (
@@ -615,6 +618,8 @@ async def _materialize_generation(
     from app.production.workbench_execution import WorkbenchExecutionService
 
     body = generation.execution
+    if isinstance(body, CompleteFilmDraftVoiceExecution):
+        raise ValidationAppError("配音须使用已批准的语音执行入口。")
     shot_id = target.shot_id
     version = target.shot_version
     reference = None
@@ -762,6 +767,15 @@ class FilmProduction:
         known_shot_id: UUID | None,
     ) -> CompleteFilmGenerationFacts:
         project = await self._project(project_id)
+        from app.contracts.production_film import CompleteFilmDraftVoiceExecution
+        from app.production.film_voice import preview_film_voice
+
+        if isinstance(generation, CompleteFilmDraftGeneration) and isinstance(
+            generation.execution, CompleteFilmDraftVoiceExecution,
+        ):
+            return await preview_film_voice(
+                self._session, project=project, generation=generation, shot_id=known_shot_id,
+            )
         if isinstance(generation, CompleteFilmDraftGeneration):
             return await _freeze_draft_generation(
                 self._session,
@@ -801,6 +815,11 @@ class FilmProduction:
         )
 
     async def require_selection(self, proof: dict[str, object]) -> None:
+        if proof.get("stage") == "voice":
+            from app.production.film_voice import PlannedVoiceSelection, require_film_voice
+
+            await require_film_voice(self._session, PlannedVoiceSelection.model_validate(proof))
+            return
         await require_planned_selection(
             self._session, PlannedTechnicalSelection.model_validate(proof)
         )

@@ -43,6 +43,7 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
       source_facts: [
         {
           clip_id: "film-clip-1",
+          role: "visual",
           artifact_id: `image-${number}`,
           artifact_hash: "a".repeat(64),
           media_kind: "image",
@@ -59,6 +60,125 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
 }
 
 describe("Complete film plan in the project conversation", () => {
+  it("explains why an overlong new voice needs an updated plan", () => {
+    const plan = fixture();
+    plan.episodes[0].steps.unshift({
+      key: "save_edit",
+      flow_key: "episode-1",
+      status: "waiting_user",
+      retryable: false,
+      wait_reason: "COMPLETE_FILM_VOICE_DURATION_MISMATCH",
+    });
+    render(
+      <UiProvider>
+        <CompleteFilmPlanCard projectId="project-1" plan={plan} />
+      </UiProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "第 1 集 · 灯会1" }));
+    expect(screen.getByText("新配音长于片段，请调整片段时长并重新确认方案。")).toBeVisible();
+  });
+
+  it("shows a new voice operation with its frozen voice and dialogue before confirmation", () => {
+    const plan = fixture();
+    plan.new_provider_calls = 1;
+    plan.max_provider_calls = 1;
+    const episode = plan.episodes[0];
+    episode.clips[0].audio_source = { kind: "generated_media", generation_key: "dialogue" };
+    episode.generations = [
+      {
+        key: "dialogue",
+        draft_shot: { scene_number: 1, shot_number: 1 },
+        after: [],
+        selection_rule: "approved_plan_technical_selection_v1",
+        execution: {
+          stage: "voice",
+          mode_id: "speech",
+          prompt: episode.clips[0].subtitle,
+          requested_binding_id: "voice-binding",
+          voice_id: "narrator-a",
+          rate_percent: 10,
+          speaker_asset_version_id: "speaker-version",
+        },
+      },
+    ];
+    episode.generation_facts.dialogue = {
+      model_id: "speech-model",
+      model_revision: null,
+      binding_id: "voice-binding",
+      connection_revision_id: "connection-version",
+      credential_revision_id: null,
+      manifest_hash: "a".repeat(64),
+      wire_fingerprint: "b".repeat(64),
+      effective_prompt: episode.clips[0].subtitle,
+      voice_execution: {
+        engine: "voice_model",
+        voice: "narrator-a",
+        rate_percent: 10,
+        engine_version: "v1",
+        output_format: "audio/wav",
+        binding_id: "voice-binding",
+        model_id: "speech-model",
+      },
+      egress: {
+        mode: "current",
+        policy_revision: 1,
+        policy_revision_id: null,
+        actual_processing_location: "external",
+        destination_revision_id: "destination-version",
+        destination_host: "speech.example",
+        purpose: "voice_generation",
+        required_purposes: [],
+        payload_summary: { text_count: 1, reference_count: 0, file_count: 0, fragment_count: 0 },
+        source_eligibility: {
+          allowed: true,
+          status: "no_source_inputs",
+          eligibility_fingerprint: "c".repeat(64),
+        },
+        blockers: [],
+      },
+    };
+    render(
+      <UiProvider>
+        <CompleteFilmPlanCard projectId="project-1" plan={plan} />
+      </UiProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "第 1 集 · 灯会1" }));
+    fireEvent.click(screen.getByRole("button", { name: "本集故事与片段安排" }));
+    expect(screen.getByText("使用本方案批准的新配音。")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "第 1 项生成 · speech-model" }));
+    expect(screen.getByText("第 1 场 · 第 1 镜配音")).toBeVisible();
+    expect(screen.getByText("音色 narrator-a，语速调整 10%，输出 WAV。")).toBeVisible();
+    expect(screen.getByText(episode.clips[0].subtitle, { selector: ".pre-wrap" })).toBeVisible();
+    expect(screen.getByText(/本次预计新增 1 次供应商操作/)).toBeVisible();
+  });
+
+  it("shows selected audio while keeping the visual source label", () => {
+    const plan = fixture();
+    plan.episodes[0].clips[0].audio_source = {
+      kind: "asset_version",
+      asset_id: "voice-asset",
+      asset_version_id: "voice-version",
+      asset_version_reference_id: "voice-reference",
+    };
+    plan.episodes[0].source_facts.unshift({
+      clip_id: "film-clip-1",
+      role: "audio",
+      artifact_id: "voice-artifact",
+      artifact_hash: "b".repeat(64),
+      media_kind: "audio",
+      display_name: "已选音轨",
+    });
+    render(
+      <UiProvider>
+        <CompleteFilmPlanCard projectId="project-1" plan={plan} />
+      </UiProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "第 1 集 · 灯会1" }));
+    fireEvent.click(screen.getByRole("button", { name: "本集故事与片段安排" }));
+    expect(screen.getByText("本集素材1")).toBeVisible();
+    expect(screen.getByText("使用已确认的固定版本音轨。")).toBeVisible();
+  });
+
   it.each(["current", "replaced"] as const)(
     "binds a rejection in the director conversation to the %s review evidence",
     async (evidence) => {

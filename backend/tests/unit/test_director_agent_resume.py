@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from app.assets.models import Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate, fingerprint
 from app.director.assistant_models import DirectorToolCall
@@ -12,7 +13,7 @@ from app.shared.errors import ConflictError, ValidationAppError
 from langgraph.checkpoint.memory import MemorySaver
 from pydantic import ValidationError
 from sqlalchemy import func, select
-from test_director_agent_service import ScriptedModel, accept_turn, execute
+from test_director_agent_service import ScriptedModel, accept_turn, execute, read_shot
 from test_director_agent_service import agent_world as agent_world
 
 
@@ -54,6 +55,37 @@ async def test_manual_continuation_reads_prior_receipts_without_replaying(agent_
         assert calls == 5
         old = await session.get(DirectorTurn, source.turn_id)
         assert old.status == "failed" and old.revision == halted.version
+
+
+async def test_manual_resume_drops_a_replaced_handwritten_shot(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    saver = MemorySaver()
+    model = ScriptedModel(read_shot(world.shot_id), ValidationAppError(
+        "Known refusal", details={"code": "DIRECTOR_AGENT_MODEL_FAILED",
+                                  "provider_code": "quota_exhausted"},
+    ))
+    source = await accept_turn(world, thread.id, AgentRequest(
+        content="查看这一镜", request_key="shot-halt",
+    ), model=model)
+    halted = await world.service.execute_queued(source.turn_id, model=model, checkpointer=saver)
+    assert halted.stop_reason == "quota_exhausted" and len(model.calls) == 2
+    assert any(m.role == "tool" and json.loads(m.content)["ok"] for m in model.calls[1]["messages"])
+    async with world.factory() as session:
+        shot = await session.get(Shot, world.shot_id)
+        shot.visual_description = "改为雨夜"
+        shot.version += 1
+        await session.commit()
+    followup = ScriptedModel(AgentModelResponse(text="需要重新读取镜头。"))
+    continued, created = await world.service.retry_failed(
+        source.turn_id, expected_revision=halted.version, request_key="shot-resume", model=followup,
+    )
+    assert created
+    result = await world.service.execute_queued(
+        continued.turn_id, model=followup, checkpointer=saver,
+    )
+    assert result.status == "completed" and len(followup.calls) == 1
+    assert json.loads(followup.calls[0]["messages"][0].content)["completed_reads"] == []
 
 
 @pytest.mark.parametrize("provider_code", ["insufficient_balance", "quota_exhausted"])

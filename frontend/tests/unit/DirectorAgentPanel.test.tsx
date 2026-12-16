@@ -315,7 +315,12 @@ describe("DirectorAgentPanel", () => {
     const world = setup({ restored: true });
     render(world.view());
     await screen.findByText("Review this proposal.");
-    await screen.findByTestId("director-agent-proposal");
+    expect(await screen.findByTestId("director-agent-proposal")).toHaveTextContent(
+      "第 1 镜 · 请逐项核对。待选建议尚未采纳，也没有据此生成或导出。",
+    );
+    expect(screen.getByTestId("director-agent-rationale")).toHaveTextContent(
+      "Keep the documented arches.",
+    );
     expect(screen.queryByRole("textbox", { name: "给导演的想法" })).not.toBeInTheDocument();
     expect(world.calls.some((call) => call.method !== "GET")).toBe(false);
     expect(world.calls.some((call) => call.path.includes("/tools?"))).toBe(false);
@@ -325,6 +330,17 @@ describe("DirectorAgentPanel", () => {
     );
     expect(screen.getByTestId("director-agent-before")).toHaveTextContent("Old prompt");
     expect(screen.getByTestId("director-agent-after")).toHaveTextContent("New prompt");
+  });
+
+  it("stops at a pending proposal without offering to cancel or continuing the turn", async () => {
+    const world = setup({ restored: true });
+    seedPending();
+    world.setOutcome({ ...result, status: "awaiting_user" });
+    render(world.view());
+    await screen.findByTestId("director-agent-proposal");
+    expect(screen.getByTestId("director-agent-status")).toHaveTextContent("等你确认");
+    expect(screen.queryByTestId("director-agent-stop")).toBeNull();
+    expect(posts(world)).toHaveLength(0);
   });
 
   it("reads a stored request across remount without sending it again", async () => {

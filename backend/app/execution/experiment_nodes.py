@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.assets.models import Shot
-from app.assets.voice import VoiceCommandSelection
 from app.config import get_settings
 from app.consistency.identity_policy import identity_evidence_policy_snapshot
 from app.execution.branches import branch_priority
@@ -26,6 +25,7 @@ from app.execution.shot_pipeline import (
 )
 from app.providers.voice_config import freeze_project_voice
 from app.shared.errors import NotFoundError, ValidationAppError
+from app.shared.voice import VoiceCommandSelection
 
 DONE_STATUSES: frozenset[str] = frozenset({"completed", "cached", "completed_after_cancel"})
 

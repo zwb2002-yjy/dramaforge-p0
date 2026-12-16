@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
 from app.config import Settings
+from app.contracts.agent import stored_question
 from app.contracts.director_model_tools import ModelToolsPort
 from app.contracts.production_facts import (
     ProductionRunPort,
@@ -296,6 +297,7 @@ class DirectorAgentService:
                         **({"context": ui_context} if ui_context and command is None else {}),
                         **({"media_parts": parts} if parts and command is None else {}),
                         "advisory": turn_advisory(status, reason) if row.ordinal == 0 else None,
+                        "question": stored_question((row.metadata_json or {}).get("question")),
                         **({
                             "interjection_status": (
                                 "consumed" if command.consumed_at is not None

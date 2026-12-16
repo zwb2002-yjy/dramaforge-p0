@@ -4,7 +4,7 @@ import json
 
 import httpx
 from pg_support import pytestmark as pytestmark
-from tests.fixtures.director_http_pg import _accept, _execute, _settle
+from tests.fixtures.director_http_pg import _accept, _execute, _settle, _turn_failure
 from tests.fixtures.director_http_pg import http_agent as http_agent
 from tests.fixtures.director_http_pg import http_database as http_database
 
@@ -64,7 +64,7 @@ async def test_project_conversation_reopens_with_history_and_current_shot(http_a
             data["ui_context"] = {"selected_refs": [{"kind": "shot", "id": str(a.shot_id)}]}
         accepted = await _accept(a, thread["id"], data)
         state = await _settle(a, thread["id"], accepted)
-        assert state["turn"]["status"] == "completed", state
+        assert state["turn"]["status"] == "completed", await _turn_failure(a, state["turn"])
         assert state["turn"]["model_calls"] == 1
         replay = await _accept(a, thread["id"], data, expected_status=200)
         assert replay["turn_id"] == accepted["turn_id"]

@@ -24,6 +24,7 @@ from app.assets.from_artifact_service import read_media_shot_id, read_media_sour
 from app.assets.models import Episode
 from app.contracts.agent import AgentHaltReceipt
 from app.contracts.delivered_film import DeliveredFilmBase
+from app.director.agent_budget import frozen_calibration
 from app.director.agent_harness import AgentLimits
 from app.director.context_metrics import DirectorUsageRead
 from app.director.creative_capabilities.agent_skills import SkillProduct
@@ -124,6 +125,8 @@ class AgentRequest(BaseModel):
     expected_run_revision: int | None = Field(default=None, ge=1, strict=True)
     purpose: Literal["discussion"] | None = None
     ui_context: AgentUIContext | None = None
+    question_message_id: UUID | None = None
+    memory_scope: Literal["project", "episode", "scene", "shot"] | None = None
     research_ref: ResearchDiscussionRef | None = None
     knowledge_ref: KnowledgeDiscussionRef | None = None
     media_parts: list[SourceMediaInput] = Field(default_factory=list, max_length=MAX_VISION_PARTS)
@@ -131,6 +134,8 @@ class AgentRequest(BaseModel):
     skill_ids: list[str] | None = Field(default=None, max_length=20)
     limits: AgentLimits = Field(default_factory=AgentLimits)
     resume_policy: Literal["manual", "auto_on_checkpoint"] = "manual"
+    # The user's clock, minutes ahead of UTC, so a relative date is read in their day.
+    utc_offset_minutes: int | None = Field(default=None, ge=-840, le=840, strict=True)
 
     @classmethod
     def from_stored(cls, raw: object) -> Self:
@@ -158,6 +163,10 @@ class AgentRequest(BaseModel):
         omit = set()
         if self.ui_context is None:
             omit.add("ui_context")
+        if self.question_message_id is None:
+            omit.add("question_message_id")
+        if self.memory_scope is None:
+            omit.add("memory_scope")
         if self.knowledge_ref is None:
             omit.add("knowledge_ref")
         if self.research_ref is None:
@@ -174,6 +183,8 @@ class AgentRequest(BaseModel):
             omit.add("delivered_film_base")
         if self.resume_policy == "manual":
             omit.add("resume_policy")
+        if self.utc_offset_minutes is None:
+            omit.add("utc_offset_minutes")
         return self.model_dump(exclude=omit)
 
     @field_validator("expected_versions")
@@ -188,6 +199,14 @@ class AgentRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_intent_binding(self) -> Self:
+        if self.question_message_id is not None and (
+            self.intent != "conversation" or self.memory_scope or self.research_ref
+            or self.knowledge_ref or self.media_parts or self.resume_policy != "manual"
+            or self.skill_ids
+        ):
+            raise ValueError("A question answer requires a standalone conversation")
+        if self.memory_scope is not None and self.intent != "conversation":
+            raise ValueError("A memory scope applies only to a discussion")
         if self.resume_policy == "auto_on_checkpoint" and (
             self.intent != "conversation" or self.media_parts or self.research_ref
             or self.knowledge_ref or self.master_run_id
@@ -234,6 +253,13 @@ class AgentContextUsage(BaseModel):
     window_omitted_groups: int
     excluded_incomplete_turns: int
     excluded_protected_turns: int = 0
+    # The token estimate this turn was planned with and how many completed calls
+    # taught it. Absent for turns admitted before the model had recorded usage.
+    tokens_per_byte: float | None = None
+    calibration_samples: int | None = None
+    # Share of the declared window the latest model pass is reported to have used.
+    window_tokens: int | None = None
+    utilization: float | None = None
 
 
 class AgentTurnResult(BaseModel):
@@ -264,6 +290,9 @@ class AgentTurnResult(BaseModel):
     halt_receipt: AgentHaltReceipt | None = None
     context_usage: AgentContextUsage | None = None
     memory_status: Literal["updated", "invalid", "missing"] | None = None
+    memory_issue: Literal[
+        "memory_budget_exceeded", "scope_unconfirmed", "exception_unconfirmed",
+    ] | None = None
     version: int
 
 
@@ -383,7 +412,14 @@ def _count(values: dict[str, object], key: str) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
-def _context_usage(summary: dict[str, object]) -> AgentContextUsage | None:
+def _share(values: dict[str, object], key: str) -> float | None:
+    value = values.get(key)
+    return value if type(value) is float and 0 <= value <= 1 else None
+
+
+def _context_usage(
+    summary: dict[str, object], snapshot: dict[str, object] | None = None,
+) -> AgentContextUsage | None:
     history = summary.get("history_selection")
     projected = summary.get("context")
     if not isinstance(history, dict):
@@ -393,6 +429,8 @@ def _context_usage(summary: dict[str, object]) -> AgentContextUsage | None:
     if window_omitted is None or incomplete is None:
         return None
     projection = projected if isinstance(projected, dict) else {}
+    calibration = frozen_calibration(snapshot or {})
+    ratio = calibration.tokens_per_byte if calibration is not None else None
     return AgentContextUsage(
         request_bytes=_count(projection, "request_bytes"),
         compacted_history_groups=_count(projection, "omitted_history_groups"),
@@ -400,17 +438,26 @@ def _context_usage(summary: dict[str, object]) -> AgentContextUsage | None:
         window_omitted_groups=window_omitted,
         excluded_incomplete_turns=incomplete,
         excluded_protected_turns=_count(history, "excluded_protected_turns") or 0,
+        tokens_per_byte=(
+            round(ratio.numerator / ratio.denominator, 4) if ratio is not None else None
+        ),
+        calibration_samples=calibration.samples if calibration is not None else None,
+        window_tokens=_count(projection, "window_tokens"),
+        utilization=_share(projection, "utilization"),
     )
 
 
 def turn_result(turn: DirectorTurn) -> AgentTurnResult:
     assert turn.thread_id is not None
-    usage = _context_usage(turn.response_summary)
+    usage = _context_usage(turn.response_summary, turn.intent_snapshot)
     halt = turn.output_snapshot.get("halt_receipt")
     memory = turn.response_summary.get("memory_update")
     memory_status = memory.get("status") if isinstance(memory, dict) else None
     if turn.status != "completed" or memory_status not in {"updated", "invalid", "missing"}:
         memory_status = None
+    reasons = memory.get("reasons") if isinstance(memory, dict) else None
+    issue = (reasons[0] if memory_status == "invalid" and isinstance(reasons, list) and reasons
+             else None)
     return AgentTurnResult.model_validate(
         {
             "turn_id": turn.id,
@@ -438,6 +485,9 @@ def turn_result(turn: DirectorTurn) -> AgentTurnResult:
             "tool_calls": turn.response_summary.get("tool_calls", 0),
             "context_usage": usage,
             "memory_status": memory_status,
+            "memory_issue": issue if issue in (
+                "memory_budget_exceeded", "scope_unconfirmed", "exception_unconfirmed",
+            ) else None,
             "version": turn.revision,
         }
     )

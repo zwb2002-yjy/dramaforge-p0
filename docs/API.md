@@ -14,6 +14,20 @@ N13 expands the existing project Director surfaces. `AgentRequest.intent` suppor
 
 `PlanRead.complete_film` projects the typed per-episode production scope, frozen sources and generation facts, changes, outputs and instance-scoped step receipts. Each episode's `story_updates` shows the verified current text and proposed replacement for adopted objects. Confirming its existing proposal item authorizes the listed operations. A paused replacement may include the explicit `continue_after_apply` choice. `POST /projects/{project_id}/director/master-runs/{run_id}/retry-step` requires current revision, instance and step identity. `RunRead.retryable_steps` identifies eligible targets, and `production_stop` reports original operations after cancellation. Exact schema and optional fields are defined by the current generated OpenAPI.
 
+Complete-film clips accept `audio_source` through a licensed project asset-version or
+public-library reference, an approved `generated_media` speech slot, or an exact
+`delivered_media` reference from the selected original export. Fixed source facts declare
+their `visual` or `audio` role and selected artifact hash. Editing verifies the selected
+audio during Save and Export, including clips whose visual is still a generation slot.
+
+A speech slot uses the existing draft-shot generation shape with `execution.stage=voice`,
+`mode_id=speech`, the adopted shot's full dialogue, explicit Binding, voice ID, rate and
+speaking character AssetVersion. The preview freezes `VoiceExecutionSpec` and the egress
+decision, and counts one new provider operation. Apply authorizes its persisted BusinessFlow
+attempt. The voice worker rechecks the approved plan, shot, speaker and destination before
+sending. Its audio Artifact is selected into the typed timeline through the original receipt.
+Subsequent goals can retain this take under the original export identity and current rights.
+
 `PlanRead.film_revision` is the typed local-edit comparison: exact base identity, actual before/after summaries with truncation flags, preserved episodes, affected generation keys and operation-count changes. It does not authorize execution or replace the complete new plan preview. The existing exact-plan GET remains the read-only source for the original plan.
 
 Source proofs remain internal. Plan, production, Director, editing/export and OpenCut reads use explicit safe projections and expose `source_evidence_redacted` when source evidence was omitted. Stored payloads, original plan/input hashes, user-authored text, supported vendor options and public material identities are preserved. Typed film preview facts do not expose the internal context grants.
@@ -95,7 +109,7 @@ LLM management uses the owned workspace connection surface; writes require CSRF:
 
 | Method | Workspace-relative path | Contract |
 |---|---|---|
-| POST | `/provider-connections/gateway` | `GatewayModelWrite`; one durable request ID, upstream model ID/URL/Key; returns a non-secret connection reference |
+| POST | `/provider-connections/gateway` | `GatewayModelWrite` binds a durable request ID and upstream model ID/URL/Key. `parallel_calls` defaults to false and requires a tools contract. Returns a non-secret connection reference |
 | PUT | `/provider-connections/{id}/gateway` | New immutable target version; old references remain readable |
 | PUT | `/provider-connections/{id}/gateway/credential` | `GatewayKeyWrite`; same model/alias, new upstream Key revision |
 | POST | `/provider-connections/{id}/gateway/reconcile` | Read back exact Proxy deployment ID; never repeats submission |
@@ -606,10 +620,10 @@ repair cannot be abandoned to unlock another submission before reconciliation.
 | `/api/v1` 下的接口 | 合同 |
 |---|---|
 | `POST /projects/{project_id}/director/threads` | project/scene/shot scope；同一项目同 scope 复用既有 Thread |
-| `POST /projects/{project_id}/director/threads/{thread_id}/messages` | content、request_key、intent、观察版本和限额；scope 来自 Thread，actor 来自认证。**202** 返回 `AgentAcceptance`；同 key 同输入重放 **200** 原受理，同键异输入 409 |
+| `POST /projects/{project_id}/director/threads/{thread_id}/messages` | content、request_key、intent、观察版本和限额；可选 `utc_offset_minutes`（-840 至 840，用户时钟相对 UTC 的分钟偏移，冻结到本轮供模型读相对日期；不传时不改变请求标识）；scope 来自 Thread，actor 来自认证。**202** 返回 `AgentAcceptance`；同 key 同输入重放 **200** 原受理，同键异输入 409 |
 | `GET /projects/{project_id}/director/threads/{thread_id}/requests?request_key=…` | 返回 `AgentRequestState={acceptance,turn}`：原受理事实与当前 Turn 摘要；完成轮次的 `memory_status` 明示讨论记录 updated/invalid/missing，旧或未完成记录为 null；不依赖模型/checkpoint 可用性，404 只表示当前权限下未找到 |
-| `GET /projects/{project_id}/director/threads/{thread_id}` | limit/offset 分页 user/assistant 消息和关联 Turn；内部记忆元数据与来源证明不原样公开 |
-| `GET /projects/{project_id}/director/turns/{turn_id}` | 扩展既有读取，展示消息、工具活动、提案及等待/完成/失败状态 |
+| `GET /projects/{project_id}/director/threads/{thread_id}` | limit/offset 分页 user/assistant 消息和关联 Turn；assistant 消息可带 `citations` 和 `question={options:string[2..4]}`（导演的结构化提问选项，每项至多 60 字，消息正文即问题）；不可读的已存选项按 null 返回；内部记忆元数据与来源证明不原样公开 |
+| `GET /projects/{project_id}/director/turns/{turn_id}` | 扩展既有读取，展示消息、工具活动、提案及等待/完成/失败状态；`context_usage` 含本轮估算所用的 `tokens_per_byte`、学习它的 `calibration_samples`、模型声明窗口 `window_tokens` 及最近一次模型调用已用比例 `utilization`，无已记录用量或未声明窗口时对应项为 null |
 | `POST /projects/{project_id}/director/agent/turns/{turn_id}/stop` | expected_revision + request_key；仅 Agent，Workflow 使用原 runtime stop；已退役通用 stop 路径保持 404 |
 | `POST /projects/{project_id}/director/agent/turns/{turn_id}/interjections` | thread_id + request_key + content[1..4000]；向进行中的 Agent 轮次追加用户消息，**202** 返回 `{turn_id,message_id,sequence,consumed}`；同键返回原记录 |
 | `POST /projects/{project_id}/director/agent/turns/{turn_id}/retry` | expected_revision + 新 request_key + 可选 `confirm_unknown_submission`；按原受理意图受理一个新请求，不重放已生效的调用；来源为 `unknown_submission` 或仍为 `submission_started` 时必须显式确认，否则 409 `DIRECTOR_AGENT_RETRY_CONFIRMATION_REQUIRED` |
@@ -617,8 +631,15 @@ repair cannot be abandoned to unlock another submission before reconciliation.
 | `GET /projects/{project_id}/director/proposals/{proposal_id}` | 读取 Agent 轮次实际创建的待采纳提案及其 items；无 Agent 关联的提案不通过此入口访问 |
 | `POST /projects/{project_id}/director/proposals/{proposal_id}/apply` | 用户逐项 accepted/rejected，重验版本并返回实际决定。完整制作计划通过持久业务步骤推进。暂停后的替换计划可明确选择确认并继续。 |
 
-messages 当前输入为 content/request_key/intent/expected_versions/skill_ids/limits；scope 由
-Thread 决定，skill_ids 只能选择项目已选技能的子集。同键异输入返回冲突。
+Thread 决定对话归属，`ui_context` 指明当轮已选对象，`expected_versions` 绑定观察版本。
+`skill_ids` 只能选择项目已选技能的子集。同键异输入返回冲突。
+普通对话可用 `memory_scope` 指定当轮创作参考范围 `project/episode/scene/shot`，对象由服务端解析。
+`question_message_id` 指向当前用户最新完成轮次的 assistant 消息，`content` 必须是该题原选项。
+答题仅接受普通只读讨论，禁止附带草稿资料、目标操作、技能、记忆范围或自动续跑。对象、版本或问题
+过期时返回 409 `DIRECTOR_QUESTION_STALE`，同键重连仍先查原受理。
+记忆读取提供 `scope_type`、`scope_entity_id`、`source_thread_id`、`evidence_message_ids`、
+`exception_to` 和 `stale_reason`。旧记录无可靠适用范围时须重新确认。受理回执中的轮次摘要以
+`memory_issue` 区分容量、适用范围和例外关系无法确认的情况，原话只出现在用户有权读取的记录里。
 受理在短事务内保存 user Message、queued Turn 与 `director.turn.accepted` Outbox 事件；
 不打开 checkpoint、不调用模型、不留内存后台任务，因此 HTTP 断开不撤销已受理工作。
 相同请求先读取受理事实，恢复不依赖模型或 checkpoint 可用性；读取过期 Agent Turn

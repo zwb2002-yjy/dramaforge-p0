@@ -425,7 +425,7 @@ def _clip_pair(
     left, right = before.model_dump(mode="json"), after.model_dump(mode="json")
     labels = {
         "source": "素材", "duration_seconds": "时长（秒）", "source_in_seconds": "入点（秒）",
-        "source_out_seconds": "出点（秒）", "subtitle": "字幕",
+        "source_out_seconds": "出点（秒）", "subtitle": "字幕", "audio_source": "音轨",
     }
     before_summary, after_summary = _changed_fields(
         {labels[key]: value for key, value in left.items()},
@@ -471,8 +471,9 @@ def _apply_clip_layout(
 def _retain_used_generations(
     generations: list[CompleteFilmGenerationInput], clips: list[CompleteFilmClip],
 ) -> tuple[list[CompleteFilmGenerationInput], list[str]]:
-    used = {clip.source.generation_key for clip in clips
-            if isinstance(clip.source, GeneratedFilmSource)}
+    used = {source.generation_key for clip in clips
+            for source in (clip.source, clip.audio_source)
+            if isinstance(source, GeneratedFilmSource)}
     used.update(command.first_frame.generation_key for command in generations
                 if command.key in used and isinstance(command, CompleteFilmDraftGeneration)
                 and command.first_frame is not None

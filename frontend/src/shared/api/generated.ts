@@ -4365,6 +4365,14 @@ export interface components {
              * @default 0
              */
             excluded_protected_turns: number;
+            /** Tokens Per Byte */
+            tokens_per_byte?: number | null;
+            /** Calibration Samples */
+            calibration_samples?: number | null;
+            /** Window Tokens */
+            window_tokens?: number | null;
+            /** Utilization */
+            utilization?: number | null;
         };
         /** AgentHaltReceipt */
         AgentHaltReceipt: {
@@ -4442,6 +4450,10 @@ export interface components {
             /** Purpose */
             purpose?: "discussion" | null;
             ui_context?: components["schemas"]["AgentUIContext"] | null;
+            /** Question Message Id */
+            question_message_id?: string | null;
+            /** Memory Scope */
+            memory_scope?: ("project" | "episode" | "scene" | "shot") | null;
             research_ref?: components["schemas"]["ResearchDiscussionRef"] | null;
             knowledge_ref?: components["schemas"]["KnowledgeDiscussionRef"] | null;
             /** Media Parts */
@@ -4459,6 +4471,8 @@ export interface components {
              * @enum {string}
              */
             resume_policy: "manual" | "auto_on_checkpoint";
+            /** Utc Offset Minutes */
+            utc_offset_minutes?: number | null;
         };
         /**
          * AgentRequestState
@@ -4558,6 +4572,8 @@ export interface components {
             context_usage?: components["schemas"]["AgentContextUsage"] | null;
             /** Memory Status */
             memory_status?: ("updated" | "invalid" | "missing") | null;
+            /** Memory Issue */
+            memory_issue?: ("memory_budget_exceeded" | "scope_unconfirmed" | "exception_unconfirmed") | null;
             /** Version */
             version: number;
         };
@@ -6570,6 +6586,8 @@ export interface components {
              * @default
              */
             subtitle: string;
+            /** Audio Source */
+            audio_source?: components["schemas"]["ClipSource"] | components["schemas"]["GeneratedFilmSource"] | components["schemas"]["DeliveredMediaSource"] | null;
         };
         /** CompleteFilmDraftExecution */
         CompleteFilmDraftExecution: {
@@ -6605,7 +6623,7 @@ export interface components {
             selection_rule: "approved_plan_technical_selection_v1";
             draft_shot: components["schemas"]["CompleteFilmDraftShot"];
             /** Execution */
-            execution: components["schemas"]["CompleteFilmDraftExecution"] | components["schemas"]["CompleteFilmDraftImageExecution"];
+            execution: components["schemas"]["CompleteFilmDraftExecution"] | components["schemas"]["CompleteFilmDraftImageExecution"] | components["schemas"]["CompleteFilmDraftVoiceExecution"];
             first_frame?: components["schemas"]["CompleteFilmFirstFrame"] | null;
         };
         /** CompleteFilmDraftImageExecution */
@@ -6663,6 +6681,38 @@ export interface components {
             scene_number: number;
             /** Shot Number */
             shot_number: number;
+        };
+        /** CompleteFilmDraftVoiceExecution */
+        CompleteFilmDraftVoiceExecution: {
+            /**
+             * Stage
+             * @constant
+             */
+            stage: "voice";
+            /**
+             * Mode Id
+             * @constant
+             */
+            mode_id: "speech";
+            /** Prompt */
+            prompt: string;
+            /**
+             * Requested Binding Id
+             * Format: uuid
+             */
+            requested_binding_id: string;
+            /** Voice Id */
+            voice_id: string;
+            /**
+             * Rate Percent
+             * @default 0
+             */
+            rate_percent: number;
+            /**
+             * Speaker Asset Version Id
+             * Format: uuid
+             */
+            speaker_asset_version_id: string;
         };
         /** CompleteFilmEpisodeInput */
         CompleteFilmEpisodeInput: {
@@ -6825,6 +6875,7 @@ export interface components {
             previous_formal_artifact_id?: string | null;
             egress: components["schemas"]["EgressPreview"];
             reference_scope?: components["schemas"]["CompleteFilmFirstFrameApproval"] | null;
+            voice_execution?: components["schemas"]["VoiceExecutionSpec"] | null;
         };
         /** CompleteFilmPlanInput */
         CompleteFilmPlanInput: {
@@ -6922,6 +6973,11 @@ export interface components {
             /** Clip Id */
             clip_id: string;
             /**
+             * Role
+             * @enum {string}
+             */
+            role: "visual" | "audio";
+            /**
              * Artifact Id
              * Format: uuid
              */
@@ -6932,7 +6988,7 @@ export interface components {
              * Media Kind
              * @enum {string}
              */
-            media_kind: "image" | "video";
+            media_kind: "image" | "video" | "audio";
             /** Display Name */
             display_name: string;
             /** Width */
@@ -7391,6 +7447,7 @@ export interface components {
             advisory?: components["schemas"]["TurnAdvisory"] | null;
             /** Interjection Status */
             interjection_status?: ("pending" | "consumed" | "unused") | null;
+            question?: components["schemas"]["DirectorQuestion"] | null;
             /**
              * Id
              * Format: uuid
@@ -7658,6 +7715,16 @@ export interface components {
              * @default false
              */
             personal_skill_eligible: boolean;
+            /** Scope Type */
+            scope_type?: ("project" | "episode" | "scene" | "shot") | null;
+            /** Scope Entity Id */
+            scope_entity_id?: string | null;
+            /** Source Thread Id */
+            source_thread_id?: string | null;
+            /** Exception To */
+            exception_to?: string | null;
+            /** Stale Reason */
+            stale_reason?: string | null;
         };
         /** DirectorMemoryRead */
         DirectorMemoryRead: {
@@ -7691,6 +7758,14 @@ export interface components {
             source_preference_id: string;
             /** Expected Version */
             expected_version: number;
+        };
+        /**
+         * DirectorQuestion
+         * @description Short choices the user can tap instead of typing an answer.
+         */
+        DirectorQuestion: {
+            /** Options */
+            options: string[];
         };
         /** DirectorRuntimeDecisionBody */
         DirectorRuntimeDecisionBody: {
@@ -9462,6 +9537,11 @@ export interface components {
              * @enum {string}
              */
             contract_profile: "chat_text_v1" | "chat_tools_v1" | "chat_tools_vision_v1";
+            /**
+             * Parallel Calls
+             * @default false
+             */
+            parallel_calls: boolean;
             context_budget?: components["schemas"]["TextContextContract"];
         };
         /** GatewayKeyWrite */
@@ -9480,6 +9560,17 @@ export interface components {
         /** GatewayModelWrite */
         GatewayModelWrite: {
             /**
+             * Contract Profile
+             * @default chat_text_v1
+             * @enum {string}
+             */
+            contract_profile: "chat_text_v1" | "chat_tools_v1" | "chat_tools_vision_v1";
+            /**
+             * Parallel Calls
+             * @default false
+             */
+            parallel_calls: boolean;
+            /**
              * Request Id
              * Format: uuid
              */
@@ -9495,16 +9586,21 @@ export interface components {
              * Format: password
              */
             api_key: string;
+            context_budget?: components["schemas"]["TextContextContract"];
+        };
+        /** GatewayReference */
+        GatewayReference: {
             /**
              * Contract Profile
              * @default chat_text_v1
              * @enum {string}
              */
             contract_profile: "chat_text_v1" | "chat_tools_v1" | "chat_tools_vision_v1";
-            context_budget?: components["schemas"]["TextContextContract"];
-        };
-        /** GatewayReference */
-        GatewayReference: {
+            /**
+             * Parallel Calls
+             * @default false
+             */
+            parallel_calls: boolean;
             /**
              * Deployment Id
              * Format: uuid
@@ -9549,12 +9645,6 @@ export interface components {
              * @enum {string}
              */
             operation: "create" | "rotate_key";
-            /**
-             * Contract Profile
-             * @default chat_text_v1
-             * @enum {string}
-             */
-            contract_profile: "chat_text_v1" | "chat_tools_v1" | "chat_tools_vision_v1";
             context_budget?: components["schemas"]["TextContextContract"];
             /** Error Code */
             error_code?: string | null;
@@ -14927,6 +15017,18 @@ export interface components {
             /** Reason */
             reason?: string | null;
         };
+        /**
+         * TurnStreamOperation
+         * @description One of the newest operations of a running turn and how it ended.
+         */
+        TurnStreamOperation: {
+            /** Step */
+            step: number;
+            /** Tool Name */
+            tool_name: string;
+            /** Status */
+            status: string;
+        };
         /** TurnStreamSnapshot */
         TurnStreamSnapshot: {
             /**
@@ -14952,6 +15054,8 @@ export interface components {
             /** Citations */
             citations: components["schemas"]["LibraryCitation"][];
             model_usage?: components["schemas"]["DirectorUsageRead"] | null;
+            /** Operations */
+            operations?: components["schemas"]["TurnStreamOperation"][];
         };
         /** TypedConstraint */
         TypedConstraint: {
@@ -15286,10 +15390,7 @@ export interface components {
              */
             max_edge: number;
         };
-        /**
-         * VoiceCommandSelection
-         * @description One export's explicit speech model and voice, independent of project defaults.
-         */
+        /** VoiceCommandSelection */
         VoiceCommandSelection: {
             /**
              * Binding Id
@@ -15336,10 +15437,7 @@ export interface components {
                 [key: string]: unknown;
             };
         };
-        /**
-         * VoiceExecutionSpec
-         * @description Frozen speech identity: a voice-model binding or a historical local engine.
-         */
+        /** VoiceExecutionSpec */
         VoiceExecutionSpec: {
             /**
              * Engine

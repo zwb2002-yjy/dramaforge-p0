@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any
+from uuid import UUID
 
 import pytest
 from app.contracts.agent import (
     AgentMessage,
     AgentModelResponse,
     AgentToolCall,
+    DirectorQuestion,
     parse_director_reply,
+    stored_question,
 )
 from app.director.agent_harness import AgentHalt, AgentLimits, DirectorAgentHarness
 from langgraph.checkpoint.memory import MemorySaver
@@ -69,12 +72,27 @@ async def _allow() -> None:
 
 
 async def test_independent_reads_overlap_and_messages_keep_requested_order() -> None:
-    second_started = asyncio.Event()
+    ready = asyncio.Barrier(3)
+    release = [asyncio.Event() for _ in range(2)]
     completion_order: list[str] = []
+    progress = []
+
+    class Stream:
+        async def thinking(self, step):
+            pass
+
+        async def tool_call(self, step, name):
+            progress.append(step)
+
+        async def tool_result(self, step, name, *, ok):
+            assert ok
+            progress.append(-step)
+
     calls = [
         _call("project_get", "read-project"),
-        _call("shot_get", "read-shot"),
-        _call("shot_prompt_propose", "propose"),
+        _call("assets_list", "read-default-assets"),
+        _call("assets_list", "read-more-assets", offset=20),
+        _call("scenes_list", "next-batch"),
     ]
     model = FakeModel([
         AgentModelResponse(tool_calls=calls),
@@ -82,25 +100,140 @@ async def test_independent_reads_overlap_and_messages_keep_requested_order() -> 
     ])
 
     async def tool(call: AgentToolCall, step: int) -> dict[str, Any]:
-        if call.call_id == "read-project":
-            async with asyncio.timeout(2):
-                await second_started.wait()
-        elif call.call_id == "read-shot":
-            second_started.set()
+        if step <= 3:
+            assert progress == [1, 2, 3]
+            await ready.wait()
+            if step < 3:
+                await release[step - 1].wait()
+            if step > 1:
+                release[step - 2].set()
         else:
-            assert completion_order == ["read-shot", "read-project"]
+            assert completion_order == [
+                "read-more-assets", "read-default-assets", "read-project",
+            ]
         completion_order.append(call.call_id)
         return {"call_id": call.call_id, "ok": True, "data": {}}
 
     harness = DirectorAgentHarness(
         checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+        parallel_reads=frozenset(call.name for call in calls), stream=Stream(),
+    )
+    async with asyncio.timeout(3):
+        state = await harness.run(messages=_inputs(), checkpoint_key="parallel-read-order")
+    assert state["stop_reason"] == "completed"
+    assert progress == [1, 2, 3, -1, -2, -3, 4, -4]
+    assert [m.tool_call_id for m in model.inputs[1] if m.role == "tool"] == [
+        call.call_id for call in calls
+    ]
+
+
+@pytest.mark.parametrize(("name", "earlier", "last", "tail"), [
+    ("assets_list", {"offset": 2, "limit": 1}, "shot_prompt_propose", {}),
+    ("assets_list", {"offset": 2, "limit": 1}, "history_search", {}),
+    ("assets_list", {"offset": 2, "limit": 1}, "assets_list", {"limit": 1, "offset": 2}),
+    ("assets_list", {}, "assets_list", {"limit": 20, "offset": 0}),
+    ("assets_list", {"limit": 20, "offset": 0}, "assets_list", {}),
+    ("asset_get", {"asset_id": "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"},
+     "asset_get", {"asset_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
+    ("assets_list", {}, "assets_list", {"offset": -1}),
+])
+async def test_ineligible_message_keeps_even_leading_reads_serial(name, earlier, last, tail):
+    calls = [
+        _call("project_get", "first"), _call(name, "second", **earlier),
+        _call("scenes_list", "third"), _call(last, "fourth", **tail),
+    ]
+    model = FakeModel([AgentModelResponse(tool_calls=calls), AgentModelResponse(text="done")])
+    events = []
+
+    async def tool(call, step):
+        events.append(step)
+        await asyncio.sleep(0)
+        events.append(-step)
+        return {"call_id": call.call_id, "ok": True, "data": {}}
+
+    state = await DirectorAgentHarness(
+        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+        parallel_reads=frozenset(call.name for call in calls),
+    ).run(messages=_inputs(), checkpoint_key="mixed-batch")
+    assert state["stop_reason"] == "completed"
+    assert events == [1, -1, 2, -2, 3, -3, 4, -4]
+
+
+@pytest.mark.parametrize(("failure", "reason"), [
+    ("ToolPermissionDenied", "permission_denied"), ("ContextStale", "context_stale"),
+    ("guard", "cancelled"), ("halt", "context_stale"), ("deadline", "deadline_exceeded"),
+])
+async def test_parallel_halt_withholds_batch_and_accounts_for_tail(failure, reason):
+    calls = [
+        _call("project_get", "r0"), _call("scenes_list", "r1"), _call("assets_list", "r2"),
+        _call("shot_get", "r3", shot_id=str(UUID(int=1))),
+    ]
+    model = FakeModel([AgentModelResponse(tool_calls=calls)])
+    started = set()
+    clock = 0
+
+    async def guard():
+        if failure == "guard" and started:
+            raise AgentHalt("cancelled")
+
+    async def tool(call, step):
+        nonlocal clock
+        started.add(step)
+        if step == 2:
+            if failure == "halt":
+                raise AgentHalt("context_stale")
+            if failure == "deadline":
+                clock = 2
+            elif failure != "guard":
+                return {"ok": False, "error": {"code": failure}}
+        return {"ok": True, "data": {"text": "withheld-content"}}
+
+    state = await DirectorAgentHarness(
+        checkpointer=MemorySaver(), limits=AgentLimits(deadline_seconds=1), model=model,
+        tool=tool, guard=guard, parallel_reads=frozenset(call.name for call in calls),
+        clock=lambda: clock,
+    ).run(messages=_inputs(), checkpoint_key="halted-batch")
+    assert state["stop_reason"] == reason and len(model.inputs) == 1
+    assert started == {1, 2, 3} and state["tool_calls"] == 3
+    assert "withheld-content" not in json.dumps(state["messages"])
+    _paired(state["messages"])
+    receipts = [row for row in state["messages"] if row["role"] == "tool"]
+    assert [row["tool_call_id"] for row in receipts] == [call.call_id for call in calls]
+    assert [json.loads(row["content"])["execution_status"] for row in receipts] == [
+        "not_completed", "not_completed", "not_completed", "not_executed",
+    ]
+    assert state["halt_receipt"]["not_executed"] == 1
+    assert state["halt_receipt"]["not_completed"] == 3
+
+
+async def test_worker_cancellation_drains_parallel_reads_without_starting_tail():
+    calls = [
+        _call("project_get", "r0"), _call("scenes_list", "r1"), _call("assets_list", "r2"),
+        _call("shot_get", "r3", shot_id=str(UUID(int=1))),
+    ]
+    model = FakeModel([AgentModelResponse(tool_calls=calls)])
+    ready = asyncio.Event()
+    started, closed = set(), set()
+
+    async def tool(call, step):
+        started.add(step)
+        if len(started) == 3:
+            ready.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            closed.add(step)
+
+    harness = DirectorAgentHarness(
+        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
         parallel_reads=frozenset(call.name for call in calls),
     )
-    state = await harness.run(messages=_inputs(), checkpoint_key="parallel-read-order")
-    assert state["stop_reason"] == "completed"
-    assert [message.tool_call_id for message in model.inputs[1] if message.role == "tool"] == [
-        "read-project", "read-shot", "propose",
-    ]
+    async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+        worker = group.create_task(harness.run(messages=_inputs(), checkpoint_key="cancel"))
+        await ready.wait()
+        worker.cancel()
+    assert worker.cancelled() and started == closed == {1, 2, 3}
+    assert len(model.inputs) == 1
 
 
 def _inputs(content: str = "读取当前项目后回答。") -> list[AgentMessage]:
@@ -118,6 +251,56 @@ def test_only_versioned_reply_envelopes_extract_memory_and_bad_updates_keep_the_
         "memory_update": {"version": 1},
     }))
     assert invalid.answer == "The valid answer" and invalid.memory_status == "invalid"
+
+
+def _question_envelope(answer: str, options: object) -> str:
+    return json.dumps(
+        {"protocol": "dramaforge_reply_v1", "answer": answer, "question": {"options": options}},
+        ensure_ascii=False,
+    )
+
+
+async def test_closing_question_keeps_tappable_choices_and_a_tool_call_defers_it():
+    model = FakeModel([
+        AgentModelResponse(
+            text=_question_envelope("先读项目还是先读分集？", ["先读项目", "先读分集"]),
+            tool_calls=[_call("project_get", "read")],
+        ),
+        AgentModelResponse(
+            text=_question_envelope("结尾想要哪种处理？", [" 留下悬念 ", "明确收束"]),
+            stop_reason="end_turn",
+        ),
+    ])
+
+    async def tool(call, step):
+        return {"call_id": call.call_id, "ok": True, "data": {"name": "Old bridge"}}
+
+    harness = DirectorAgentHarness(
+        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+    )
+    state = await harness.run(messages=_inputs(), checkpoint_key="tappable-question")
+    assert state["stop_reason"] == "completed"
+    assert state["answer"] == "结尾想要哪种处理？"
+    # Only the closing answer is saved, so a choice the turn moved past is never offered.
+    assert state["question_options"] == ["留下悬念", "明确收束"]
+
+
+@pytest.mark.parametrize("options", [
+    None, [], ["只有一个"], ["相同", " 相同 "], ["a", "b", "c", "d", "e"], ["x" * 61, "y"],
+    ["可用", 2], ["", "可用"],
+])
+def test_unusable_choices_keep_the_question_as_a_plain_answer(options):
+    reply = parse_director_reply(_question_envelope("你想要哪一种？", options))
+    assert reply.answer == "你想要哪一种？" and reply.question is None
+    assert reply.memory_status == "missing"
+
+
+def test_a_stored_question_is_read_back_or_left_as_plain_text():
+    question = DirectorQuestion.model_validate({"options": ["留下悬念", "明确收束"]})
+    assert stored_question({"options": ["留下悬念", "明确收束"]}) == question
+    assert stored_question(None) is None
+    # A later writer may add keys; an older reader then shows the answer without buttons.
+    assert stored_question({"options": ["留下悬念"], "id": "q1"}) is None
 
 
 async def test_long_answer_fits_the_output_bytes_and_survives_checkpoint():

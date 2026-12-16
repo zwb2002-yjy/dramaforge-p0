@@ -895,6 +895,18 @@ export function ShotProductionActions({
     button.focus();
   }, [busy, scope]);
   useEffect(restorePreflightFocus, [restorePreflightFocus]);
+  // Escape during the opening transition can cancel both animation callbacks.
+  // Fall back to the committed dismissal, without stealing a later selection.
+  useEffect(() => {
+    const opener = preflightOpener.current;
+    if (preflightDrawer || opener?.phase !== "dismissing") return;
+    const frame = window.requestAnimationFrame(() => {
+      if (preflightOpener.current !== opener || opener.phase !== "dismissing") return;
+      opener.phase = "closed";
+      restorePreflightFocus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [preflightDrawer, restorePreflightFocus]);
   useEffect(
     () => () => {
       if (restoreRetry.current !== null) window.clearTimeout(restoreRetry.current);

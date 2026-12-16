@@ -268,9 +268,10 @@ async def formal_story_source_basis(
             attached.append(AgentSourceBasis(
                 origins=(origin.model_copy(update={"formal_read": ref}),),
             ))
-        if basis.library_refs or basis.asset_reads:
+        if basis.library_refs or basis.asset_reads or basis.material_reads:
             attached.append(AgentSourceBasis(
                 library_refs=basis.library_refs, asset_reads=basis.asset_reads,
+                material_reads=basis.material_reads,
             ))
     return merge_source_bases(*attached)
 

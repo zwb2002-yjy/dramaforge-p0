@@ -357,6 +357,15 @@ test("failed executions expand on demand and locate the shot without retrying", 
   const details = page.getByRole("region", { name: "失败执行详情" });
   await expect(details).toBeVisible();
   await expect(details).toContainText("不会自动重试");
+  await details.evaluate(async (section) => {
+    const collapse = section.closest(".ant-collapse");
+    if (!collapse) throw new Error("Production failures disclosure is missing.");
+    await Promise.all(
+      collapse
+        .getAnimations({ subtree: true })
+        .map((animation) => animation.finished.catch(() => undefined)),
+    );
+  });
   await rememberNavigation(page);
   await details.getByRole("link", { name: /查看镜头 1/ }).click();
   await expect(page).toHaveURL(

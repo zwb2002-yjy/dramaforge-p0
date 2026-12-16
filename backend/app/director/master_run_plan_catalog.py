@@ -638,16 +638,20 @@ class MasterRunPlanCatalog:
             source_facts = [
                 CompleteFilmSourceFact.model_validate({
                     "clip_id": clip["id"],
-                    "display_name": "原作正式素材",
+                    "role": "audio" if field == "audio_selection_snapshot" else "visual",
+                    "display_name": "已选音轨" if field == "audio_selection_snapshot"
+                    else "原作正式素材",
                     "media_kind": "video" if snapshot.get("kind") == "shot_formal" else None,
                     **snapshot,
                 })
                 for clip in cast(list[dict[str, object]], timeline["clips"])
-                if isinstance(snapshot := clip.get("selection_snapshot"), dict)
+                for field in ("selection_snapshot", "audio_selection_snapshot")
+                if isinstance(snapshot := clip.get(field), dict)
             ]
             frame = None
             first = next(
-                (source for source in source_facts if source.clip_id == "film-clip-1"), None,
+                (source for source in source_facts
+                 if source.clip_id == "film-clip-1" and source.role == "visual"), None,
             )
             if first is not None and first.width and first.height:
                 width = max(2, first.width // 2 * 2)

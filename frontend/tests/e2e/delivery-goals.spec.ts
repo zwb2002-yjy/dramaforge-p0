@@ -130,6 +130,7 @@ function filmEpisode(number: number, title: string, subtitle: string, generated:
       : [
           {
             clip_id: "film-clip-1",
+            role: "visual",
             artifact_id: `source-${number}`,
             artifact_hash: digest,
             media_kind: "image",

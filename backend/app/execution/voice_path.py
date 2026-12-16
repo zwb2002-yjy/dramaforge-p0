@@ -19,14 +19,22 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.work_scopes import select_node_run_scope
-from app.assets.voice import VoiceExecutionSpec
 from app.contracts.production_film import PlannedMediaSourceProof
 from app.execution.artifact_lineage import get_or_create_artifact
 from app.execution.branches import is_retired_experiment_run
 from app.execution.models import GraphNode, NodeRun, ProviderOperation
+from app.execution.production_source_use import persist_production_artifact
 from app.providers.voice_config import voice_identity
 from app.providers.voice_runtime import get_voice_adapter
 from app.shared.errors import AppError, ProviderTaskCancelledError, ValidationAppError
+from app.shared.production_source_evidence import (
+    MEDIA_CONTEXT_SOURCE_EVIDENCE,
+    PRODUCTION_SOURCE_GRANTS,
+    MediaContextSourceEvidence,
+    media_context_completion_evidence,
+    media_execution_hash,
+)
+from app.shared.voice import VoiceExecutionSpec
 from app.storage.minio_store import ObjectStore
 
 if TYPE_CHECKING:
@@ -100,8 +108,33 @@ async def execute_voice_node_run(
         )
     if operation is not None and spec.engine == "voice_model":
         raise ValidationAppError("VOICE_OPERATION_ALREADY_SUBMITTED")
-    if before_planned_dispatch is not None:
-        await before_planned_dispatch(session, run)
+    proof = await before_planned_dispatch(session, run) if before_planned_dispatch else None
+    context_fields: dict[str, object] = {}
+    if snapshot.get("planned_execution") is not None:
+        if proof is None or proof.node_run_id != run.id or (
+            proof.generation.voice_execution != spec or proof.generation.effective_prompt != prompt
+            or proof.scope.model_dump(mode="json") != snapshot.get("planned_execution")
+        ):
+            raise ValidationAppError("配音缺少当前已批准方案的执行依据。")
+        await proof.recheck()
+        identity = {"voice_execution": spec.model_dump(mode="json"), "prompt": prompt,
+                    "film_generation": snapshot.get("film_generation")}
+        context = MediaContextSourceEvidence(
+            plan_id=proof.scope.plan_id, plan_revision=proof.scope.plan_revision,
+            plan_hash=proof.scope.plan_hash, episode_number=proof.episode_number,
+            generation_key=proof.generation_key, node_run_id=run.id,
+            source_basis_hash=proof.source_basis_hash,
+            execution_identity_hash=media_execution_hash(identity),
+            egress=proof.generation.egress.model_dump(mode="json"),
+            sources=proof.generation.context_sources,
+        )
+        context_fields = {
+            MEDIA_CONTEXT_SOURCE_EVIDENCE: context.model_dump(mode="json", exclude_none=True),
+            PRODUCTION_SOURCE_GRANTS: [],
+        }
+        run.input_snapshot = {
+            **run.input_snapshot, **context_fields, "execution_identity": identity,
+        }
     if operation is None:
         from app.shared.runtime_admission import require_new_work
 
@@ -131,6 +164,9 @@ async def execute_voice_node_run(
             status="submission_started",
             request_summary={
                 "kind": "voice",
+                **context_fields,
+                **({"egress_admission": proof.generation.egress.model_dump(mode="json")}
+                   if proof else {}),
                 **(
                     {"egress": snapshot["egress"]}
                     if snapshot.get("asset_id") and snapshot.get("egress")
@@ -171,6 +207,8 @@ async def execute_voice_node_run(
 
     try:
         adapter = await get_voice_adapter(spec, session=session, project_id=run.project_id)
+        if proof is not None and before_planned_dispatch is not None:
+            await before_planned_dispatch(session, run)
     except AppError as exc:
         operation.status = "rejected"
         operation.error_code = exc.code
@@ -243,18 +281,21 @@ async def execute_voice_node_run(
         data=data,
         mime_type="audio/wav",
     )
-    artifact = await get_or_create_artifact(
-        session,
-        project_id=run.project_id,
-        artifact_type="audio",
-        object_key=stored.object_key,
-        content_hash=stored.content_hash,
-        mime_type=stored.mime_type,
-        byte_size=stored.byte_size,
-        produced_by_run_id=run.id,
-        allow_cross_run_reuse=True,
-        preserve_original_producer=spec.engine == "voice_model",
-    )
+    if proof is not None:
+        completion_context = media_context_completion_evidence(
+            run.input_snapshot, operation.request_summary, node_run_id=run.id,
+        )
+        artifact = await persist_production_artifact(
+            session, run=run, artifact_type="audio", stored=stored, grants=[],
+            context=completion_context,
+        )
+    else:
+        artifact = await get_or_create_artifact(
+            session, project_id=run.project_id, artifact_type="audio",
+            object_key=stored.object_key, content_hash=stored.content_hash,
+            mime_type=stored.mime_type, byte_size=stored.byte_size, produced_by_run_id=run.id,
+            allow_cross_run_reuse=True, preserve_original_producer=spec.engine == "voice_model",
+        )
     if (
         artifact.produced_by_run_id is None or artifact.storage_state != "available"
         or artifact.deleted_at is not None

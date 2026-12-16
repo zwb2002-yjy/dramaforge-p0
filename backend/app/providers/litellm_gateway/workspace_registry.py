@@ -103,7 +103,7 @@ async def workspace_model_registry(
                     "structured_json": True,
                     "tool_calling": True,
                     "tool_results": True,
-                    "parallel_calls": False,
+                    "parallel_calls": reference.parallel_calls,
                 }
             if reference.contract_profile == "chat_tools_vision_v1":
                 manifest.metadata["text_capabilities"]["image_input"] = True

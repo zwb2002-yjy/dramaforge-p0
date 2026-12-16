@@ -11,13 +11,13 @@ from app.access.models import Project, User, Workspace
 from app.assets.models import Asset, AssetVersion, AssetVersionReference
 from app.assets.public_asset_models import PublicAssetPublication, PublicAssetPublicationItem
 from app.assets.source_use import SourceUseService
-from app.assets.voice import VoiceExecutionSpec
 from app.config import clear_settings_cache, get_settings
 from app.events.models import EventLog, OutboxEvent
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.main import create_app
 from app.shared.db import get_session
 from app.shared.security import CSRF_HEADER, hash_password
+from app.shared.voice import VoiceExecutionSpec
 from pg_support import _async_url
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine

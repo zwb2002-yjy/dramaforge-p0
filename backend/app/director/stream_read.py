@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select
@@ -24,6 +24,14 @@ from app.shared.errors import NotFoundError
 TERMINAL = frozenset({"completed", "failed", "cancelled", "stale", "awaiting_user", "rejected"})
 
 
+class TurnStreamOperation(BaseModel):
+    """One of the newest operations of a running turn and how it ended."""
+
+    step: int = Field(ge=1)
+    tool_name: str
+    status: str
+
+
 class TurnStreamSnapshot(BaseModel):
     turn_id: UUID
     status: str
@@ -34,11 +42,22 @@ class TurnStreamSnapshot(BaseModel):
     transport_status: str | None
     citations: list[LibraryCitation]
     model_usage: DirectorUsageRead | None = None
+    operations: list[TurnStreamOperation] = Field(default_factory=list)
 
 
-async def _read_answer(scope: TurnStreamScope, settings: Settings) -> tuple[int, str | None]:
+def _operations(raw: str | None) -> list[TurnStreamOperation]:
+    """A projection that cannot be read leaves no history, never a failed snapshot."""
+    try:
+        return TypeAdapter(list[TurnStreamOperation]).validate_json(raw or "[]")
+    except ValidationError:
+        return []
+
+
+async def _read_answer(
+    scope: TurnStreamScope, settings: Settings,
+) -> tuple[int, str | None, list[TurnStreamOperation]]:
     if settings.app_env == "test":
-        return 0, None
+        return 0, None, []
     try:
         async with (
             asyncio.timeout(REDIS_DEADLINE_SECONDS),
@@ -46,8 +65,12 @@ async def _read_answer(scope: TurnStreamScope, settings: Settings) -> tuple[int,
         ):
             values = await redis.hgetall(scope.answer_key)
     except (RedisError, TimeoutError):
-        return 0, None
-    return int(values.get("sequence", 0)), values.get("text")
+        return 0, None, []
+    return (
+        int(values.get("sequence", 0)),
+        values.get("text"),
+        _operations(values.get("operations")),
+    )
 
 
 async def read_turn_stream_snapshot(
@@ -68,6 +91,7 @@ async def read_turn_stream_snapshot(
 
     sequence = 0
     text = None
+    operations: list[TurnStreamOperation] = []
     citations: list[LibraryCitation] = []
     if turn.status == "completed":
         assistant = await session.scalar(select(DirectorMessage).where(
@@ -86,7 +110,7 @@ async def read_turn_stream_snapshot(
             )
             citations = [LibraryCitation.model_validate(item) for item in stored_citations]
     elif turn.status not in TERMINAL:
-        sequence, text = await _read_answer(scope, settings)
+        sequence, text, operations = await _read_answer(scope, settings)
 
     raw_ids = turn.output_snapshot.get("proposal_ids")
     proposal_ids = []
@@ -110,5 +134,5 @@ async def read_turn_stream_snapshot(
     return TurnStreamSnapshot(
         turn_id=scope.turn_id, status=turn.status, sequence=sequence, text=text, message=message,
         proposal_ids=proposal_ids, transport_status=turn.transport_status, citations=citations,
-        model_usage=DirectorUsageRead.from_turn(turn),
+        model_usage=DirectorUsageRead.from_turn(turn), operations=operations,
     )

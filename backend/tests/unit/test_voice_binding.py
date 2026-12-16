@@ -5,16 +5,20 @@ from __future__ import annotations
 from datetime import date
 from uuid import uuid4
 
+import httpx
 import pytest
 from app.access.models import Project, User, Workspace
+from app.contracts.director_model_tools import ModelToolScope, VoiceCapabilitiesRead
+from app.director.agent_tools import ToolContext, ToolExecutor
+from app.production.model_tools import DirectorModelTools
 from app.providers.catalog_models import ModelCatalogEntry
 from app.providers.model_profiles.service import ProductionModelProfileService
 from app.providers.models import ProviderModelBinding
 from app.providers.voice_binding import resolve_voice_binding
 from app.providers.voice_config import voice_options_for_project
 from model_infra_fixture import seed_model_infra
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import event, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
 @pytest.fixture
@@ -161,3 +165,101 @@ async def test_voice_options_missing_and_unavailable(session, world):
     unavailable = await voice_options_for_project(session, project=world["project"])
     assert unavailable.status == "unavailable"
     assert unavailable.reason_code == "VOICE_BINDING_DISABLED"
+
+
+async def test_director_reads_voice_binding_through_scoped_tool_without_writes(
+    session, world, monkeypatch,
+):
+    binding = await _voice_binding(
+        session, world, schema={"voices": [{"id": "v1"}, {"id": "v2"}]},
+    )
+    profile = await _profile(session, world)
+    profile.voice_model_binding_id = binding.id
+    profile.voice_options = {"voice_id": "v2", "private_option": "private-value"}
+    await session.commit()
+    project = world["project"]
+    factory = async_sessionmaker(bind=session.bind, expire_on_commit=False)
+    executor = ToolExecutor(factory, model_tools=DirectorModelTools(factory))
+    context = ToolContext(
+        actor_id=world["user"].id, workspace_id=project.workspace_id,
+        project_id=project.id, scope_type="project", scope_entity_id=project.id,
+        turn_id=uuid4(), thread_id=uuid4(),
+        expected_versions={f"project:{project.id}": project.version},
+    )
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("voice capability reads must not use network or credentials")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", forbidden)
+    monkeypatch.setattr("app.security.credentials.read_credential_by_id", forbidden)
+    statements = []
+
+    def capture(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(session.bind.sync_engine, "before_cursor_execute", capture)
+    try:
+        result = await executor.execute(
+            name="voice_capabilities", arguments={}, call_id="voice-options", context=context,
+        )
+    finally:
+        event.remove(session.bind.sync_engine, "before_cursor_execute", capture)
+    assert result.ok, result.error
+    report = VoiceCapabilitiesRead.model_validate(result.data)
+    assert report.status == "configured"
+    assert report.binding_id == binding.id
+    assert report.model_id == binding.model_id
+    assert report.manifest_hash == binding.capability_manifest_hash
+    assert report.connection_revision_id is not None
+    assert report.default_voice == "v2" and report.voices == ["v1", "v2"]
+    assert not report.account_verified and not report.transport_verified
+    assert result.observed_versions == context.expected_versions
+    assert result.provenance["tool"] == "voice_capabilities"
+    assert "private-value" not in result.model_dump_json()
+    assert all(
+        sql.lstrip().split(" ", 1)[0].upper() not in {"INSERT", "UPDATE", "DELETE"}
+        for sql in statements
+    )
+    assert all("encrypted_provider_credentials" not in sql for sql in statements)
+
+    binding.enabled = False
+    await session.commit()
+    disabled = await executor.execute(
+        name="voice_capabilities", arguments={}, call_id="voice-disabled", context=context,
+    )
+    assert disabled.ok, disabled.error
+    assert disabled.data["status"] == "unavailable"
+    assert disabled.data["reason_code"] == "VOICE_BINDING_DISABLED"
+    assert disabled.data["voices"] == [] and disabled.data["default_voice"] is None
+
+    for changed, expected_code in (
+        ({"actor_id": uuid4()}, "ToolExecutionFailed"),
+        ({"workspace_id": uuid4()}, "ToolExecutionFailed"),
+        ({"expected_versions": {f"project:{project.id}": project.version + 1}}, "ContextStale"),
+    ):
+        denied = await executor.execute(
+            name="voice_capabilities", arguments={}, call_id="voice-denied",
+            context=context.model_copy(update=changed),
+        )
+        assert not denied.ok and denied.data is None
+        assert denied.error.code == expected_code
+
+    invalid = await executor.execute(
+        name="voice_capabilities", arguments={"binding_id": str(binding.id)},
+        call_id="voice-extra-input", context=context,
+    )
+    assert not invalid.ok and invalid.error.code == "ToolInputInvalid"
+
+
+async def test_director_voice_capabilities_preserve_missing_selection(session, world):
+    project = world["project"]
+    await session.commit()
+    factory = async_sessionmaker(bind=session.bind, expire_on_commit=False)
+    result = await DirectorModelTools(factory).inspect_voice(scope=ModelToolScope(
+        actor_id=world["user"].id, workspace_id=project.workspace_id,
+        project_id=project.id, scope_type="project", scope_entity_id=project.id,
+    ))
+    assert result.status == "missing"
+    assert result.binding_id is None and result.model_id is None
+    assert result.reason_code == "VOICE_BINDING_MISSING"
+    assert result.voices == [] and result.default_voice is None

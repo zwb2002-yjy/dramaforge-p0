@@ -7,7 +7,6 @@ from uuid import UUID, uuid4
 from app.access.guard import select_access_scope
 from app.access.models import Project, User
 from app.assets.models import Asset, AssetVersion, AssetVersionReference, Episode, Scene, Shot
-from app.assets.voice import VoiceExecutionSpec
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.delivery_graph import FINAL_FILM_NODE, delivery_graph
 from app.production.service import GraphService
@@ -21,6 +20,7 @@ from app.providers.models import (
     ProviderModelBinding,
 )
 from app.security.models import EncryptedProviderCredential
+from app.shared.voice import VoiceExecutionSpec
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 

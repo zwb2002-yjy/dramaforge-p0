@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -17,7 +18,7 @@ import pytest
 from app.access.egress_admission import AdmissionDecision
 from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
-from app.contracts.agent import AgentModelResponse, AgentToolCall
+from app.contracts.agent import AgentModelResponse, AgentToolCall, DirectorQuestion
 from app.director import text_admission, text_transport
 from app.director.agent_contracts import (
     AgentAcceptance,
@@ -1331,7 +1332,11 @@ def _selected_research_fixture(monkeypatch: pytest.MonkeyPatch):
         evidence = '{"body":"ORIGINAL-ATTACHMENT-BODY"}' if expected else None
         return basis, admission, evidence
 
-    async def authorizes(_session, *, project, actor_id, snapshot, resolution):
+    async def authorizes(
+        _session, *, project, actor_id, snapshot, resolution, current_submission=False,
+    ):
+        if current_submission:
+            assert snapshot["model"] == resolution
         assert snapshot["source_grants"] == grants
         state.rechecked_models.append(resolution["model_id"])
         if not state.allowed:
@@ -1987,6 +1992,125 @@ async def test_real_tool_result_reaches_model_and_answer_is_durable(
     assert [row["role"] for row in transcript["messages"]] == ["user", "assistant"]
 
 
+async def test_a_question_is_saved_with_its_answer_and_a_tapped_choice_is_an_ordinary_message(
+    agent_world: AgentWorld,
+) -> None:
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    asked = ScriptedModel(AgentModelResponse(text=json.dumps({
+        "protocol": "dramaforge_reply_v1", "answer": "第 3 集结尾想要哪种处理？",
+        "question": {"options": ["留下悬念", "明确收束", "保持原样，只加快节奏"]},
+    }, ensure_ascii=False)))
+    first = await submit(
+        world, thread.id, AgentRequest(content="帮我改第 3 集的结尾", request_key="ask-1"),
+        model=asked,
+    )
+    assert first.status == "completed"
+    question = DirectorQuestion.model_validate({
+        "options": ["留下悬念", "明确收束", "保持原样，只加快节奏"],
+    })
+    page = await world.service.read_thread(thread.id)
+    assert [(row["role"], row["question"]) for row in page["messages"]] == [
+        ("user", None), ("assistant", question),
+    ]
+    message_id = page["messages"][1]["id"]
+    for extra in ({"intent": "create_goal"}, {"memory_scope": "project"},
+                  {"resume_policy": "auto_on_checkpoint"}):
+        with pytest.raises(ValidationError):
+            AgentRequest(content="明确收束", request_key="unsafe",
+                         question_message_id=message_id, **extra)
+    for changes in ({"content": "确认生成"}, {"question_message_id": uuid4()},
+                    {"ui_context": {"selected_refs": [{"kind": "shot", "id": world.shot_id}]}},
+                    {"expected_versions": {f"shot:{world.shot_id}": 1}}):
+        data = {"content": "明确收束", "request_key": "invalid",
+                "question_message_id": message_id, **changes}
+        with pytest.raises(ConflictError, match="问题"):
+            await world.service.accept(thread.id, AgentRequest(**data), model=asked)
+    reply = AgentRequest(content="明确收束", request_key="answer-1", question_message_id=message_id)
+    model = ScriptedModel(AgentModelResponse(text="好的，按明确收束来改。"))
+    answered = await submit(world, thread.id, reply, model=model)
+    assert answered.status == "completed"
+    same, created = await world.service.accept(thread.id, reply, model=model)
+    assert not created and same.turn_id == answered.turn_id
+    with pytest.raises(ConflictError, match="问题"):
+        await world.service.accept(thread.id, reply.model_copy(update={"request_key": "again"}),
+                                   model=model)
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, answered.turn_id)
+        assert turn.master_run_id is None and turn.intent_snapshot["purpose"] == "discussion"
+        assert turn.intent_snapshot["tools"] and all(
+            tool["risk"] == "READ" for tool in turn.intent_snapshot["tools"]
+        )
+        assert len(model.calls) == 1
+    page = await world.service.read_thread(thread.id)
+    assert [(row["role"], row["content"], row["question"]) for row in page["messages"]] == [
+        ("user", "帮我改第 3 集的结尾", None),
+        ("assistant", "第 3 集结尾想要哪种处理？", question),
+        ("user", "明确收束", None),
+        ("assistant", "好的，按明确收束来改。", None),
+    ]
+    async with world.factory() as session:
+        stored = await session.get(DirectorMessage, page["messages"][1]["id"])
+        stored.metadata_json = {**stored.metadata_json, "question": {"options": ["只剩一项"]}}
+        await session.commit()
+    # Unreadable saved choices leave the plain answer instead of failing the whole thread.
+    assert (await world.service.read_thread(thread.id))["messages"][1]["question"] is None
+
+
+async def test_the_model_is_told_the_current_time_and_when_each_earlier_turn_happened(
+    agent_world: AgentWorld,
+) -> None:
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+
+    def time_context(model: ScriptedModel) -> dict[str, object]:
+        for message in model.calls[0]["messages"]:
+            if message.role != "system":
+                continue
+            try:
+                row = json.loads(message.content)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and "now" in row:
+                return row
+        raise AssertionError("the model was not told the current time")
+
+    first_model = ScriptedModel(AgentModelResponse(text="先保留悬念。"))
+    first = await submit(
+        world, thread.id, AgentRequest(content="结尾想要哪种处理？", request_key="time-1"),
+        model=first_model,
+    )
+    second_model = ScriptedModel(AgentModelResponse(text="按上周那版来。"))
+    second = await submit(
+        world, thread.id,
+        AgentRequest(content="就按下周聊的来", request_key="time-2", utc_offset_minutes=480),
+        model=second_model,
+    )
+    assert first.status == second.status == "completed"
+    opening = time_context(first_model)
+    assert "history_range" not in opening and "utc_offset_minutes" not in opening
+    later = time_context(second_model)
+    async with world.factory() as session:
+        first_turn = await session.get(DirectorTurn, first.turn_id)
+        second_turn = await session.get(DirectorTurn, second.turn_id)
+        started = first_turn.created_at.replace(tzinfo=first_turn.created_at.tzinfo or UTC)
+        frozen = second_turn.intent_snapshot["now"]
+    # The model reads the time frozen with its own request, and when the earlier turn happened.
+    assert later["now"] == frozen
+    assert datetime.fromisoformat(frozen).tzinfo == UTC
+    assert later["history_range"] == {
+        "oldest": started.astimezone(UTC).isoformat(),
+        "newest": started.astimezone(UTC).isoformat(),
+    }
+    # The user's clock is frozen with the request, so a relative date is read in their day.
+    assert later["utc_offset_minutes"] == 480
+    assert "utc_offset_minutes ahead of UTC" in later["time_instruction"]
+    # A client that reports no clock leaves every earlier request identity unchanged.
+    assert "utc_offset_minutes" not in AgentRequest(content="你好", request_key="k").hash_input()
+    with pytest.raises(ValidationError):
+        AgentRequest(content="你好", request_key="k", utc_offset_minutes=900)
+
+
 async def test_request_replay_does_not_resubmit_and_changed_payload_conflicts(
     agent_world: AgentWorld,
 ) -> None:
@@ -2337,7 +2461,7 @@ async def test_nonproposal_answer_survives_an_edit_after_checkpoint(
     async def changed_after_graph(
         turn_id, lease, reason, answer, *, checkpoint_ref=None,
         memory_update=None, memory_status="missing", memory_step=0, citation_chunk_ids=(),
-        halt_receipt=None,
+        question_options=(), halt_receipt=None,
     ):
         if reason == "completed":
             async with world.factory() as session:
@@ -2349,7 +2473,8 @@ async def test_nonproposal_answer_survives_an_edit_after_checkpoint(
         return await finish(
             turn_id, lease, reason, answer, checkpoint_ref=checkpoint_ref,
             memory_update=memory_update, memory_status=memory_status, memory_step=memory_step,
-            citation_chunk_ids=citation_chunk_ids, halt_receipt=halt_receipt,
+            citation_chunk_ids=citation_chunk_ids, question_options=question_options,
+            halt_receipt=halt_receipt,
         )
 
     monkeypatch.setattr(world.service._lifecycle, "finish", changed_after_graph)
@@ -3112,3 +3237,168 @@ async def test_composed_work_methods_persist_output_without_selected_styles(agen
     }
     assert saved.product.observed_versions[f"project:{world.service.project_id}"] == 1
     assert len(saved.result_hash) == 64 and len(saved.product.output_hash) == 64
+
+async def test_project_turns_follow_verified_scope_and_never_copy_parent_notes(agent_world):
+    world = agent_world
+    project = await world.service.open_thread(AgentThreadCreate())
+    async with world.factory.begin() as session:
+        shot = await session.get(Shot, world.shot_id)
+        scene = await session.get(Scene, shot.scene_id)
+        sibling = Shot(project_id=shot.project_id, scene_id=scene.id, shot_number=2,
+                       visual_description="Bridge at dusk")
+        other = Scene(episode_id=scene.episode_id, scene_number=2, location_name="Market",
+                      time_of_day="day")
+        session.add_all([sibling, other])
+    child = await world.service.open_thread(AgentThreadCreate(
+        scope_type="shot", scope_entity_id=shot.id,
+    ))
+    global_rule, scene_rule = "全片不要苦情结尾", "本场只听脚步声"
+    local_rule = "仅此镜破例加一声钟响"
+
+    async def discuss(key, target, quote=None, *, parent=project, **extra):
+        ui = {"episode_id": scene.episode_id, "selected_refs": [
+            {"kind": "shot" if isinstance(target, Shot) else "scene", "id": target.id},
+        ]} if target else None
+        model = ScriptedModel(_memory_reply("已记录", [
+            _note("constraint", "current_user", quote, **extra),
+        ]) if quote else AgentModelResponse(text="继续"))
+        result = await submit(world, parent.id, AgentRequest(
+            content=quote or "回看要求", request_key=key, ui_context=ui,
+        ), model=model)
+        assert result.status == "completed"
+        if quote:
+            assert result.memory_status == "updated"
+        return model
+
+    await discuss("global", shot, global_rule)
+    await discuss("scene", shot, scene_rule)
+    page = await world.service.read_thread(project.id)
+    first, second = page["memory"].items
+    assert (first.scope_entity_id, second.scope_entity_id) == (shot.project_id, scene.id)
+    await discuss("shot", shot, local_rule, exception_to=second.id)
+    for key, target, expected in (("sibling", sibling, [global_rule, scene_rule]),
+                                  ("away", other, [global_rule]),
+                                  ("back", shot, [global_rule, scene_rule, local_rule])):
+        model = await discuss(key, target)
+        assert [i["quotes"][0] for i in _visible_memory(model)["items"]] == expected
+        for excluded in {scene_rule, local_rule} - set(expected):
+            assert all(excluded not in m.content for m in model.calls[0]["messages"])
+    inherited = await discuss("child", None, "本镜采用逆光", parent=child)
+    assert {i["quotes"][0] for i in _visible_memory(inherited)["items"]} == {
+        global_rule, scene_rule, local_rule,
+    }
+    async with world.factory() as session:
+        stored = await session.scalar(select(DirectorMessage).where(
+            DirectorMessage.thread_id == child.id, DirectorMessage.role == "assistant",
+        ))
+        assert len(stored.metadata_json["conversation_memory"]["entries"]) == 1
+    pending = ScriptedModel(AgentModelResponse(text="不应再发送"))
+    acceptance = await accept_turn(world, child.id, AgentRequest(
+        content="请回看", request_key="before-forget",
+    ), model=pending)
+    forgotten = (await world.service.read_thread(project.id))["memory"].items[-1]
+    forget = "忘记钟声的例外"
+    result = await submit(world, project.id, AgentRequest(
+        content=forget, request_key="forget-bell", ui_context={"selected_refs": [
+            {"kind": "shot", "id": shot.id},
+        ]},
+    ), model=ScriptedModel(_memory_reply("已忘记", forget=[{
+        "item_id": forgotten.id, "evidence": {"source": "current_user", "quote": forget},
+    }])))
+    assert result.memory_status == "updated"
+    assert (await execute(world, acceptance, model=pending)).status == "stale"
+    assert not pending.calls
+    for index, (thread, target) in enumerate(((child, None), (project, shot))):
+        model = await discuss(f"forgotten-{index}", target, parent=thread)
+        assert all(local_rule not in m.content for m in model.calls[0]["messages"])
+        assert any(global_rule in m.content for m in model.calls[0]["messages"])
+
+@pytest.mark.parametrize("damage", ["overflow", "corrupt", "legacy"])
+async def test_untrusted_memory_never_reactivates_old_text(agent_world, damage):
+    from app.director.memory_records import _hash
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    original = "全片禁用旧地名红石桥"
+    first = await submit(world, thread.id, AgentRequest(content=original, request_key="old"),
+                         model=ScriptedModel(_memory_reply("已记录", [
+                             _note("constraint", "current_user", original),
+                         ])))
+    async with world.factory.begin() as session:
+        message = await session.get(DirectorMessage, first.assistant_message_id)
+        turn = await session.get(DirectorTurn, first.turn_id)
+        record = dict(message.metadata_json["conversation_memory"])
+        identity = record["entries"][0]["id"]
+        if damage == "overflow":
+            record["suppressed"] = {f"{uuid4()}:{'0' * 64}": [[0, 1]] for _ in range(128)}
+        elif damage == "legacy":
+            note = {k: v for k, v in record["entries"][0].items() if k not in {
+                "scope_type", "scope_entity_id", "source_thread_id", "independent_of_profile", "id",
+            }}
+            record["entries"] = [dict(note, id=_hash(note))]
+        message.metadata_json = {"conversation_memory": record}
+        turn.response_summary = {**turn.response_summary, "memory_update": {
+            **turn.response_summary["memory_update"], "record_hash": _hash(record),
+        }}
+    if damage != "legacy":
+        forgotten = await submit(world, thread.id, AgentRequest(
+            content="别再记这个了", request_key="forget",
+        ), model=ScriptedModel(_memory_reply("已忘记", forget=[{
+            "item_id": identity, "evidence": {"source": "current_user", "quote": "别再记这个了"},
+        }])))
+        assert forgotten.memory_status == "updated"
+        async with world.factory.begin() as session:
+            row = await session.get(DirectorMessage, forgotten.assistant_message_id)
+            if damage == "corrupt":
+                row.metadata_json = {}
+            else:
+                saved = row.metadata_json["conversation_memory"]
+                assert saved["historical_update_restricted"] and len(saved["suppressed"]) == 128
+    model = ScriptedModel(AgentModelResponse(tool_calls=[
+        AgentToolCall(name="history_search", call_id="search", arguments={"query": "红石桥"}),
+        AgentToolCall(name="director_history_read", call_id="range", arguments={}),
+    ]), AgentModelResponse(text="重新确认要求。"))
+    result = await submit(world, thread.id, AgentRequest(content="回看要求", request_key="after"),
+                          model=model)
+    assert result.status == "completed" and len(model.calls) == 2
+    assert all(original not in m.content for call in model.calls for m in call["messages"])
+    assert not _visible_memory(model)["items"]
+    transcript = await world.service.read_thread(thread.id)
+    assert transcript["messages"][0]["content"] == original
+    if damage == "legacy":
+        assert transcript["memory"].items[0].stale_reason == "scope_unconfirmed"
+    fresh = await submit(world, thread.id, AgentRequest(content=original, request_key="new"),
+                         model=ScriptedModel(_memory_reply("重新记住", [
+                             _note("constraint", "current_user", original),
+                         ])))
+    assert fresh.memory_status == "updated"
+    new_page = await world.service.read_thread(thread.id)
+    [current] = [note for note in new_page["memory"].items if note.status == "active"]
+    assert current.evidence_message_ids == [new_page["messages"][-2]["id"]]
+    assert current.id != identity
+
+
+async def test_memory_capacity_and_ambiguous_target_do_not_displace_rules(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    focus = {"selected_refs": [{"kind": "shot", "id": world.shot_id}]}
+    content = "改得轻松一点"
+    ambiguous = await submit(world, thread.id, AgentRequest(
+        content=content, request_key="incidental", ui_context=focus,
+    ), model=ScriptedModel(_memory_reply("收到", [_note("preference", "current_user", content)])))
+    assert ambiguous.memory_issue == "scope_unconfirmed"
+    explicit = await submit(world, thread.id, AgentRequest(
+        content=content, request_key="explicit", ui_context=focus, memory_scope="episode",
+    ), model=ScriptedModel(_memory_reply("收到", [_note("preference", "current_user", content)])))
+    assert explicit.memory_status == "updated"
+    long_quotes = [str(index) + "桥" * 1050 for index in range(3)]
+    over = await submit(world, thread.id, AgentRequest(
+        content="，".join(long_quotes), request_key="too-large", memory_scope="project",
+    ), model=ScriptedModel(_memory_reply("收到", [
+        _note("constraint", "current_user", quote) for quote in long_quotes
+    ])))
+    assert over.memory_status == "invalid" and over.memory_issue == "memory_budget_exceeded"
+    page = await world.service.read_thread(thread.id)
+    [entry] = page["memory"].items
+    assert entry.scope_type == "episode" and not entry.personal_skill_eligible
+    assert entry.quotes == [content]

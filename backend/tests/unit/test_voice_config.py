@@ -60,7 +60,7 @@ def test_voice_rate_is_bounded(rate: int) -> None:
 
 @pytest.mark.asyncio
 async def test_legacy_engines_are_read_only_and_never_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.assets.voice import VoiceExecutionSpec
+    from app.shared.voice import VoiceExecutionSpec
 
     legacy = VoiceExecutionSpec(engine="edge-tts", voice="v", engine_version="7.2.8")
     with pytest.raises(ProviderNotConfiguredError):

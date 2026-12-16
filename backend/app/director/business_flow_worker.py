@@ -59,6 +59,7 @@ ACTION_DEADLINE_SECONDS = 60
 _STALE_SCOPE_CODES = frozenset({
     "PLANNED_EXECUTION_STALE", "COMPLETE_FILM_PLAN_STALE", "COMPLETE_FILM_INPUT_CHANGED",
     "FLOW_PRODUCTION_LIMIT", "PLAN_FINGERPRINT_MISMATCH", "COMPILER_WIRE_CONFIRMATION_REQUIRED",
+    "COMPLETE_FILM_VOICE_DURATION_MISMATCH",
 })
 
 
@@ -216,7 +217,8 @@ async def _advance_complete_film(
                     )
                 if step.step_key == "adopt_media":
                     await require_film_production(film_production).require_selection(
-                        cast(dict[str, object], retained["technical_selection"]),
+                        cast(dict[str, object], retained.get("technical_selection")
+                             or retained["voice_selection"]),
                     )
                 receipt = {**retained, "retained": True}
             else:

@@ -34,7 +34,10 @@ from app.director.agent_harness import (
 )
 from app.director.agent_history import AgentHistory, HistorySearchInput, HistorySearchRead
 from app.director.agent_leases import AgentLease
+from app.director.agent_memory import include_memory_hits
+from app.director.agent_paging import PageFits
 from app.director.agent_sessions import AgentSessions
+from app.director.agent_source_basis import MaterialRead
 from app.director.agent_sources import (
     AgentSourceBasis,
     formal_story_source_basis,
@@ -61,6 +64,7 @@ from app.director.delivered_film import (
     delivered_film_stale,
 )
 from app.director.director_telemetry import observe_director_tool_denial
+from app.director.film_materials import require_film_materials_page
 from app.director.film_revision import (
     FilmPlanSectionInput,
     FilmPlanSectionRead,
@@ -72,12 +76,14 @@ from app.director.library_tools import (
     KnowledgeSearchInput,
     LibraryRead,
     LibraryRequest,
+    SearchWindow,
     read_library,
 )
 from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.master_runs import (
     MasterRunService,
 )
+from app.director.text_admission import director_egress_decision
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
@@ -201,6 +207,16 @@ class ProposalBridge:
                 raise AgentHalt("tool_contract_changed") from exc
             spec = next((item for item in specs if item.name == call.name), None)
             skill_snapshot = turn.intent_snapshot.get("skills")
+            if call.name == "film_materials_list" and spec is not None:
+                decision = await director_egress_decision(
+                    session, project=await self._sessions.reader(session).project(),
+                    resolution=dict(turn.model_resolution),
+                )
+                if not decision.allowed:
+                    raise AgentHalt("context_stale")
+                context = context.model_copy(update={
+                    "external_materials": decision.processing_location != "local",
+                })
             if (
                 lease.runtime is not None
                 and turn.master_run_id is not None
@@ -485,13 +501,14 @@ class ProposalBridge:
             max_turn_groups: int,
             offset_groups: int,
             search: HistorySearchInput | None = None,
+            collect_sources: bool = True,
         ) -> AgentHistory:
             nonlocal read_sources
             turn = await self._sessions.turn(session, context.turn_id)
             project = await self._sessions.reader(session).project()
             suppressed_messages: frozenset[UUID] = frozenset()
+            memory = await self._context.selected_memory(session, turn=turn, project=project)
             if search is not None:
-                memory = await self._context.selected_memory(session, turn=turn, project=project)
                 if memory.historical_update_restricted or memory.invalidated_reasons.get("record"):
                     raise ValidationAppError(
                         "Historical recall is unavailable for this conversation",
@@ -502,9 +519,16 @@ class ProposalBridge:
                 session, project=project, thread_id=context.thread_id,
                 model_resolution=dict(turn.model_resolution),
                 max_turn_groups=max_turn_groups, offset_groups=offset_groups, search=search,
-                suppressed_messages=suppressed_messages,
+                suppressed_messages=suppressed_messages, memory=memory,
             )
-            read_sources = history.source_basis
+            if search is not None:
+                history = await include_memory_hits(
+                    session, history=history, memory=memory, search=search,
+                )
+            if collect_sources:
+                read_sources = history.source_basis
+                if search is not None:
+                    read_sources = merge_source_bases(read_sources, memory.sources)
             return history
 
         async def read_execution_diagnostics(
@@ -560,12 +584,18 @@ class ProposalBridge:
             read_sources = result.source_basis
             return GoalFilmPlanRead(master_run_id=result.master_run_id, page=result.page)
 
+        search_window = SearchWindow()
+
         async def library_reader(
             session: AsyncSession, scope: ToolContext, request: LibraryRequest,
+            binding: str, fits: PageFits,
         ) -> LibraryRead:
             nonlocal read_sources
             query_sources = None
-            if (
+            if isinstance(request, KnowledgeSearchInput) and request.cursor:
+                turn = await self._sessions.turn(session, scope.turn_id, lock=False)
+                search_window.restore(turn, request.cursor)
+            elif (
                 isinstance(request, KnowledgeSearchInput) and request.scope != "institution"
                 and get_settings().litellm_embedding_location == "external"
             ):
@@ -575,7 +605,7 @@ class ProposalBridge:
             result, refs = await read_library(
                 session, actor_id=scope.actor_id, workspace_id=scope.workspace_id,
                 project_id=scope.project_id, request=request,
-                query_sources=query_sources,
+                query_sources=query_sources, scope=binding, fits=fits, search_window=search_window,
             )
             read_sources = merge_source_bases(
                 *(AgentSourceBasis(library_refs=(
@@ -632,6 +662,11 @@ class ProposalBridge:
                         )),
                     )
                     project = await self._sessions.reader(session).project()
+                    if call.name == "film_materials_list":
+                        await require_film_materials_page(
+                            session, project=project, actor_id=context.actor_id,
+                            data=read_result.data, external=context.external_materials,
+                        )
                     if story_refs is not None:
                         await require_formal_story_refs(
                             session, project=project, actor_id=self._sessions.actor_id,
@@ -649,10 +684,17 @@ class ProposalBridge:
                 result=read_result.model_dump(mode="json"),
                 latency_ms=int((perf_counter() - started_at) * 1000),
             )
+            if call.name == "film_materials_list" and receipt.get("ok") is True:
+                read_sources = merge_source_bases(read_sources, AgentSourceBasis(material_reads=(
+                    MaterialRead(origin_turn_id=turn.id, call_id=call.call_id,
+                                 result_hash=str(receipt["result_hash"])),
+                )))
             self._sources.remember_tool_sources(
                 turn, call_id=call.call_id, receipt=receipt, basis=read_sources,
                 story_refs=story_refs,
             )
+            if call.name == "knowledge_search" and receipt.get("ok") is True:
+                search_window.remember(turn, call.call_id, receipt)
         if call.name == "history_search" and read_result.ok:
             count = len(HistorySearchRead.model_validate(read_result.data).hits)
             DIRECTOR_HISTORY_SEARCHES_TOTAL.labels(result="hit" if count else "empty").inc()

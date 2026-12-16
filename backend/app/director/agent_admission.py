@@ -6,15 +6,18 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from pydantic import (
-    ValidationError,
-)
+from pydantic import ValidationError
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
+from app.contracts.agent import stored_question
 from app.contracts.delivered_film import DELIVERED_FILM_INPUT
-from app.director.agent_budget import frozen_input_limit, planned_context_bytes
+from app.director.agent_budget import (
+    frozen_input_limit,
+    frozen_tokens_per_byte,
+    planned_context_bytes,
+)
 from app.director.agent_contracts import (
     AgentAcceptance,
     AgentRequest,
@@ -22,12 +25,8 @@ from app.director.agent_contracts import (
     fingerprint,
     retry_candidate,
 )
-from app.director.agent_facts import (
-    goal_state_fact,
-)
-from app.director.agent_harness import (
-    AgentHalt,
-)
+from app.director.agent_facts import goal_state_fact
+from app.director.agent_harness import AgentHalt
 from app.director.agent_leases import recover_expired
 from app.director.agent_queue import (
     WAITING_PREDECESSOR,
@@ -35,9 +34,7 @@ from app.director.agent_queue import (
 )
 from app.director.agent_sessions import AgentSessions
 from app.director.assistant_models import DirectorMessage
-from app.director.film_revision import (
-    FilmRevisionBase,
-)
+from app.director.film_revision import FilmRevisionBase
 from app.director.invocation_models import DirectorInvocation
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import (
@@ -52,9 +49,7 @@ from app.director.personal_skill import PERSONAL_SKILL_VERSION
 from app.director.runtime.checkpoint_refs import read_reference
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.versions import AGENT_V2, engine_version
-from app.director.text_transport import (
-    ResolvedAgentTextModel,
-)
+from app.director.text_transport import ResolvedAgentTextModel
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import TERMINAL_TURN_STATUSES
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
@@ -76,6 +71,53 @@ def master_run_basis(run: DirectorMasterRun) -> dict[str, object]:
         "control_epoch": run.control_epoch,
         "plan_id": str(run.current_plan_id) if run.current_plan_id is not None else None,
     }
+
+
+def stale_question() -> ConflictError:
+    return ConflictError(
+        "问题或当前对象已变化，请查看最新对话。",
+        details={"code": "DIRECTOR_QUESTION_STALE", "request_accepted": False},
+    )
+
+
+async def _require_question(
+    session: AsyncSession, request: AgentRequest, latest: DirectorTurn | None,
+) -> DirectorTurn:
+    stale = stale_question()
+    if latest is None or latest.status != "completed":
+        raise stale
+    message = await session.scalar(select(DirectorMessage).where(
+        DirectorMessage.id == request.question_message_id,
+        DirectorMessage.thread_id == latest.thread_id,
+        DirectorMessage.project_id == latest.project_id,
+        DirectorMessage.turn_id == latest.id, DirectorMessage.ordinal == 1,
+        DirectorMessage.role == "assistant",
+    ))
+    question = stored_question(message.metadata_json.get("question")) if message else None
+    ui = request.ui_context.model_dump(mode="json") if request.ui_context else None
+    if (question is None or request.content not in question.options
+            or latest.intent_snapshot.get("ui_context") != ui
+            or latest.input_versions != request.expected_versions):
+        raise stale
+    # A damaged summary must not turn a sourced option into a source-free one.
+    sent = await session.scalar(select(DirectorInvocation.request_snapshot["source_basis"]).where(
+        DirectorInvocation.project_id == latest.project_id,
+        DirectorInvocation.turn_id == latest.id,
+        DirectorInvocation.invocation_key == f"agent:model:{latest.step_count}",
+        DirectorInvocation.status == "completed",
+        DirectorInvocation.intent_version == fingerprint(latest.intent_snapshot),
+    ))
+    if sent is None or sent != latest.response_summary.get("source_basis"):
+        raise stale
+    if latest.master_run_id is not None:
+        run = await session.get(DirectorMasterRun, latest.master_run_id)
+        if (run is None or run.project_id != latest.project_id or run.actor_id != latest.actor_id
+                or run.source_thread_id != latest.thread_id
+                or latest.intent_snapshot.get("goal_state") != goal_state_fact(run).model_dump(
+                    mode="json",
+                )):
+            raise stale
+    return latest
 
 
 class AgentAdmission:
@@ -191,7 +233,13 @@ class AgentAdmission:
                     },
                 )
             deferred = active is not None
-            discussion = request.purpose == "discussion" or (
+            question_turn = None
+            if request.question_message_id is not None:
+                question_turn = await _require_question(
+                    session, request, await session.scalar(tail_query),
+                )
+            discussion = request.question_message_id is not None or request.purpose == "discussion"
+            discussion = discussion or (
                 request.intent == "supplement"
                 and predecessor is not None
                 and predecessor.intent_snapshot.get("purpose") == "discussion"
@@ -222,8 +270,10 @@ class AgentAdmission:
                     request=request,
                     turn_id=turn_id,
                     deadline=None,
+                    admitted_at=admitted_at,
                     model=model,
                     discussion=discussion,
+                    question_turn=question_turn,
                 )
                 resolution = model.resolution
                 if (
@@ -245,6 +295,13 @@ class AgentAdmission:
                     retry_source.intent_snapshot.get("retry_origin_turn_id") or retry_source.id,
                 )
                 if can_resume_turn(retry_source):
+                    if retry_source.intent_snapshot.get("conversation_memory_selection") != (
+                        snapshot.get("conversation_memory_selection")
+                    ):
+                        raise ConflictError(
+                            "对话记忆已变化，请重新读取。",
+                            details={"code": "CONTEXT_STALE", "request_accepted": False},
+                        )
                     if retry_source.intent_snapshot.get(PERSONAL_SKILL_VERSION) != snapshot.get(
                         PERSONAL_SKILL_VERSION,
                     ):
@@ -263,6 +320,7 @@ class AgentAdmission:
             limits = request.limits.model_dump()
             limits["context_bytes"] = planned_context_bytes(
                 request.limits.context_bytes, frozen_input_limit(snapshot),
+                frozen_tokens_per_byte(snapshot),
             )
             turn = DirectorTurn(
                 id=turn_id,
@@ -296,6 +354,11 @@ class AgentAdmission:
                     **({"history_selection": history.audit} if history is not None else {}),
                 },
             )
+            if question_turn is not None:
+                try:
+                    await self._context.require_active_sources(session, turn=turn, project=project)
+                except (AgentHalt, AppError) as exc:
+                    raise stale_question() from exc
             session.add(turn)
             await session.flush()
             try:
@@ -490,6 +553,7 @@ class AgentAdmission:
             request=request,
             turn_id=turn.id,
             deadline=None,
+            admitted_at=turn.created_at,
             model=model,
             discussion=discussion,
         )
@@ -519,6 +583,7 @@ class AgentAdmission:
         limits = request.limits.model_dump()
         limits["context_bytes"] = planned_context_bytes(
             request.limits.context_bytes, frozen_input_limit(snapshot),
+            frozen_tokens_per_byte(snapshot),
         )
         turn.request_summary = {**turn.request_summary, "limits": limits}
         turn.response_summary = {**turn.response_summary, "history_selection": history.audit}

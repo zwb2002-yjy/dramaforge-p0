@@ -22,6 +22,8 @@ TOOL_ARGUMENTS = {
     "options": {"detail": "summary"},
 }
 FILM_MODEL = "institution-film-fixture"
+FIRST_USE_IDEA = "为本地家庭做一部元宵灯会宣传片。"
+FIRST_USE_REPLY = "可以从一家人沿河看灯的场景开始，先讨论适合家庭观众的叙事重点。"
 FILM_STILL = "N13 许可蓝色静图"
 FILM_MATERIALS = "film_materials_list"
 FILM_PROPOSE = "project_delivery_plan_propose"
@@ -305,6 +307,20 @@ class Handler(BaseHTTPRequestHandler):
             "usage": usage,
         })
 
+    def first_use_completion(self) -> None:
+        with LOCK:
+            FILM_EVENTS.append({
+                "kind": "text", "phase": "first-use-discussion", "path": self.path,
+                "model": FILM_MODEL, "episode_count": None,
+            })
+        self.respond(200, {
+            "id": "synthetic-first-use-discussion", "object": "chat.completion", "created": 1,
+            "model": FILM_MODEL, "choices": [{
+                "index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": FIRST_USE_REPLY},
+            }], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        })
+
     def film_completion(self, body: dict[str, Any]) -> None:
         phase = "invalid"
         count = None
@@ -312,6 +328,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.path != "/n13-film/v1/chat/completions" or body.get("model") != FILM_MODEL:
                 raise ValueError("Unexpected synthetic film request")
             messages = body["messages"]
+            if (
+                messages and messages[-1].get("role") == "user"
+                and messages[-1].get("content") == FIRST_USE_IDEA
+            ):
+                self.first_use_completion()
+                return
             tools = {item["function"]["name"] for item in body["tools"]}
             if not {FILM_MATERIALS, FILM_PROPOSE}.issubset(tools):
                 raise ValueError("Expected the current complete-film tool scope")
