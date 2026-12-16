@@ -438,7 +438,9 @@ class AgentAdmission:
             )
             session.add(message)
             await session.flush()
-            await self._bind_task_root(session, turn=turn, message=message, retry_source=retry_source)
+            await self._bind_task_root(
+                session, turn=turn, message=message, retry_source=retry_source,
+            )
             if not deferred:
                 await enqueue_agent_turn(session, turn, message)
             return self._sessions.acceptance_of(turn, message), True

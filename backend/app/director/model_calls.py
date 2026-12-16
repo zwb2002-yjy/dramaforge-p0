@@ -486,11 +486,17 @@ class AgentModelCalls:
             }
             version = turn.intent_snapshot.get("prompt_version")
             prompt = turn.intent_snapshot.get("prompt")
-            if "prompt" in turn.intent_snapshot and (
-                prompt != prompt_evidence() or not messages or messages[0].role != "system"
-                or messages[0].content != SYSTEM_INSTRUCTION
-            ):
-                raise AgentHalt("context_stale")
+            if "prompt" in turn.intent_snapshot:
+                # Continuation prepends a trusted checkpoint notice to the policy.
+                # Never accept a copy from dialogue or a tool result as the policy.
+                matches = 0
+                for message in messages:
+                    if message.role != "system":
+                        break
+                    if message.content == SYSTEM_INSTRUCTION:
+                        matches += 1
+                if prompt != prompt_evidence() or matches != 1:
+                    raise AgentHalt("context_stale")
             if isinstance(model, ResolvedAgentTextModel):
                 prepared_request = model.prepare_request(
                     messages=messages, tools=tools, images=images, history_images=history_images,

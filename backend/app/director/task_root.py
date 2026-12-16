@@ -25,7 +25,8 @@ _NEGATIVE_VERB = re.compile(
     r"不(?:要|做|拍|制作|再做|再拍|再制作)|取消|放弃|no longer(?: make)?", re.IGNORECASE,
 )
 _REPLACEMENT_VERB = re.compile(
-    r"改为|改成|改做|改(?=[\u4e00-\u9fff])|转为|转成|换成|switch to|change to|instead(?: of| make)?",
+    r"改为|改成|改做|改(?=[\u4e00-\u9fff])|转为|转成|换成|"
+    r"switch to|change to|instead(?: of| make)?",
     re.IGNORECASE,
 )
 
