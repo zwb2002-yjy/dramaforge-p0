@@ -129,6 +129,7 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
     if baseline:
         monkeypatch.setattr(context_assembler, "history_scan_groups", lambda *_: 4)
         monkeypatch.setattr(agent_memory, "memory_entry_versions", lambda versions, **_: versions)
+        monkeypatch.setattr(agent_memory, "thread_stability_allowed", lambda *_: False)
     async with world.factory() as session:
         shot = await session.get(Shot, world.shot_id)
         assert shot is not None
@@ -221,6 +222,12 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
                     for message in upstream.inputs[seen_before]
                 )
                 assert history_visible is not baseline
+            if accepted_ordinal == 12:
+                async with world.factory() as session:
+                    message = await session.get(DirectorMessage, result.assistant_message_id)
+                    [entry] = message.metadata_json["conversation_memory"]["entries"]
+                    assert entry["stability"] == ("scoped" if baseline else "thread")
+                    assert (f"shot:{world.shot_id}" in entry["observed_versions"]) is baseline
             if accepted_ordinal == 13:
                 prior = object_map(facts.memory.get("previous"))
                 assert prior["invalidated_items"] == int(baseline)

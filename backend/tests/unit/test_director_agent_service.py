@@ -1229,7 +1229,7 @@ async def test_soft_memory_requires_real_user_acceptance_not_silence(
         assert await session.scalar(select(func.count(NodeRun.id))) == 0
 
 
-@pytest.mark.parametrize("thread_scope", ["shot", "project"])
+@pytest.mark.parametrize("thread_scope", ["shot", "project", "project-without-expected"])
 async def test_soft_memory_version_change_fences_accepted_turn_before_model_call(
     agent_world, thread_scope,
 ):
@@ -1241,7 +1241,9 @@ async def test_soft_memory_version_change_fences_accepted_turn_before_model_call
     ui_context = {"selected_refs": [{"kind": "shot", "id": world.shot_id}]}
     remembered = await submit(world, thread.id, AgentRequest(
         content="这个镜头采用克制构图", request_key="memory-shot", ui_context=ui_context,
-        expected_versions={f"shot:{world.shot_id}": 1},
+        expected_versions=(
+            {} if thread_scope == "project-without-expected" else {f"shot:{world.shot_id}": 1}
+        ),
     ), model=ScriptedModel(_memory_reply("记下构图偏好。", [
         _note("preference", "current_user", "这个镜头采用克制构图"),
     ])))

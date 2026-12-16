@@ -120,11 +120,13 @@ async def select_memory(
     session: AsyncSession, *, project: Project, actor_id: UUID, thread_id: UUID,
     scope_type: str, scope_entity_id: UUID, model_resolution: dict[str, object] | None,
     preference_only: str | None = None, focus: MemoryFocus | None = None,
+    strict_versions: bool = False,
 ) -> MemorySelection:
     local = await read_local_record(
         session, project=project, actor_id=actor_id, thread_id=thread_id,
         scope_type=scope_type, scope_entity_id=scope_entity_id,
         model_resolution=model_resolution, preference_only=preference_only,
+        strict_versions=strict_versions,
     )
     # Reading the source thread for display or saving a skill never imports ancestors.
     if preference_only is not None:
@@ -146,7 +148,7 @@ async def select_memory(
             notes = await read_local_record(
                 session, project=project, actor_id=actor_id, thread_id=parent.id,
                 scope_type=parent.scope_type, scope_entity_id=parent.scope_entity_id,
-                model_resolution=model_resolution,
+                model_resolution=model_resolution, strict_versions=strict_versions,
             )
             inherited.extend(item for item in notes.entries if (
                 item.kind in _INHERITABLE_KINDS
@@ -243,7 +245,24 @@ class MemorySelectionCache:
         model_resolution: dict[str, object],
         focus: MemoryFocus | None = None,
     ) -> MemorySelection:
-        if (self.turn_id == turn_id and self.selection is not None and scope_type == "project"
+        turn = await session.get(DirectorTurn, turn_id)
+        assert turn is not None
+        snapshot = turn.intent_snapshot
+        strict_versions = bool(snapshot.get("question_message_id"))
+        # These versions were read at acceptance, not inferred from today's UI selection.
+        focus_versions = snapshot.get("memory_focus_versions")
+        if focus_versions is not None:
+            reader = AgentReadService(
+                session, actor_id=actor_id, workspace_id=project.workspace_id,
+                project_id=project.id,
+            )
+            if not isinstance(focus_versions, dict) or not await _versions_match(
+                session, reader=reader, versions=focus_versions,
+                project_id=project.id, profile_version=None, check_profile=False,
+            ):
+                raise ConflictError("Conversation focus changed", details={"code": "CONTEXT_STALE"})
+        if (not strict_versions and self.turn_id == turn_id
+                and self.selection is not None and scope_type == "project"
                 and not self.selection.sources.has_sources and self.selection.focus == focus
                 and not self.selection.stale_entries
                 and all(i.thread_stable for i in self.selection.entries)):
@@ -251,7 +270,7 @@ class MemorySelectionCache:
         selection = await select_memory(
             session, project=project, actor_id=actor_id, thread_id=thread_id,
             scope_type=scope_type, scope_entity_id=scope_entity_id,
-            model_resolution=model_resolution, focus=focus,
+            model_resolution=model_resolution, focus=focus, strict_versions=strict_versions,
         )
         self.turn_id, self.selection = turn_id, selection
         return selection
@@ -694,6 +713,8 @@ async def complete_memory(
             if (not scope or scope not in focus.path
                     or LEVELS.index(scope) < LEVELS.index(turn.scope_type)):
                 raise MemoryRejection("scope_unconfirmed")
+            if scope != "project" and f"{scope}:{focus.path[scope]}" not in versions:
+                raise MemoryRejection("observed_versions_invalid")
             rules = [
                 i for i in selected.entries if i.id in selected.inherited_ids or i.id in entries
             ]
@@ -784,7 +805,8 @@ async def complete_memory(
     )
     raw_record = record.model_dump(mode="json")
     recovery = MemoryRecovery(
-        parent_message_id=selected.message_id, parent_record_hash=selected.record_hash,
+        parent_message_id=selected.message_id,
+        parent_record_hash=selected.committed_record_hash or selected.record_hash,
         retained_ids=tuple(sorted({i.id for i in selected.owned} & entries.keys())),
     ).model_dump(mode="json")
     return MemoryUpdateResult(raw_record, {

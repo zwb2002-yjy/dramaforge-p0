@@ -218,12 +218,15 @@ class MemorySelection:
     suppression_order: tuple[str, ...] = ()
     history_before: datetime | None = None
     recovered_from: UUID | None = None
+    committed_record_hash: str | None = None
 
     @property
     def audit(self) -> dict[str, object]:
         return {
             "message_id": str(self.message_id) if self.message_id else None,
             "record_hash": self.record_hash,
+            **({"committed_record_hash": self.committed_record_hash}
+               if self.committed_record_hash else {}),
             "active_ids": [item.id for item in self.entries],
             **({"inherited_ids": sorted(self.inherited_ids)} if self.inherited_ids else {}),
             **({"focus": self.focus.model_dump(mode="json")} if self.focus else {}),
@@ -329,6 +332,9 @@ async def _turn_versions(session: AsyncSession, turn: DirectorTurn) -> dict[str,
     """Use the original admission and successful tool receipts, never today's row versions."""
     versions: dict[str, int] = {}
     _merge_versions(versions, turn.input_versions)
+    focus_versions = turn.intent_snapshot.get("memory_focus_versions")
+    if isinstance(focus_versions, dict):
+        _merge_versions(versions, focus_versions)
     creative = turn.intent_snapshot.get("creative_state")
     observed = creative.get("observed_versions") if isinstance(creative, dict) else None
     if isinstance(observed, dict):
@@ -468,7 +474,7 @@ def _record_message_id(message: DirectorMessage | None, turn: DirectorTurn) -> U
 async def read_local_record(
     session: AsyncSession, *, project: Project, actor_id: UUID, thread_id: UUID,
     scope_type: str, scope_entity_id: UUID, model_resolution: dict[str, object] | None,
-    preference_only: str | None = None,
+    preference_only: str | None = None, strict_versions: bool = False,
 ) -> MemorySelection:
     """Recover at most three predecessors, intersecting every intervening survivor audit."""
     # A successful update receipt still fences its predecessors if the message is lost.
@@ -495,6 +501,7 @@ async def read_local_record(
         model_resolution = dict(head_turn.model_resolution)
     summary = head_turn.response_summary.get("memory_update")
     forgotten = summary.get("forgotten") if isinstance(summary, dict) else None
+    committed_hash = summary.get("record_hash") if isinstance(summary, dict) else None
     head_id = _record_message_id(head, head_turn)
     digest = _hash(head.metadata_json.get(MEMORY_KEY) if head is not None
                    and isinstance(head.metadata_json, dict) else None)
@@ -515,7 +522,7 @@ async def read_local_record(
         metadata = message.metadata_json if message is not None else None
         raw = metadata.get(MEMORY_KEY) if isinstance(metadata, dict) else None
         try:
-            if (message is None or not isinstance(audit, dict)
+            if (message is None or not isinstance(audit, dict) or audit.get("status") != "updated"
                     or audit.get("record_hash") != _hash(raw)):
                 raise ValueError("memory digest changed")
             parsed = MemoryRecord.model_validate(raw)
@@ -557,7 +564,8 @@ async def read_local_record(
                 previous = audit.get("previous")
                 if (expected.parent_message_id is None or not isinstance(previous, dict)
                         or previous.get("message_id") != str(expected.parent_message_id)
-                        or previous.get("record_hash") != expected.parent_record_hash
+                        or previous.get("committed_record_hash", previous.get("record_hash"))
+                        != expected.parent_record_hash
                         or audit.get("message_id") != str(message_id)):
                     raise ValueError("unproven predecessor")
                 keep = set(expected.retained_ids)
@@ -568,6 +576,7 @@ async def read_local_record(
         return MemorySelection(
             head_id, digest, (), 1, historical_update_restricted=True,
             invalidated_reasons={"record": 1},
+            committed_record_hash=committed_hash if isinstance(committed_hash, str) else None,
         )
     reader = AgentReadService(
         session, actor_id=actor_id, workspace_id=project.workspace_id, project_id=project.id,
@@ -612,7 +621,7 @@ async def read_local_record(
             origin, item.scope_type, item.scope_entity_id,
         )
         # The explicitly saved personal skill uses its source's original version fence.
-        check_project_version = preference_only is not None or not thread_stable
+        check_project_version = strict_versions or preference_only is not None or not thread_stable
         version_key = _hash([item.observed_versions, item.profile_version,
                              item.independent_of_profile, check_project_version])
         if version_key not in version_checks:
@@ -657,7 +666,10 @@ async def read_local_record(
         if (not item.scope_type or not item.scope_entity_id or item.source_thread_id != thread_id):
             invalidate("scope_unconfirmed")
             stale.append(item)
-        elif version_checks[version_key]:
+        elif version_checks[version_key] and (
+            item.scope_type == "project"
+            or f"{item.scope_type}:{item.scope_entity_id}" in item.observed_versions
+        ):
             valid.append(item)
         else:
             invalidate("entity_or_profile_version")
@@ -669,6 +681,8 @@ async def read_local_record(
         owned=record.entries, answer_dependencies=answer_dependencies,
         suppression_order=record.suppression_order or (), history_before=record.history_before,
         recovered_from=recovered_from,
+        committed_record_hash=(committed_hash
+                               if recovered_from and isinstance(committed_hash, str) else None),
         stale_reasons={item.id: ("entity_or_profile_version" if item.scope_type
                                  else "scope_unconfirmed") for item in stale},
     )

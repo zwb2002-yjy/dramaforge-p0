@@ -197,9 +197,11 @@ class MemoryFocus(BaseModel):
 async def resolve_focus(
     reader: AgentReadService, *, project_id: UUID, scope_type: str, scope_entity_id: UUID,
     ui: AgentUIContext | None = None, requested: Scope | None = None,
+    observed_versions: dict[str, int] | None = None,
 ) -> MemoryFocus:
     path: dict[Scope, UUID] = {"project": project_id}
     numbers: dict[Scope, int] = {}
+    versions: dict[Scope, int] = {}
     refs = ui.selected_refs if ui else []
     shots = {ref.id for ref in refs if ref.kind == "shot"}
     scenes = {ref.id for ref in refs if ref.kind == "scene"}
@@ -211,22 +213,30 @@ async def resolve_focus(
     if len(shots) == 1:
         shot = await reader.shot(next(iter(shots)))
         path["shot"], numbers["shot"] = shot.id, shot.shot_number
+        versions["shot"] = shot.version
         if scenes and shot.scene_id not in scenes:
             raise ValidationAppError("镜头不属于当前场次，请重新选择。")
         scenes.add(shot.scene_id)
     if len(scenes) == 1:
         scene = await reader.scene(next(iter(scenes)))
         path["scene"], numbers["scene"] = scene.id, scene.scene_number
+        versions["scene"] = scene.version
         if episode_id and episode_id != scene.episode_id:
             raise ValidationAppError("场次不属于当前集，请重新选择。")
         episode_id = scene.episode_id
     if episode_id:
         episode = await reader.episode(episode_id)
         path["episode"], numbers["episode"] = episode.id, episode.episode_number
+        versions["episode"] = episode.version
     ambiguous = len(shots) > 1 or len(scenes) > 1
     if ambiguous:
         path.pop("shot", None)
         numbers.pop("shot", None)
     if requested and (requested not in path or LEVELS.index(requested) < LEVELS.index(scope_type)):
         raise ValidationAppError("请在对应对话中选择唯一的记忆对象。")
+    if observed_versions is not None:
+        observed_versions.update({
+            f"{scope}:{path[scope]}": version for scope, version in versions.items()
+            if scope in path
+        })
     return MemoryFocus(path=path, numbers=numbers, requested=requested, ambiguous=ambiguous)

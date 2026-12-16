@@ -276,15 +276,17 @@ class ContextAssembler:
             request.limits.context_bytes, input_limit, tokens_per_byte,
         )
         replay_vision = agent_binding_supports_images(model.resolution)
+        focus_versions: dict[str, int] = {}
         focus = await resolve_focus(
             reader, project_id=project.id, scope_type=thread.scope_type,
             scope_entity_id=thread.scope_entity_id, ui=request.ui_context,
-            requested=request.memory_scope,
+            requested=request.memory_scope, observed_versions=focus_versions,
         )
         memory = await select_memory(
             session, project=project, actor_id=self._sessions.actor_id, thread_id=thread_id,
             scope_type=thread.scope_type, scope_entity_id=thread.scope_entity_id,
             model_resolution=model.resolution, focus=focus,
+            strict_versions=request.question_message_id is not None,
         )
         try:
             history = await self.model_history(
@@ -329,6 +331,7 @@ class ContextAssembler:
             "history_selection": history.audit,
             **({"history_image_replay": True} if replay_vision else {}),
             "conversation_memory_selection": memory.audit,
+            **({"memory_focus_versions": focus_versions} if focus_versions else {}),
             "creative_state": creative_state,
             "project_intent": project_intent.model_dump(mode="json"),
             "director_ledger": ledger.model_dump(mode="json"),
