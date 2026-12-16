@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Literal
 from uuid import UUID
@@ -82,6 +83,11 @@ def _hash(value: object) -> str:
     return sha256(_json(value).encode()).hexdigest()
 
 
+def _utc(value: datetime) -> datetime:
+    """SQLite returns naive UTC while PostgreSQL returns an aware timestamp."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
 class _Frozen(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -114,6 +120,23 @@ class MemoryEntry(_Frozen):
     replaces: tuple[str, ...] = Field(default=(), exclude_if=lambda v: not v)
     exception_to: str | None = Field(default=None, exclude_if=lambda v: v is None)
     independent_of_profile: bool = Field(default=False, exclude_if=lambda v: not v)
+    # This is assigned by complete_memory from verified evidence; model output
+    # has no field with which to opt into the relaxed check.
+    stability: Literal["thread", "scoped"] | None = Field(
+        default=None, exclude_if=lambda v: v is None,
+    )
+
+    @property
+    def thread_stable(self) -> bool:
+        return (
+            self.stability == "thread"
+            and self.independent_of_profile
+            and self.kind in {"preference", "constraint", "rejection"}
+            and not self.sources.has_sources
+            and bool(self.scope_type and self.scope_entity_id and self.source_thread_id)
+            and all(root.role == "user" and root.turn_id == self.producer_turn_id
+                    for root in self.roots)
+        )
 
     def visible_note(self) -> dict[str, object]:
         return {
@@ -129,6 +152,13 @@ class MemoryEntry(_Frozen):
                 and all(root.role == "user" for root in self.roots))
 
 
+class MemoryRecovery(_Frozen):
+    version: Literal[1] = 1
+    parent_message_id: UUID | None
+    parent_record_hash: str | None
+    retained_ids: tuple[str, ...] = Field(max_length=16)
+
+
 class MemoryRecord(_Frozen):
     version: Literal[1] = 1
     project_id: UUID
@@ -139,6 +169,12 @@ class MemoryRecord(_Frozen):
     entries: tuple[MemoryEntry, ...] = Field(max_length=16)
     suppressed: dict[str, list[tuple[int, int]]] = Field(default_factory=dict, max_length=128)
     historical_update_restricted: bool = False
+    # New records carry explicit order; absent means a pre-change record.
+    suppression_order: tuple[str, ...] | None = Field(
+        default=None, max_length=128, exclude_if=lambda v: v is None,
+    )
+    # Only history at or before this UTC time is hidden by suppression overflow.
+    history_before: datetime | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class DirectorMemoryItemRead(BaseModel):
@@ -178,6 +214,9 @@ class MemorySelection:
     # Resolve these from the quoted answers' own frozen turns, including existing records.
     # This is a read projection only. Never copy parent notes into a child's record.
     answer_dependencies: dict[str, frozenset[str]] = field(default_factory=dict)
+    suppression_order: tuple[str, ...] = ()
+    history_before: datetime | None = None
+    recovered_from: UUID | None = None
 
     @property
     def audit(self) -> dict[str, object]:
@@ -189,6 +228,9 @@ class MemorySelection:
             **({"focus": self.focus.model_dump(mode="json")} if self.focus else {}),
             "invalidated_items": self.invalidated,
             "historical_update_restricted": self.historical_update_restricted,
+            **({"history_before": self.history_before.isoformat()}
+               if self.history_before else {}),
+            **({"recovered_from": str(self.recovered_from)} if self.recovered_from else {}),
             **({"stale_ids": [item.id for item in self.stale_entries]}
                if self.stale_entries else {}),
         }
@@ -197,9 +239,34 @@ class MemorySelection:
     def suppressed_message_ids(self) -> frozenset[UUID]:
         return frozenset(UUID(key.split(":", 1)[0]) for key in self.suppressed)
 
+    @property
+    def history_closed(self) -> bool:
+        return self.historical_update_restricted and self.history_before is None
+
+    def allows_task_root(self, turn: DirectorTurn) -> bool:
+        """Authorize a persisted root without requiring the current focus to match."""
+        root_message_id = getattr(turn, "task_root_message_id", None)
+        if root_message_id is None or self.history_closed or turn.id in self.hidden_turns:
+            return False
+        if (self.history_before is not None
+                and _utc(turn.created_at) <= _utc(self.history_before)):
+            return False
+        if root_message_id in self.suppressed_message_ids:
+            return False
+        update = turn.response_summary.get("memory_update")
+        return not (
+            isinstance(update, dict)
+            and update.get("status") == "invalid"
+            and update.get("reasons") in (
+                ["exception_unconfirmed"], ["replacement_unavailable"],
+            )
+        )
+
     def allows(self, turn: DirectorTurn) -> bool:
         """A mixed or revoked group is omitted as a whole, including its answer."""
-        if self.historical_update_restricted or turn.id in self.hidden_turns:
+        if (self.history_closed or turn.id in self.hidden_turns
+                or (self.history_before is not None
+                    and _utc(turn.created_at) <= _utc(self.history_before))):
             return False
         # The unresolved direction is still available to the user in the transcript.
         # Do not promote it to a later instruction through history or search.
@@ -290,6 +357,7 @@ async def _turn_versions(session: AsyncSession, turn: DirectorTurn) -> dict[str,
 async def _versions_match(
     session: AsyncSession, *, reader: AgentReadService, versions: Mapping[str, object],
     project_id: UUID, profile_version: int | None, check_profile: bool = True,
+    check_versions: bool = True,
 ) -> bool:
     if check_profile:
         profile = await session.scalar(select(ProjectCreativeProfile).where(
@@ -320,7 +388,7 @@ async def _versions_match(
                 return False
         except (AppError, ValueError):
             return False
-        if row is None or row.id != target or row.version != expected:
+        if row is None or row.id != target or (check_versions and row.version != expected):
             return False
     return True
 
@@ -365,7 +433,7 @@ async def read_local_record(
     scope_type: str, scope_entity_id: UUID, model_resolution: dict[str, object] | None,
     preference_only: str | None = None,
 ) -> MemorySelection:
-    """Inspect only the newest record; invalid or forgotten notes never revive an older one."""
+    """Recover at most three predecessors, intersecting every intervening survivor audit."""
     result = await session.execute(select(DirectorMessage, DirectorTurn).join(
         DirectorTurn, DirectorTurn.id == DirectorMessage.turn_id,
     ).where(
@@ -376,30 +444,80 @@ async def read_local_record(
         DirectorTurn.project_id == project.id, DirectorTurn.actor_id == actor_id,
         DirectorTurn.thread_id == thread_id, DirectorTurn.turn_kind == "agent",
         DirectorTurn.workspace_id == project.workspace_id, DirectorTurn.status == "completed",
-    ).order_by(DirectorTurn.created_at.desc(), DirectorTurn.id.desc()).limit(1))
-    latest = result.one_or_none()
-    if latest is None:
+    ).order_by(DirectorTurn.created_at.desc(), DirectorTurn.id.desc()).limit(4))
+    candidates = result.all()
+    if not candidates:
         return MemorySelection(None, None, ())
-    message, producer = latest
+    head, head_turn = candidates[0]
     if model_resolution is None:
-        model_resolution = dict(producer.model_resolution)
-    summary = producer.response_summary.get("memory_update")
+        model_resolution = dict(head_turn.model_resolution)
+    summary = head_turn.response_summary.get("memory_update")
     forgotten = summary.get("forgotten") if isinstance(summary, dict) else None
-    raw = message.metadata_json.get(MEMORY_KEY)
-    digest = _hash(raw)
-    try:
-        if not isinstance(summary, dict) or summary.get("record_hash") != digest:
-            raise ValueError("memory digest changed")
-        record = MemoryRecord.model_validate(raw)
-        for key in record.suppressed:
-            UUID(key.split(":", 1)[0])
-        actual_scope = (record.project_id, record.thread_id, record.actor_id,
-                        record.scope_type, record.scope_entity_id)
-        if actual_scope != (project.id, thread_id, actor_id, scope_type, scope_entity_id):
-            raise ValueError("memory scope changed")
-    except (ValidationError, ValueError):
+    digest = _hash(head.metadata_json.get(MEMORY_KEY))
+    retained: set[str] | None = None
+    expected: MemoryRecovery | None = None
+    record: MemoryRecord | None = None
+    recovered_from: UUID | None = None
+    for message, producer in candidates:
+        audit = producer.response_summary.get("memory_update")
+        if expected is not None and (
+            message.id != expected.parent_message_id or not isinstance(audit, dict)
+            or audit.get("record_hash") != expected.parent_record_hash
+        ):
+            break
+        raw = message.metadata_json.get(MEMORY_KEY)
+        try:
+            if not isinstance(audit, dict) or audit.get("record_hash") != _hash(raw):
+                raise ValueError("memory digest changed")
+            parsed = MemoryRecord.model_validate(raw)
+            for key, ranges in parsed.suppressed.items():
+                identity, separator, content_hash = key.partition(":")
+                UUID(identity)
+                if (not separator or len(content_hash) != 64
+                        or any(start < 0 or end <= start for start, end in ranges)):
+                    raise ValueError("invalid suppression")
+            if parsed.suppression_order is not None and (
+                len(set(parsed.suppression_order)) != len(parsed.suppression_order)
+                or set(parsed.suppression_order) != set(parsed.suppressed)
+            ):
+                raise ValueError("suppression order changed")
+            actual_scope = (parsed.project_id, parsed.thread_id, parsed.actor_id,
+                            parsed.scope_type, parsed.scope_entity_id)
+            if actual_scope != (project.id, thread_id, actor_id, scope_type, scope_entity_id):
+                raise ValueError("memory scope changed")
+            record = parsed
+            if retained is not None:
+                record = parsed.model_copy(update={
+                    "entries": tuple(i for i in parsed.entries if i.id in retained),
+                    "historical_update_restricted": True,
+                    # The head may have lost tombstones, so close its whole past.
+                    "history_before": _utc(head_turn.created_at),
+                })
+                recovered_from = message.id
+            break
+        except (ValidationError, ValueError):
+            # This server-written evidence is separate from the damaged payload.
+            # Retained IDs include removals of aliases sharing a forgotten quote.
+            try:
+                if not isinstance(audit, dict) or audit.get("status") != "updated":
+                    raise ValueError("missing update audit")
+                recovery = audit.get("recovery")
+                if audit.get("recovery_hash") != _hash(recovery):
+                    raise ValueError("recovery digest changed")
+                expected = MemoryRecovery.model_validate(recovery)
+                previous = audit.get("previous")
+                if (expected.parent_message_id is None or not isinstance(previous, dict)
+                        or previous.get("message_id") != str(expected.parent_message_id)
+                        or previous.get("record_hash") != expected.parent_record_hash
+                        or audit.get("message_id") != str(message.id)):
+                    raise ValueError("unproven predecessor")
+                keep = set(expected.retained_ids)
+                retained = keep if retained is None else retained & keep
+            except (ValidationError, ValueError):
+                break
+    if record is None:
         return MemorySelection(
-            message.id, digest, (), 1, historical_update_restricted=True,
+            head.id, digest, (), 1, historical_update_restricted=True,
             invalidated_reasons={"record": 1},
         )
     reader = AgentReadService(
@@ -407,7 +525,7 @@ async def read_local_record(
     )
     valid = []
     stale: list[MemoryEntry] = []
-    invalid: dict[str, int] = {}
+    invalid: dict[str, int] = {"record_recovered": 1} if recovered_from else {}
 
     def invalidate(reason: str) -> None:
         invalid[reason] = invalid.get(reason, 0) + 1
@@ -416,16 +534,16 @@ async def read_local_record(
     root_checks: dict[str, frozenset[str] | None] = {}
     answer_dependencies: dict[str, frozenset[str]] = {}
     source_checks: dict[str, bool] = {}
-    producers: dict[UUID, bool] = {}
+    producers: dict[UUID, DirectorTurn | None] = {}
     entries = record.entries if preference_only is None else tuple(
         item for item in record.entries
         if item.id == preference_only and item.personal_skill_eligible
     )
     for item in entries:
         if item.producer_invocation_id not in producers:
-            producers[item.producer_invocation_id] = bool(await session.scalar(
-                select(DirectorInvocation.id).join(
-                    DirectorTurn, DirectorTurn.id == DirectorInvocation.turn_id,
+            producers[item.producer_invocation_id] = await session.scalar(
+                select(DirectorTurn).join(
+                    DirectorInvocation, DirectorTurn.id == DirectorInvocation.turn_id,
                 ).where(
                     DirectorInvocation.id == item.producer_invocation_id,
                     DirectorInvocation.project_id == project.id,
@@ -434,19 +552,27 @@ async def read_local_record(
                     DirectorTurn.actor_id == actor_id, DirectorTurn.thread_id == thread_id,
                     DirectorTurn.status == "completed",
                 ),
-            ))
+            )
         if not producers[item.producer_invocation_id] or item.id != _hash(
             item.model_dump(mode="json", exclude={"id"}),
         ):
             invalidate("producer")
             continue
+        origin = producers[item.producer_invocation_id]
+        if item.stability == "thread" and (
+            not item.thread_stable or origin is None
+            or any(origin.intent_snapshot.get(key) for key in ("research", "vision"))
+        ):
+            invalidate("stability_unproven")
+            continue
         version_key = _hash([item.observed_versions, item.profile_version,
-                             item.independent_of_profile])
+                             item.independent_of_profile, item.thread_stable])
         if version_key not in version_checks:
             version_checks[version_key] = await _versions_match(
                 session, reader=reader, versions=item.observed_versions,
                 project_id=project.id, profile_version=item.profile_version,
                 check_profile=not item.independent_of_profile,
+                check_versions=not item.thread_stable,
             )
         roots_valid = True
         dependencies: set[str] = set()
@@ -488,10 +614,12 @@ async def read_local_record(
             invalidate("entity_or_profile_version")
             stale.append(item)
     return MemorySelection(
-        message.id, digest, tuple(valid), len(entries) - len(valid),
+        head.id, digest, tuple(valid), len(entries) - len(valid) + bool(recovered_from),
         record.suppressed, record.historical_update_restricted, invalid, tuple(stale),
         forgotten if type(forgotten) is int and 0 <= forgotten <= 16 else 0,
         owned=record.entries, answer_dependencies=answer_dependencies,
+        suppression_order=record.suppression_order or (), history_before=record.history_before,
+        recovered_from=recovered_from,
         stale_reasons={item.id: ("entity_or_profile_version" if item.scope_type
                                  else "scope_unconfirmed") for item in stale},
     )

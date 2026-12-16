@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -43,6 +44,7 @@ from app.director.memory_records import (
     MemoryAuditReason,
     MemoryEntry,
     MemoryRecord,
+    MemoryRecovery,
     MemoryRejection,
     MemoryRoot,
     MemorySelection,
@@ -50,6 +52,7 @@ from app.director.memory_records import (
     _json,
     _merge_versions,
     _turn_versions,
+    _utc,
     _versions_match,
     read_local_record,
 )
@@ -396,6 +399,45 @@ def memory_entry_versions(
     return versions
 
 
+async def _suppression_order(session: AsyncSession, selected: MemorySelection) -> list[str]:
+    if selected.suppression_order or not selected.suppressed:
+        return list(selected.suppression_order)
+    # Old JSONB maps have no insertion order. Recover a deterministic chronology
+    # from their original turns; unknown/deleted sources sort first.
+    times = {str(message_id): _utc(created) for message_id, created in (
+        await session.execute(select(DirectorMessage.id, DirectorTurn.created_at).join(
+            DirectorTurn, DirectorTurn.id == DirectorMessage.turn_id,
+        ).where(DirectorMessage.id.in_(selected.suppressed_message_ids)))
+    )}
+    return sorted(selected.suppressed, key=lambda key: (
+        times.get(key.split(":", 1)[0], datetime.min.replace(tzinfo=UTC)), key,
+    ))
+
+
+async def _trim_suppression(
+    session: AsyncSession, *, turn: DirectorTurn, suppressed: dict[str, list[tuple[int, int]]],
+    order: list[str], history_before: datetime | None,
+) -> datetime | None:
+    evicted = order[:-128]
+    if not evicted:
+        return history_before
+    for key in evicted:
+        message_id = UUID(key.split(":", 1)[0])
+        origin = await session.scalar(select(DirectorTurn).join(
+            DirectorMessage, DirectorMessage.turn_id == DirectorTurn.id,
+        ).where(
+            DirectorMessage.id == message_id, DirectorMessage.project_id == turn.project_id,
+            DirectorMessage.thread_id == turn.thread_id, DirectorTurn.actor_id == turn.actor_id,
+        ))
+        # A deleted/unproven root has no recoverable timestamp. Bound the entire
+        # existing past, while allowing independently evidenced future turns.
+        cutoff = _utc(origin.created_at if origin else turn.created_at)
+        history_before = max(_utc(history_before), cutoff) if history_before else cutoff
+        del suppressed[key]
+    del order[:-128]
+    return history_before
+
+
 def _discard_shared_quotes(entries: dict[str, MemoryEntry], removed: MemoryEntry) -> None:
     # A different label on the same quote cannot resurrect a forgotten rule.
     for identity, candidate in list(entries.items()):
@@ -547,7 +589,9 @@ async def complete_memory(
         entries = {item.id: item for item in selected.owned}
         writable = {i.id for i in (*selected.entries, *selected.stale_entries)} & entries.keys()
         suppressed = {key: list(value) for key, value in selected.suppressed.items()}
+        suppression_order = await _suppression_order(session, selected)
         restricted = selected.historical_update_restricted
+        history_before = selected.history_before
         sources = read_source_basis(turn.response_summary.get("source_basis"))
         versions = await _turn_versions(session, turn)
         if versions[f"project:{project.id}"] != project.version:
@@ -564,7 +608,7 @@ async def complete_memory(
                 forgotten.evidence.source, forgotten.evidence.quote, labels=labels, sent=sent,
             )
             forgotten_entry = entries.pop(forgotten.item_id)
-            _suppress(suppressed, forgotten_entry)
+            _suppress(suppressed, forgotten_entry, suppression_order)
             _discard_shared_quotes(entries, forgotten_entry)
         for item in update.items:
             entry_versions = dict(versions)
@@ -579,7 +623,7 @@ async def complete_memory(
                         raise MemoryRejection("root_turn_unavailable")
                     _merge_versions(entry_versions, prior.observed_versions)
                     entry_sources = merge_source_bases(entry_sources, prior.sources)
-                if restricted and source.source.startswith("h"):
+                if selected.history_closed and source.source.startswith("h"):
                     raise MemoryRejection("historical_update_restricted")
                 if any(start < root.start + len(root.quote) and end > root.start
                        for start, end in suppressed.get(_root_key(root), [])):
@@ -592,6 +636,9 @@ async def complete_memory(
                     ))
                     if origin is None:
                         raise MemoryRejection("root_turn_unavailable")
+                    if (source.source.startswith("h") and history_before is not None
+                            and _utc(origin.created_at) <= _utc(history_before)):
+                        raise MemoryRejection("historical_update_restricted")
                     observed = await _turn_versions(session, origin)
                     original_skills = origin.intent_snapshot.get("skills")
                     original_profile = (original_skills.get("profile_version")
@@ -664,7 +711,7 @@ async def complete_memory(
                     ],
                 )
                 old_entry = entries.pop(replaced)
-                _suppress(suppressed, old_entry)
+                _suppress(suppressed, old_entry, suppression_order)
                 _discard_shared_quotes(entries, old_entry)
             if any(old.kind == item.kind and old.roots == roots for old in entries.values()):
                 continue
@@ -684,8 +731,12 @@ async def complete_memory(
             }
             if (item.kind in {"preference", "constraint", "rejection"}
                     and not entry_sources.has_sources
-                    and all(r.turn_id == turn.id and r.role == "user" for r in roots)):
+                    and all(r.turn_id == turn.id and r.role == "user" for r in roots)
+                    and not any(turn.intent_snapshot.get(k) for k in ("research", "vision"))):
                 raw["independent_of_profile"] = True
+                raw["stability"] = "thread"
+            else:
+                raw["stability"] = "scoped"
             entry = MemoryEntry.model_validate({"id": _hash(raw), **raw})
             entries[entry.id] = entry
         if any(
@@ -696,8 +747,10 @@ async def complete_memory(
         ):
             raise MemoryRejection("exception_unconfirmed")
         if len(suppressed) > 128:
-            # Preserve all live notes while closing imports from old conversation history.
-            suppressed = dict(list(suppressed.items())[-128:])
+            history_before = await _trim_suppression(
+                session, turn=turn, suppressed=suppressed, order=suppression_order,
+                history_before=history_before,
+            )
             restricted = True
         if not _fits(tuple(entries.values())):
             raise MemoryRejection("memory_budget_exceeded")
@@ -706,6 +759,7 @@ async def complete_memory(
             scope_type=turn.scope_type, scope_entity_id=turn.scope_entity_id,
             entries=tuple(entries.values()),
             suppressed=suppressed, historical_update_restricted=restricted,
+            suppression_order=tuple(suppression_order), history_before=history_before,
         )
         if len(record.model_dump_json().encode()) > MAX_RECORD_BYTES:
             raise MemoryRejection("memory_budget_exceeded")
@@ -722,6 +776,10 @@ async def complete_memory(
         thread_id=turn.thread_id, model_resolution=dict(turn.model_resolution),
     )
     raw_record = record.model_dump(mode="json")
+    recovery = MemoryRecovery(
+        parent_message_id=selected.message_id, parent_record_hash=selected.record_hash,
+        retained_ids=tuple(sorted({i.id for i in selected.owned} & entries.keys())),
+    ).model_dump(mode="json")
     return MemoryUpdateResult(raw_record, {
         **audit, "status": "updated", "message_id": str(message.id),
         "record_hash": _hash(raw_record), "items": len(record.entries),
@@ -730,6 +788,7 @@ async def complete_memory(
             str(root.message_id) for item in record.entries for root in item.roots
         }),
         "producer_invocation_id": str(invocation.id),
+        "recovery": recovery, "recovery_hash": _hash(recovery),
     })
 
 
