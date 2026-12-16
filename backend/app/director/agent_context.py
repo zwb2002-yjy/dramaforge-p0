@@ -20,6 +20,7 @@ from app.director.decision_index import (
     DecisionIndex,
     DecisionIndexInvalid,
     build_decision_index,
+    reduce_optional_facts,
     split_task_root,
     system_payload,
 )
@@ -297,7 +298,7 @@ def _compaction_notice(
         **({"summarized_turns": summaries} if summaries else {}),
     }
     if task_root is not None and omitted + window_omissions > 0:
-        compaction["task_root"] = task_root
+        compaction["directory"] = {"task_root": task_root}
     return AgentMessage(
         role="system",
         content=_canonical_json(
@@ -318,7 +319,6 @@ def _director_directory(
     *,
     task_root: dict[str, str] | None = None,
     window_omissions: int = 0,
-    omit_optional: bool = False,
 ) -> DecisionIndex | None:
     try:
         return build_decision_index(
@@ -327,7 +327,6 @@ def _director_directory(
             prompt_version=DIRECTOR_PROMPT_VERSION,
             task_root=task_root,
             window_omissions=window_omissions,
-            omit_optional=omit_optional,
         )
     except DecisionIndexInvalid as exc:
         raise AgentContextInvalid(str(exc)) from exc
@@ -374,14 +373,28 @@ def _context_bucket_bytes(
             bucket = "history"
         else:
             bucket = "sources" if message.role == "tool" else "current"
-        buckets[bucket] += len(_canonical_json(message.model_dump(mode="json")).encode("utf-8"))
+        row = message.model_dump(mode="json")
+        size = len(_canonical_json(row).encode("utf-8"))
         facts = payload.get("recorded_facts")
-        if isinstance(facts, dict):
-            optional = {name: facts[name] for name in OPTIONAL_FACTS if name in facts}
-            if optional:
-                buckets["recorded_facts"] += len(_canonical_json(optional).encode("utf-8"))
-    buckets["tools_schema"] = len(_canonical_json(list(tools)).encode("utf-8"))
+        if isinstance(facts, dict) and any(name in facts for name in OPTIONAL_FACTS):
+            # Charge exactly the serialized bytes saved by dropping optional fields.
+            # The remaining message (including required facts) stays in its own bucket.
+            row["content"] = _canonical_json(payload)
+            canonical_size = len(_canonical_json(row).encode("utf-8"))
+            payload["recorded_facts"] = {
+                name: value for name, value in facts.items() if name not in OPTIONAL_FACTS
+            }
+            remainder = len(_canonical_json({**row, "content": _canonical_json(payload)}).encode(
+                "utf-8",
+            ))
+            optional_size = canonical_size - remainder
+            buckets["recorded_facts"] += optional_size
+            size -= optional_size
+        buckets[bucket] += size
+    buckets["tools_schema"] = len(_canonical_json(list(tools)).encode("utf-8")) if tools else 0
     buckets["framing"] = len('{"messages":[],"tools":}') + max(len(messages) - 1, 0)
+    if not tools:
+        buckets["framing"] += len("[]")
     return buckets
 
 
@@ -396,6 +409,7 @@ def fit_agent_context(
     tokens_per_byte: Fraction = DEFAULT_TOKENS_PER_BYTE,
     buckets: Mapping[str, int] | None = None,
     task_root: dict[str, str] | None = None,
+    omit_optional_facts: bool = False,
 ) -> AgentContext:
     """Fit a request, degrading optional facts before omitting complete turns.
 
@@ -482,16 +496,16 @@ def fit_agent_context(
         task_root=task_root,
         window_omissions=window_omissions,
     )
-    reduced = (
-        _director_directory(
-            prefix,
-            frozen_tools,
-            task_root=task_root,
-            window_omissions=window_omissions,
-            omit_optional=True,
-        )
-        if directory is not None
-        else None
+    optional_tiers: tuple[tuple[str, ...], ...] = (
+        ("pending_film_draft",),
+        ("pending_film_draft", "film_revision_bases"),
+        OPTIONAL_FACTS,
+    )
+    optional_tiers = (OPTIONAL_FACTS,) if omit_optional_facts else ((), *optional_tiers)
+    reduced_prefixes = [reduce_optional_facts(prefix, names) for names in optional_tiers]
+    directories = (
+        [directory.without_optional_facts(names) for names in optional_tiers]
+        if directory is not None else []
     )
     reasons = list(directory.reasons) if directory else []
     if window_omissions and "history_window" not in reasons:
@@ -503,56 +517,40 @@ def fit_agent_context(
         retained = [*(row for group in history[omitted:] for row in group), *current]
         effective_omitted = omitted + window_omissions
         candidates: list[tuple[list[AgentMessage], int, tuple[str, ...], bool]] = []
-        raw_messages = [*prefix, *retained]
-        raw_counts = _context_bucket_bytes(
-            raw_messages, frozen_tools, required_user_groups=required_user_groups,
-        )
-        raw_json = _canonical_json({
-            "messages": [message.model_dump(mode="json") for message in raw_messages],
-            "tools": frozen_tools,
-        })
-        raw_estimate = 4 + estimated_tokens(len(raw_json.encode("utf-8")), tokens_per_byte)
-        exceeded_buckets = [name for name, limit in caps.items() if raw_counts[name] > limit]
-        raw_byte_limit = len(raw_json.encode("utf-8")) > max_bytes
-        raw_token_limit = max_input_tokens is not None and raw_estimate > max_input_tokens
-        raw_exceeded = bool(exceeded_buckets) or raw_byte_limit or raw_token_limit
-        reasons.extend("bucket_" + name for name in exceeded_buckets)
-        if raw_byte_limit:
-            reasons.append("byte_limit")
-        if raw_token_limit:
-            reasons.append("estimated_input_limit")
-        if not effective_omitted and not raw_exceeded:
-            candidates.append((prefix, 0, (), False))
-        if reduced is not None and not effective_omitted and raw_exceeded:
-            candidates.append((reduced.prefix, 0, reduced.omitted_facts, reduced.ledger_reduced))
-        if directory is not None and effective_omitted:
-            for index in (directory, reduced):
-                if index is None:
+        seen: set[tuple[str, ...]] = set()
+        if not effective_omitted:
+            for reduced_prefix, removed in reduced_prefixes:
+                if removed not in seen:
+                    candidates.append((reduced_prefix, 0, removed, False))
+                    seen.add(removed)
+        elif directories:
+            for index in directories:
+                if index.omitted_facts in seen:
                     continue
+                seen.add(index.omitted_facts)
                 try:
                     notice = index.notice(omitted)
                 except DecisionIndexInvalid:
                     reasons.append("directory_limit")
                     continue
                 size = len(_canonical_json(notice.model_dump(mode="json")).encode("utf-8"))
-                candidates.append(
-                    (
-                        [*index.prefix, notice],
-                        size,
-                        index.omitted_facts,
-                        index.ledger_reduced,
+                candidates.append((
+                    [*index.prefix, notice], size, index.omitted_facts, index.ledger_reduced,
+                ))
+        else:
+            for reduced_prefix, removed in reduced_prefixes:
+                if removed in seen:
+                    continue
+                seen.add(removed)
+                for length in dict.fromkeys((min(4, omitted), min(1, omitted), 0)):
+                    notice = _compaction_notice(
+                        omitted,
+                        history[omitted - length : omitted],
+                        task_root=task_root,
+                        window_omissions=window_omissions,
                     )
-                )
-        elif effective_omitted:
-            for length in dict.fromkeys((min(4, omitted), 1, 0)):
-                notice = _compaction_notice(
-                    omitted,
-                    history[omitted - length : omitted],
-                    task_root=task_root,
-                    window_omissions=window_omissions,
-                )
-                size = len(_canonical_json(notice.model_dump(mode="json")).encode("utf-8"))
-                candidates.append(([*prefix, notice], size if task_root else 0, (), False))
+                    size = len(_canonical_json(notice.model_dump(mode="json")).encode("utf-8"))
+                    candidates.append(([*reduced_prefix, notice], size, removed, False))
         for instructions, directory_bytes, omitted_facts, ledger_reduced in candidates:
             projected_messages = [*instructions, *retained]
             request_json = _canonical_json(
@@ -650,6 +648,8 @@ def next_omission_after_limit(
             buckets=dict(projected.bucket_caps),
             task_root=projected.task_root,
             max_input_tokens=projected.max_input_tokens,
+            minimum_omitted_history_groups=projected.omitted_history_groups,
+            omit_optional_facts=True,
         )
     except AgentContextOverflow as exc:
         # Even dropping every history group cannot reach the target; the next
@@ -658,3 +658,29 @@ def next_omission_after_limit(
     except AgentContextInvalid:
         return fallback
     return max(fallback, refit.omitted_history_groups)
+
+
+def refit_without_optional_facts(projected: AgentContext) -> AgentContext | None:
+    """Build a smaller candidate at the same boundary for a fresh exact count."""
+    try:
+        candidate = fit_agent_context(
+            messages=projected.original_messages,
+            tools=projected.tools,
+            max_bytes=projected.request_bytes,
+            max_input_tokens=projected.max_input_tokens,
+            minimum_omitted_history_groups=projected.omitted_history_groups,
+            required_user_groups=projected.required_user_groups,
+            tokens_per_byte=projected.tokens_per_byte,
+            buckets=dict(projected.bucket_caps),
+            task_root=projected.task_root,
+            omit_optional_facts=True,
+        )
+    except AgentContextOverflow:
+        return None
+    if (
+        candidate.omitted_history_groups != projected.omitted_history_groups
+        or candidate.request_bytes >= projected.request_bytes
+        or candidate.omitted_facts == projected.omitted_facts
+    ):
+        return None
+    return candidate
