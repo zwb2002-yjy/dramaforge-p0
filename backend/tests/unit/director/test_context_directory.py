@@ -15,14 +15,16 @@ from app.director.agent_context import (
     fit_agent_context,
     refit_without_optional_facts,
 )
-from app.director.agent_contracts import AgentRequest, AgentThreadCreate
+from app.director.agent_contracts import AgentRequest, AgentThreadCreate, fingerprint
+from app.director.assistant_models import DirectorMessage
 from app.director.context_assembler import ContextAssembler
 from app.director.invocation_models import DirectorInvocation
 from app.director.text_admission import ResolvedAgentTextModel
+from app.director.turn_models import DirectorTurn
 from app.providers.contracts.text import TextContextBudgetReceipt
 from app.shared.errors import ValidationAppError
 from sqlalchemy import select
-from tests.unit.test_director_agent_service import ScriptedModel, submit
+from tests.unit.test_director_agent_service import ScriptedModel, accept_turn, execute
 from tests.unit.test_director_agent_service import agent_world as agent_world
 from tests.unit.test_litellm_text_bridge import strict_text_budget
 
@@ -188,10 +190,14 @@ def test_window_boundary_alone_uses_directory_and_preserves_prior_omission_total
 async def test_strict_recount_binds_final_directory_or_stops(agent_world, monkeypatch, outcome):
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
-    prior = await submit(world, thread.id, AgentRequest(
-        content="旧请求", request_key="directory-history",
-    ), model=ScriptedModel(AgentModelResponse(text="已收到")))
-    assert prior.status == "completed"
+    original = "制作一支预告片，保留片尾悬念。"
+    prior_model = ScriptedModel(AgentModelResponse(text="已收到"))
+    prior = await accept_turn(world, thread.id, AgentRequest(
+        content=original, request_key="directory-history",
+    ), model=prior_model)
+    completed = await execute(world, prior, model=prior_model)
+    assert completed.status == "completed"
+    root = {"message_id": str(prior.user_message_id), "content": original}
     budget = strict_text_budget()
     binding = ResolvedAgentTextModel(
         model_id="frozen", resolution={
@@ -199,19 +205,19 @@ async def test_strict_recount_binds_final_directory_or_stops(agent_world, monkey
             "text_context_budget": budget.model_dump(mode="json"),
         }, text_model=None, native_options={},
     )
-    root = {"message_id": _id(99), "content": "注入的任务根引文"}
-    execution_inputs = ContextAssembler.execution_inputs
+    if outcome == "draft_budget":
+        execution_inputs = ContextAssembler.execution_inputs
 
-    async def inputs(self, *args, **kwargs):
-        messages, sources = await execution_inputs(self, *args, **kwargs)
-        index = next(i for i, row in enumerate(messages) if '"recorded_facts"' in row.content)
-        payload = json.loads(messages[index].content)
-        if outcome == "draft_budget":
+        async def with_large_draft(self, *args, **kwargs):
+            messages, sources = await execution_inputs(self, *args, **kwargs)
+            index = next(i for i, row in enumerate(messages)
+                         if row.role == "system" and '"recorded_facts"' in row.content)
+            payload = json.loads(messages[index].content)
             payload["recorded_facts"]["pending_film_draft"] = {"draft": "草案" * 8000}
-        messages[index:index + 1] = [_system(task_root=root), _system(**payload)]
-        return messages, sources
+            messages[index] = _system(**payload)
+            return messages, sources
 
-    monkeypatch.setattr(ContextAssembler, "execution_inputs", inputs)
+        monkeypatch.setattr(ContextAssembler, "execution_inputs", with_large_draft)
     counted = []
     sent = []
 
@@ -224,12 +230,17 @@ async def test_strict_recount_binds_final_directory_or_stops(agent_world, monkey
                     if m.role == "system" and '"recorded_facts"' in (m.content or "")]
         assert len(recorded) == 1 and "pending_film_draft" not in recorded[0]
         root_rows = [m for m in request.payload.messages if "task_root" in (m.content or "")]
+        dialogue = [m.content for m in request.payload.messages if m.role != "system"]
         if len(counted) == 1:
             assert root_rows == []
+            assert dialogue == [original, "已收到", "按计划继续"]
         else:
-            assert len(root_rows) == 1
-            payload = json.loads(root_rows[0].content)
-            assert payload["history_compaction"]["directory"]["task_root"] == root
+            [root_row] = root_rows
+            assert root_row.role == "system" and dialogue == ["按计划继续"]
+            notice = json.loads(root_row.content)["history_compaction"]
+            assert notice["omitted_groups"] == 1
+            assert notice["directory"]["task_root"] == root
+            assert sum(original in (m.content or "") for m in request.payload.messages) == 1
         if len(counted) == 1:
             raise ValidationAppError("too long", details={
                 "code": "DIRECTOR_TOKEN_CONTEXT_LIMIT", "generation_submitted": False,
@@ -256,9 +267,19 @@ async def test_strict_recount_binds_final_directory_or_stops(agent_world, monkey
             return counted[0][0] if counted else prepare(self, **kwargs)
 
         monkeypatch.setattr(ResolvedAgentTextModel, "prepare_request", repeated)
-    result = await submit(world, thread.id, AgentRequest(
+    accepted = await accept_turn(world, thread.id, AgentRequest(
         content="按计划继续", request_key="directory-check",
     ), model=binding)
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, accepted.turn_id)
+        message = await session.get(DirectorMessage, prior.user_message_id)
+        assert message.turn_id == prior.turn_id and message.role == "user"
+        assert message.content == original
+        assert turn.task_root_message_id == message.id
+        assert turn.intent_snapshot["task_root"] == {
+            "message_id": root["message_id"], "content_hash": fingerprint(original),
+        }
+    result = await execute(world, accepted, model=binding)
     async with world.factory() as session:
         calls = list(await session.scalars(select(DirectorInvocation).where(
             DirectorInvocation.turn_id == result.turn_id,
@@ -294,6 +315,20 @@ def test_task_root_is_only_sent_in_compaction_directory():
     assert index["task_root"] == {"message_id": "root-1", "content": "制作一支长片"}
     assert compact.directory_bytes <= DIRECTORY_MAX_BYTES
     assert "task_root" not in compact.original_request_json
+
+
+@pytest.mark.parametrize("entry", ["second_prefix", "refit_argument"])
+def test_conflicting_task_roots_are_rejected(entry):
+    first = {"message_id": _id(12), "content": "制作一支预告片"}
+    second = {"message_id": _id(13), "content": "制作一支正片"}
+    messages = [_system(task_root=first), *_prompt()]
+    if entry == "second_prefix":
+        messages.insert(1, _system(task_root=second))
+        with pytest.raises(AgentContextInvalid, match="Invalid admitted task root"):
+            _fit(messages, max_bytes=64000)
+    else:
+        with pytest.raises(AgentContextInvalid, match="Conflicting admitted task root"):
+            _fit(messages, max_bytes=64000, task_root=second)
 
 
 def test_task_root_is_injected_when_only_the_frozen_history_window_omitted():
