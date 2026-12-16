@@ -537,7 +537,8 @@ class ContextAssembler:
         """Revalidate the original user quote independently of the history window."""
         empty = AgentSourceBasis()
         identity = turn.intent_snapshot.get("task_root")
-        if turn.task_root_message_id is None or not isinstance(identity, dict):
+        if (turn.thread_id is None or turn.task_root_message_id is None
+                or not isinstance(identity, dict)):
             return None, empty
         root = await session.scalar(select(DirectorMessage).where(
             DirectorMessage.id == turn.task_root_message_id,
