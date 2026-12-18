@@ -45,7 +45,7 @@ import {
 import { correctedBody, bodyText } from "./body";
 
 import { RevisionDetails } from "./ResearchContent";
-import { EventTimeComparison } from "./EventTimeComparison";
+import { ResearchComparison } from "./ResearchComparison";
 import { ResearchAnalysisPreview } from "./ResearchAnalysisPreview";
 import { ResearchDraftCard } from "./ResearchDraftCard";
 import { ResearchSynthesisActions } from "./ResearchSynthesisActions";
@@ -141,6 +141,8 @@ export function ResearchPanel({
       rev.result_id !== selected.id
     )
       return;
+    const discussionBody = { ...rev.body };
+    delete discussionBody.identity_review;
     attachToDirector({
       label: `研究版本 ${rev.number} · ${selected.current?.summary || "文化研究"}`,
       research_ref: {
@@ -155,7 +157,7 @@ export function ResearchPanel({
         }),
       },
       ...(excerpts && { excerptPreview: excerpts.preview }),
-      body: excerpts ? {} : rev.body,
+      body: excerpts ? {} : discussionBody,
       prompt,
     });
   }
@@ -430,20 +432,18 @@ export function ResearchPanel({
                 ]}
               />
               <RevisionDetails projectId={projectId} revision={currentRevision.data} />
-              {selected.kind === "event" && !selected.archived_at && (
-                <EventTimeComparison
-                  key={currentRevision.data.id}
-                  projectId={projectId}
-                  selected={selected}
-                  current={currentRevision.data}
-                  entries={results.data?.items ?? []}
-                  hasUnsavedCorrection={Boolean(correction.trim())}
-                  onSaved={() => {
-                    setNotice("已保留两条原文，并保存用户的年代判断。");
-                    refresh();
-                  }}
-                />
-              )}
+              <ResearchComparison
+                key={`comparison:${currentRevision.data.id}`}
+                projectId={projectId}
+                selected={selected}
+                current={currentRevision.data}
+                entries={results.data?.items ?? []}
+                hasUnsavedCorrection={Boolean(correction.trim()) || correct.isPending}
+                onSaved={(notice) => {
+                  setNotice(notice);
+                  refresh();
+                }}
+              />
               {attachToDirector &&
                 selected.current_revision_id === currentRevision.data.id &&
                 currentRevision.data.content_hash &&
@@ -516,6 +516,7 @@ export function ResearchPanel({
                   delete body.related_person_ids;
                   delete body.related_place_ids;
                   delete body.time_review;
+                  delete body.identity_review;
                   setPublication({
                     workspaceId,
                     kind: selected.kind as ResearchKind,

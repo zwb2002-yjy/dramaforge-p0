@@ -31,12 +31,37 @@ class SummaryBody(ResearchBodyBase):
     coverage_note: str = Field(default="", max_length=2_000)
 
 
+class ResearchEvidenceRef(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    revision_id: UUID
+    citation_id: UUID
+
+
+class IdentityReview(BaseModel):
+    """A human decision scoped to two fixed, still-separate person or place entries."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    evidence: tuple[ResearchEvidenceRef, ResearchEvidenceRef]
+    decision: Literal["different", "unknown"]
+
+    @model_validator(mode="after")
+    def distinct_revisions(self) -> Self:
+        if self.evidence[0].revision_id == self.evidence[1].revision_id:
+            raise ValueError("Compare two distinct research revisions")
+        return self
+
+
 class NamedBody(ResearchBodyBase):
-    """Person/place: a display name, optional aliases and a description."""
+    """Person/place: a display name, optional aliases and a private comparison."""
 
     display_name: str = Field(min_length=1, max_length=240)
     aliases: list[str] = Field(default_factory=list, max_length=50)
     description: str = Field(default="", max_length=8_000)
+    identity_review: IdentityReview | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 class TimePoint(BaseModel):
@@ -47,20 +72,13 @@ class TimePoint(BaseModel):
     end: str | None = Field(default=None, max_length=40)
 
 
-class EventTimeEvidence(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    revision_id: UUID
-    citation_id: UUID
-
-
 class EventTimeReview(BaseModel):
     """One human adjudication, private to the existing event revision."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     stage: Literal["first_build", "rebuild", "other"]
-    evidence: tuple[EventTimeEvidence, EventTimeEvidence]
+    evidence: tuple[ResearchEvidenceRef, ResearchEvidenceRef]
     choice: Literal["first", "second", "unknown"]
     year: str | None = Field(default=None, pattern=r"^[1-9][0-9]{3}$")
 
@@ -111,7 +129,7 @@ _BODIES: dict[str, type[ResearchBodyBase]] = {
 
 
 def validate_body(
-    kind: str, raw: object, *, allow_time_review: bool = False,
+    kind: str, raw: object, *, allow_time_review: bool = False, allow_identity_review: bool = False,
 ) -> dict[str, object]:
     """Validate one typed body and return its canonical JSON object."""
     if kind not in RESEARCH_KINDS:
@@ -129,12 +147,23 @@ def validate_body(
             "年代判断只能由用户在版本对照中保存",
             details={"code": "RESEARCH_TIME_REVIEW_USER_REQUIRED"},
         )
+    if (
+        isinstance(parsed, NamedBody)
+        and parsed.identity_review is not None
+        and not allow_identity_review
+    ):
+        raise ValidationAppError(
+            "身份对照只能由用户基于指定原文保存",
+            details={"code": "RESEARCH_IDENTITY_REVIEW_USER_REQUIRED"},
+        )
     return parsed.model_dump(mode="json")
 
 
 def research_text_projection(body: dict[str, object]) -> dict[str, object]:
     """Keep private comparison IDs out of both research text inputs and the search index."""
-    result = {key: value for key, value in body.items() if key != "time_review"}
+    result = {
+        key: value for key, value in body.items() if key not in {"time_review", "identity_review"}
+    }
     if isinstance(review := body.get("time_review"), dict):
         result["time_review"] = {
             "stage": review.get("stage"),
@@ -158,6 +187,8 @@ def claim_keys(kind: str, body: dict[str, object]) -> set[str]:
             keys.update(f"item:{index}" for index in range(len(items)))
     elif kind == "event":
         keys.add("time")
+    elif kind in {"person", "place"} and isinstance(body.get("identity_review"), dict):
+        keys.add("identity")
     return keys
 
 

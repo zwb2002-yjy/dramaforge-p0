@@ -163,6 +163,7 @@ async def read_project_excerpts(
         ).where(
             ResearchCitation.project_id == project.id,
             ResearchCitation.research_revision_id == research_revision_id,
+            ResearchCitation.claim_key != "identity",
         ))).tuples()
     }
     retrieval = PassageWindow(

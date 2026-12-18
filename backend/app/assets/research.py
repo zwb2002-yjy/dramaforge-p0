@@ -27,11 +27,13 @@ from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.research_bodies import (
     MAX_CITATIONS,
     EventTimeReview,
+    IdentityReview,
     TimePoint,
     claim_keys,
     content_hash,
     validate_body,
 )
+from app.assets.research_identity import current_identity_evidence
 from app.assets.research_models import (
     RESEARCH_KINDS,
     RESEARCH_VERIFICATIONS,
@@ -325,19 +327,20 @@ class ResearchService:
             )
 
     async def _citations_to_copy(
-        self, source_id: UUID, *, fixed_time_from: UUID | None = None,
+        self, source_id: UUID, *, fixed: tuple[UUID, str] | None = None,
     ) -> list[ResearchCitation]:
         revision = ResearchCitation.research_revision_id
         claim = ResearchCitation.claim_key
         selected: ColumnElement[bool] = revision == source_id
-        if fixed_time_from is not None:
-            selected = (selected & (claim != "time")) | (
-                (revision == fixed_time_from) & (claim == "time")
+        if fixed is not None:
+            fixed_revision, fixed_claim = fixed
+            selected = (selected & (claim != fixed_claim)) | (
+                (revision == fixed_revision) & (claim == fixed_claim)
             )
         citations = list(await self.session.scalars(
             select(ResearchCitation).where(ResearchCitation.project_id == self.project_id, selected)
         ))
-        if fixed_time_from is not None and len(citations) > MAX_CITATIONS:
+        if fixed is not None and len(citations) > MAX_CITATIONS:
             raise ValidationAppError("引用数超过上限")
         return citations
 
@@ -512,6 +515,56 @@ class ResearchService:
             raise ValidationAppError("引用数超过上限")
         return list(merged.values())
 
+    async def _identity_review(
+        self,
+        base: ResearchResultRevision,
+        kind: str,
+        body: dict[str, object],
+        citations: list[CitationInput],
+        verification: str,
+    ) -> tuple[list[CitationInput], str]:
+        previous = base.body.get("identity_review")
+        raw = body.get("identity_review", previous)
+        if raw is None:
+            return citations, verification
+        review = IdentityReview.model_validate(raw)
+        if raw == previous:
+            fixed = [
+                CitationInput(
+                    row.source_fragment_id, row.file_revision_id, row.claim_key,
+                    row.locator_override, row.quoted_text,
+                ) for row in await self.list_citations(base.id) if row.claim_key == "identity"
+            ]
+        else:
+            if verification != "user_asserted":
+                raise ValidationAppError(
+                    "同名对照必须由用户明确确认。",
+                    details={"code": "RESEARCH_IDENTITY_REVIEW_USER_REQUIRED"},
+                )
+            previous_prose = validate_body(kind, {
+                key: value for key, value in base.body.items() if key != "identity_review"
+            })
+            if {key: value for key, value in body.items() if key != "identity_review"} != (
+                previous_prose
+            ):
+                raise ResearchConflictError(
+                    "RESEARCH_IDENTITY_SAVE_TEXT_FIRST", "请先保存正文修正，再完成同名对照。",
+                )
+            views = await current_identity_evidence(self, base=base, kind=kind, review=review)
+            fixed = [
+                CitationInput(
+                    view.fragment.id, view.citation.file_revision_id, "identity",
+                    view.location_override()[0], view.citation.quoted_text,
+                ) for view in views
+            ]
+            # Adjudicating a comparison does not verify the rest of the research body.
+            verification = base.verification
+        body["identity_review"] = review.model_dump(mode="json")
+        sources = [cite for cite in citations if cite.claim_key != "identity"] + fixed
+        if len(sources) > MAX_CITATIONS:
+            raise ValidationAppError("引用数超过上限")
+        return sources, verification
+
     async def append_revision(
         self,
         result_id: UUID,
@@ -530,7 +583,9 @@ class ResearchService:
         await self._authorize()
         await self._lock_project()
         result = await self._result(result_id, lock=True)
-        canonical = validate_body(result.kind, body, allow_time_review=True)
+        canonical = validate_body(
+            result.kind, body, allow_time_review=True, allow_identity_review=True,
+        )
         request_hash = _request_hash(
             ["append", str(result_id), expected_version, str(base_revision_id),
              canonical, verification, _citation_payload(citations)]
@@ -543,10 +598,20 @@ class ResearchService:
             raise ResearchConflictError(
                 "RESEARCH_STALE_BASE", "The base revision is no longer current"
             )
-        if result.kind == "event" and result.current_revision_id is not None:
-            citations = await self._time_review(
-                await self._revision(result.current_revision_id), canonical, citations,
-                verification,
+        if result.current_revision_id is not None:
+            if result.kind == "event":
+                citations = await self._time_review(
+                    await self._revision(result.current_revision_id), canonical, citations,
+                    verification,
+                )
+            elif result.kind in {"person", "place"}:
+                citations, verification = await self._identity_review(
+                    await self._revision(result.current_revision_id), result.kind, canonical,
+                    citations, verification,
+                )
+        elif canonical.get("identity_review") is not None:
+            raise ResearchConflictError(
+                "RESEARCH_IDENTITY_STALE", "先保存原始条目，才能进行同名对照。",
             )
         revision = ResearchResultRevision(
             project_id=self.project_id,
@@ -623,23 +688,25 @@ class ResearchService:
                 "RESEARCH_CANDIDATE_STALE_BASE",
                 "候选不是根据当前研究版本生成的。历史仍可查看，请根据当前版本重新分析。",
             )
-        # A model may propose fresh prose, but changing a human's time judgment
-        # still requires the existing explicit comparison against current evidence.
+        # Adopting new prose never replaces a human evidence comparison.
         base = (
             await self._revision(base_revision_id)
-            if result.kind == "event" and base_revision_id is not None else None
+            if result.kind in {"event", "person", "place"} and base_revision_id is not None
+            else None
         )
-        fixed_time_from = None
+        fixed = None
         body, digest = candidate.body, candidate.content_hash
-        if base is not None and base.body.get("time_review") is not None:
-            body = validate_body(result.kind, {
-                **candidate.body,
-                "time": base.body.get("time"),
-                "time_review": base.body["time_review"],
-            }, allow_time_review=True)
-            digest = content_hash(body)
-            fixed_time_from = base.id
-        citations = await self._citations_to_copy(candidate.id, fixed_time_from=fixed_time_from)
+        claim = "time" if result.kind == "event" else "identity"
+        review_field = f"{claim}_review"
+        if base is not None and base.body.get(review_field) is not None:
+            payload = {**candidate.body, review_field: base.body[review_field]}
+            if claim == "time":
+                payload["time"] = base.body.get("time")
+            body = validate_body(
+                result.kind, payload, allow_time_review=True, allow_identity_review=True,
+            )
+            digest, fixed = content_hash(body), (base.id, claim)
+        citations = await self._citations_to_copy(candidate.id, fixed=fixed)
         revision = ResearchResultRevision(
             project_id=self.project_id,
             result_id=result.id,
@@ -647,7 +714,7 @@ class ResearchService:
             origin="accept",
             body=body,
             content_hash=digest,
-            verification="unverified" if fixed_time_from is not None else candidate.verification,
+            verification="unverified" if fixed is not None else candidate.verification,
             base_revision_id=result.current_revision_id,
             accepts_revision_id=candidate.id,
             applied_result_version=result.version + 1,

@@ -796,7 +796,10 @@ def _citation_read(view: CitationSourceView) -> CitationRead:
         file_revision_id=view.citation.file_revision_id,
         claim_key=view.citation.claim_key,
         locator_override=override,
-        quoted_text=view.citation.quoted_text,
+        quoted_text=(
+            view.citation.quoted_text
+            if view.source_available or view.citation.claim_key != "identity" else ""
+        ),
         source_available=view.source_available,
         extraction_method=view.fragment.extraction_method,
         limitations=limitations,

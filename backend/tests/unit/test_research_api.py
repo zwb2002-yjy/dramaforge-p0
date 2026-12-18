@@ -337,3 +337,93 @@ def test_analysis_reads_expose_manifest_and_results(api, monkeypatch):
         f"/api/v1/projects/{'0' * 8}-0000-0000-0000-000000000000/analyses/{analysis_id}"
     )
     assert missing.status_code == 404
+
+
+def test_http_identity_comparison_preserves_evidence_identity_after_detach(api, monkeypatch):
+    client, factory = api
+    store = InMemoryObjectStore()
+    monkeypatch.setattr(project_files, "get_object_store", lambda: store)
+    project = _project(client, _register(client), "Namesakes")
+    base = f"/api/v1/projects/{project}"
+    csrf = {CSRF_HEADER: _csrf(client)}
+    name = "林川"
+    originals = ("县志：北村林川是木匠。", "访谈：南村林川经营药铺。")
+    uploads = []
+    for index, original in enumerate(originals):
+        response = client.post(
+            f"{base}/files", headers=csrf, content=original.encode(),
+            params={"filename": f"原件{index}.txt", "request_key": f"source-{index}"},
+        )
+        assert response.status_code == 201, response.text
+        uploads.append(response.json())
+    assert asyncio.run(process_project_files(factory, store=store)) == {"processed": 2, "failed": 0}
+
+    def read(revision_id):
+        response = client.get(f"{base}/research-revisions/{revision_id}")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    records = []
+    citations = []
+    for index, (source, original) in enumerate(zip(uploads, originals, strict=True)):
+        current = client.get(f"{base}/files/{source['id']}").json()
+        fragments = client.get(
+            f"{base}/extractions/{current['current_extraction_id']}/fragments"
+        ).json()
+        citation = {
+            "file_revision_id": source["revision_id"],
+            "source_fragment_id": fragments["items"][0]["id"],
+            "quoted_text": original,
+        }
+        response = client.post(
+            f"{base}/research-results", headers=csrf, json={
+                "request_key": f"record-{index}", "kind": "person", "verification": "unverified",
+                "body": {"display_name": name}, "citations": [citation],
+            },
+        )
+        assert response.status_code == 201, response.text
+        citations.append(citation)
+        records.append(response.json())
+
+    first, second = [read(record["revision_id"]) for record in records]
+    decision = {
+        "decision": "different",
+        "evidence": [
+            {"revision_id": item["id"], "citation_id": item["citations"][0]["id"]}
+            for item in (first, second)
+        ],
+    }
+    result_path = f"{base}/research-results/{first['result_id']}"
+    response = client.post(
+        f"{result_path}/revisions", headers=csrf, json={
+            "request_key": "confirmed-namesakes", "expected_version": records[0]["result_version"],
+            "base_revision_id": first["id"], "verification": "user_asserted",
+            "body": {**first["body"], "identity_review": decision}, "citations": [citations[0]],
+        },
+    )
+    assert response.status_code == 201, response.text
+    saved = read(response.json()["revision_id"])
+    assert saved["body"]["identity_review"] == decision
+    assert saved["verification"] == "unverified"
+    assert {
+        item["quoted_text"] for item in saved["citations"] if item["claim_key"] == "identity"
+    } == set(originals)
+
+    detach = client.delete(
+        f"{base}/files/{uploads[1]['id']}", headers=csrf,
+        params={"expected_version": uploads[1]["content_version"]},
+    )
+    assert detach.status_code == 200, detach.text
+    historical = read(saved["id"])
+    assert historical["body"]["identity_review"] == decision
+    assert historical["content_hash"] == saved["content_hash"]
+    assert originals[1] not in str(historical)
+    [unavailable] = [item for item in historical["citations"] if not item["source_available"]]
+    assert unavailable["claim_key"] == "identity" and unavailable["quoted_text"] == ""
+    assert unavailable["file_revision_id"] == uploads[1]["revision_id"]
+    assert unavailable["locator"]["kind"] == "paragraph"
+    original_path = f"{base}/file-revisions/{uploads[1]['revision_id']}/original"
+    assert client.get(original_path).status_code == 404
+    assert client.get(f"{base}/research-results/{second['result_id']}").json()[
+        "current_revision_id"
+    ] == second["id"]

@@ -82,11 +82,13 @@ export function RevisionDetails({
   projectId: string;
   revision: ResearchRevisionRead;
 }) {
-  const { time_review: privateReview, ...content } = revision.body;
+  const { time_review: privateReview, identity_review: identity, ...content } = revision.body;
   const review =
     typeof privateReview === "object" && privateReview !== null
       ? (privateReview as { stage?: string; choice?: string; year?: string })
       : null;
+  const decision =
+    identity && typeof identity === "object" && "decision" in identity ? identity.decision : null;
   const phase = { first_build: "初建", rebuild: "复建", other: "其他明确事件" }[
     review?.stage as "first_build" | "rebuild" | "other"
   ];
@@ -104,15 +106,22 @@ export function RevisionDetails({
           {review.choice === "unknown" ? "人工判断：年份未知" : `人工选择：${review.year} 年`}
         </p>
       )}
+      {decision === "different" && <p>人工对照：不同身份，两个条目分别保留。</p>}
+      {decision === "unknown" && <p>人工对照：身份待确认，不合并条目。</p>}
       <ContentFields value={content} />
       {revision.citations.length ? (
         <ul aria-label="引用来源">
           {revision.citations.map((citation) => (
             <li key={citation.id}>
-              <q>{citation.quoted_text || "引用整段"}</q>
+              <q>
+                {citation.claim_key === "identity" && !citation.source_available
+                  ? "原文已不可用"
+                  : citation.quoted_text || "引用整段"}
+              </q>
               <span>
                 {" "}
                 · {citation.extraction_method}
+                {citation.claim_key === "identity" ? " · 同名对照依据" : ""}
                 {citation.source_available ? "" : " · 来源已不可用"}
               </span>
               <p>
