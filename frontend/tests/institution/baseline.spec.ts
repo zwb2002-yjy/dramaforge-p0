@@ -49,7 +49,7 @@ test("空项目配置导演模型后保留一句创意，显式重发一次并�
   test.setTimeout(90_000);
   const request = page.request;
   // The isolated API has no Proxy management key. Reuse the gateway bootstrap's
-  // ready synthetic connection in a new, unconfigured project.
+  // ready synthetic film model in a new, unconfigured project.
   const login = await request.post("/api/v1/auth/login", {
     data: { email: "n13-institution@example.com", password: "Synthetic-N13-journey-2026" },
   });
@@ -82,7 +82,7 @@ test("空项目配置导演模型后保留一句创意，显式重发一次并�
   const fixtureModel = "institution-film-fixture";
   async function read<T>(path: string): Promise<T> {
     const response = await request.get(path, {
-      headers: path.startsWith(root) ? scope : undefined,
+      headers: path.startsWith("/api/v1/") ? scope : undefined,
     });
     expect(response.ok(), `${path} returned ${response.status()}`).toBe(true);
     return response.json() as Promise<T>;
@@ -91,20 +91,36 @@ test("空项目配置导演模型后保留一句创意，显式重发一次并�
   const listed = await request.get(connectionsPath, { headers: scope });
   expect(listed.ok()).toBe(true);
   const connections: Schema["ConnectionRead"][] = await listed.json();
-  const connection = connections.find((item) => item.gateway_ref?.remote_model_id === fixtureModel);
-  if (!connection?.gateway_ref) throw new Error("Institution synthetic model was not provisioned");
-  expect(connection).toMatchObject({ enabled: true, gateway_ref: { state: "ready" } });
-  const { id: connectionId, connection_revision_id: connectionRevision } = connection;
-  const modelId = `litellm/${connectionId}/${connection.gateway_ref.alias}`;
-  async function setSyntheticConnectionEnabled(enabled: boolean) {
-    const response = await request.patch(`${connectionsPath}/${connectionId}`, {
+  function fixtureTextConnection(remoteModelId: string) {
+    const matching = connections.filter(
+      (item) => item.gateway_ref?.remote_model_id === remoteModelId,
+    );
+    expect(matching).toHaveLength(1);
+    const [connection] = matching;
+    if (!connection.gateway_ref) throw new Error("Institution synthetic text model has no gateway");
+    expect(connection).toMatchObject({
+      workspace_id: workspace.id,
+      provider_type: "litellm",
+      protocol_profile: "openai_chat_v1",
+      base_url: "http://institution-litellm-quality:4000",
+      enabled: true,
+      verification_status: "gateway_registered",
+      gateway_ref: { state: "ready" },
+    });
+    return { ...connection, gateway_ref: connection.gateway_ref };
+  }
+  const connection = fixtureTextConnection(fixtureModel);
+  const narrationDirector = fixtureTextConnection("institution-narration-director");
+  const modelId = `litellm/${connection.id}/${connection.gateway_ref.alias}`;
+  async function setSyntheticConnectionEnabled(target: Schema["ConnectionRead"], enabled: boolean) {
+    const response = await request.patch(`${connectionsPath}/${target.id}`, {
       headers: await writeHeaders(),
       data: { enabled },
     });
     expect(response.status(), await response.text()).toBe(200);
     expect(await response.json()).toMatchObject({
       enabled,
-      connection_revision_id: connectionRevision,
+      connection_revision_id: target.connection_revision_id,
     });
   }
   // This authorizes only the new project in the internal, fixture-only quality network.
@@ -140,11 +156,17 @@ test("空项目配置导演模型后保留一句创意，显式重发一次并�
   const draft = panel.getByRole("textbox", { name: "给导演的想法" });
   const send = panel.getByRole("button", { name: "发送给导演", exact: true });
   const upstreamBefore = await read<unknown[]>(`${upstream}/film-events`);
+  const narrationEvents = () => read<unknown>(`${upstream}/n13-narration/events`);
+  const narrationBefore = await narrationEvents();
   let threadPath: string;
-  // A sole ready workspace model resolves without a project binding. Disable it
-  // just for the refusal, restoring the shared fixture before editing the project.
+  // A sole ready workspace text model resolves without a project binding. Only
+  // withdraw these two synthetic text fixtures during the refusal, not speech.
   try {
-    await setSyntheticConnectionEnabled(false);
+    await setSyntheticConnectionEnabled(connection, false);
+    await setSyntheticConnectionEnabled(narrationDirector, false);
+    expect(await read<Schema["ModelRead"][]>("/api/v1/models?capability=text.generate")).toEqual(
+      [],
+    );
     await page.goto(projectPage);
     await draft.fill(idea);
     const sending = nextMessageResponse();
@@ -155,12 +177,25 @@ test("空项目配置导演模型后保留一句创意，显式重发一次并�
       details: { code: "MODEL_PROFILE_NO_AVAILABLE_MODEL", request_accepted: false },
     });
     threadPath = new URL(refusal.url()).pathname.replace(/\/messages$/, "");
+    const receipt = await request.get(`${threadPath}/requests`, {
+      headers: scope,
+      params: { request_key: refusal.request().postDataJSON().request_key },
+    });
+    expect(receipt.status()).toBe(404);
+    expect(await receipt.json()).toMatchObject({ details: { code: "AGENT_REQUEST_NOT_FOUND" } });
+    expect((await read<Schema["DirectorAgentThreadRead"]>(threadPath)).total).toBe(0);
+    expect(await read(`${upstream}/film-events`)).toEqual(upstreamBefore);
+    expect(await narrationEvents()).toEqual(narrationBefore);
     await expect(
       panel.getByRole("alert").filter({ hasText: "没有可用的导演文本模型" }),
     ).toBeVisible();
     await expect(draft).toHaveValue(idea);
   } finally {
-    await setSyntheticConnectionEnabled(true);
+    try {
+      await setSyntheticConnectionEnabled(narrationDirector, narrationDirector.enabled);
+    } finally {
+      await setSyntheticConnectionEnabled(connection, connection.enabled);
+    }
   }
 
   await panel.getByRole("link", { name: "配置项目模型" }).click();
@@ -239,6 +274,7 @@ test("空项目配置导演模型后保留一句创意，显式重发一次并�
       episode_count: null,
     },
   ]);
+  expect(await narrationEvents()).toEqual(narrationBefore);
   await expectNoExternalDispatch(request);
   expect(messages).toEqual([idea, idea]);
 });
