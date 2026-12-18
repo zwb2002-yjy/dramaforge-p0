@@ -32,8 +32,8 @@ from app.director.memory_audit import (
     MemoryRejection,
     MemoryUpdateResult,
     invalid_memory_audit,
-    memory_selection_matches,
 )
+from app.director.memory_audit import memory_selection_matches as memory_selection_matches
 from app.director.memory_intent import (
     SourceLabel,
     _explicit_acceptance,
