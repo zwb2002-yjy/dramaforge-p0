@@ -768,7 +768,9 @@ scenes/shots/media_defaults/formal_media）与`blockers`；纯读，不建Graph/
 可随同提交 `comparison`，其中 `options` 包含 2–4 个不同方向，每项填写 `direction`、`reason` 和
 `cultural_basis`，`selected_index` 从 0 开始。可选的 `source_message_id` 必须指向本项目项目级
 导演线程中的助手回复。两者随同一次版本校验保存并回读。普通方向写入清除旧的比较关联。
-故事生成使用已保存的 `direction` 作为上下文。
+故事生成使用已保存的 `direction` 作为上下文。可显式记录 `rejections:[{index,forbidden_phrases}]`；
+未选方向不是否决，选中项不能同时被否决。只有用户填入的具体禁用词句进入导演与编剧上下文，不发送其他备选正文。
+禁用词句随方向版本冻结，生成剧本若仍含其中的精确词句，拒绝形成新的故事/制作方案；文风等语义要求仍由用户审阅。
 
 ### 平台管理与单次选择
 

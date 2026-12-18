@@ -11,6 +11,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.creative_direction import direction_forbidden_phrases
 from app.access.models import Project
 from app.assets.vision_media import resolve_visual_source
 from app.contracts.agent import AgentMessage
@@ -270,11 +271,13 @@ class ContextAssembler:
             snapshot["question_source_basis"] = question_turn.response_summary["source_basis"]
         if profile is not None:
             direction = profile.strategy_snapshot.get("creative_direction")
+            forbidden = direction_forbidden_phrases(profile.strategy_snapshot)
             snapshot["confirmed_direction"] = {
                 "profile_id": str(profile.id),
                 "profile_version": profile.version,
                 "text": direction if isinstance(direction, str) and direction else None,
                 "source": "current_explicit_project_direction",
+                **({"forbidden_phrases": forbidden} if forbidden else {}),
             }
         if request.ui_context is not None:
             snapshot["ui_context"] = request.ui_context.model_dump(mode="json")

@@ -14871,6 +14871,8 @@ export interface components {
             selected_index: number;
             /** Source Message Id */
             source_message_id?: string | null;
+            /** Rejections */
+            rejections?: components["schemas"]["StoryDirectionRejection"][] | null;
         };
         /** StoryDirectionOption */
         StoryDirectionOption: {
@@ -14880,6 +14882,13 @@ export interface components {
             reason: string;
             /** Cultural Basis */
             cultural_basis: string;
+        };
+        /** StoryDirectionRejection */
+        StoryDirectionRejection: {
+            /** Index */
+            index: number;
+            /** Forbidden Phrases */
+            forbidden_phrases: string[];
         };
         /** StoryGenerationRequest */
         StoryGenerationRequest: {

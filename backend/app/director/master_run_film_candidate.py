@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.creative_direction import require_story_avoids
 from app.access.models import Project, User
 from app.contracts.delivered_film import (
     DELIVERED_FILM_INPUT,
@@ -386,6 +387,7 @@ class MasterRunFilmCandidate:
         delivered_media: dict[int, dict[str, DeliveredMediaBinding]] = {}
         original_plan = None
         original_film = None
+        previous: CompleteFilmPlanInput | None = None
         if delivered is not None:
             original_run, original_plan = await self._catalog.original_film_plan(
                 delivered.base, thread_id=run.source_thread_id,
@@ -558,6 +560,17 @@ class MasterRunFilmCandidate:
             carried[STORY_FLOW_KEY] = {"apply_story": story}
         if story_before is None and STORY_FLOW_KEY not in carried:
             await require_empty_story(self._session, self._project.id)
+
+        profile = inputs.get("creative_profile")
+        if isinstance(profile, dict) and profile.get("forbidden_phrases"):
+            phrases = cast(list[str], profile["forbidden_phrases"])
+            before = {
+                item.episode_number: item.story_markdown for item in previous.episodes
+            } if previous is not None else {}
+            if previous is not None or STORY_FLOW_KEY not in carried:
+                for episode in film.episodes:
+                    if episode.story_markdown != before.get(episode.episode_number):
+                        require_story_avoids(episode.story_markdown, phrases)
 
         new_calls = sum(
             "generate_media" not in carried.get(key, {}) for key in film_generation_keys(film)

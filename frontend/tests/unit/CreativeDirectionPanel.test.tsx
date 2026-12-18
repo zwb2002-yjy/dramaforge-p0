@@ -686,6 +686,18 @@ describe("CreativeDirectionPanel", () => {
                 id: "response",
                 role: "assistant",
                 content,
+                citations: [
+                  {
+                    doc_id: "fixed-knowledge",
+                    revision_id: "fixed-knowledge-version",
+                    scope: "institution",
+                    kind: "knowledge",
+                    chunk_id: "fixed-chunk",
+                    content_hash: "1".repeat(64),
+                    title: "合成访谈",
+                    locator: "第 3 段",
+                  },
+                ],
                 knowledge_ref: {
                   reference_id: "project-reference",
                   revision_id: "fixed-knowledge-version",
@@ -708,6 +720,12 @@ describe("CreativeDirectionPanel", () => {
       options[1].cultural_basis,
     );
     expect(screen.getByLabelText("创作方向")).toHaveValue("已有方向");
+    fireEvent.click(screen.getByRole("button", { name: "明确否决方向 1" }));
+    expect(screen.getByRole("button", { name: "选方向 2 为草稿" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("方向 1 · 禁用词句"), {
+      target: { value: "必去打卡" },
+    });
+    expect(screen.getByRole("button", { name: "选方向 1 为草稿" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "选方向 2 为草稿" }));
     expect(screen.getByLabelText("创作方向")).toHaveValue(options[1].direction);
     expect(posts).toEqual([]);
@@ -717,7 +735,12 @@ describe("CreativeDirectionPanel", () => {
         {
           expected_profile_version: 3,
           direction: options[1].direction,
-          comparison: { options, selected_index: 1, source_message_id: "response" },
+          comparison: {
+            options,
+            selected_index: 1,
+            source_message_id: "response",
+            rejections: [{ index: 0, forbidden_phrases: ["必去打卡"] }],
+          },
         },
       ]),
     );
@@ -726,8 +749,11 @@ describe("CreativeDirectionPanel", () => {
     await openDirectionTool();
     fireEvent.click(await screen.findByRole("button", { name: "比较故事方向" }));
     expect(await screen.findByRole("group", { name: "方向 2（已选）" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "方向 1（明确否决）" })).toBeInTheDocument();
+    expect(screen.getByLabelText("方向 1 · 禁用词句")).toHaveValue("必去打卡");
     fireEvent.click(screen.getByRole("button", { name: "查看原讨论与依据" }));
     expect(await screen.findByText("知识版本 · fixed-knowledge-version")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "《合成访谈》第 3 段" })).toBeInTheDocument();
     expect(screen.getByLabelText("方向 1 · 叙事理由")).toHaveValue(options[0].reason);
     fireEvent.change(screen.getByLabelText("方向 1 · 叙事理由"), { target: { value: "" } });
     expect(screen.getByRole("button", { name: "选方向 2 为草稿" })).toBeDisabled();

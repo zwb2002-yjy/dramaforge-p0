@@ -196,8 +196,9 @@ async def _counts(session: AsyncSession, project_id) -> dict[str, int]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("uses_rejected_phrase", [False, True])
 async def test_brief_generates_parser_compatible_proposal_without_canonical_writes(
-    session: AsyncSession,
+    session: AsyncSession, uses_rejected_phrase: bool,
 ) -> None:
     project, user = await _seed(session)
     direction = "以克制对白和留白表现告别"
@@ -216,6 +217,7 @@ async def test_brief_generates_parser_compatible_proposal_without_canonical_writ
                         },
                     ],
                     "selected_index": 0,
+                    "rejections": [{"index": 1, "forbidden_phrases": ["必去打卡"]}],
                 },
                 "internal_fixture": "private-strategy-fixture",
             },
@@ -233,6 +235,10 @@ async def test_brief_generates_parser_compatible_proposal_without_canonical_writ
         assert "另一个未采用的方向" not in body["messages"][-1]["content"]
         assert "访谈待核实" not in body["messages"][-1]["content"]
         assert prompt["context"]["intent"]["brief"] == "雨夜车站的克制告别短剧"
+        assert "必去打卡" in json.dumps(prompt, ensure_ascii=False)
+        candidate = _candidate()
+        if uses_rejected_phrase:
+            candidate["title"] = "必去打卡的站台"
         return httpx.Response(
             200,
             headers={
@@ -241,21 +247,29 @@ async def test_brief_generates_parser_compatible_proposal_without_canonical_writ
                 "x-litellm-response-cost": "0.006",
             },
             json={
-                "choices": [{"message": {"content": json.dumps(_candidate())}}],
+                "choices": [{"message": {"content": json.dumps(candidate)}}],
                 "usage": {"prompt_tokens": 30, "completion_tokens": 70},
                 "model": "controlled-script",
             },
         )
 
     before = await _counts(session, project.id)
-    result = await StoryGenerationService(
+    service = StoryGenerationService(
         session,
         text_transport=text_adapter(session, registry=_registry(handler)),
-    ).generate_proposal(
-        project=project,
-        actor=user,
-        request=_request(key="story-turn:first"),
     )
+    request = _request(key="story-turn:first")
+    if uses_rejected_phrase:
+        with pytest.raises(ValidationAppError) as blocked:
+            await service.generate_proposal(project=project, actor=user, request=request)
+        assert blocked.value.details["code"] == "STORY_DIRECTION_FORBIDDEN_PHRASE"
+        assert await _counts(session, project.id) == before
+        assert len(calls) == 1
+        assert await session.scalar(
+            select(DirectorProposal.id).where(DirectorProposal.project_id == project.id)
+        ) is None
+        return
+    result = await service.generate_proposal(project=project, actor=user, request=request)
     after = await _counts(session, project.id)
     assert before == after == {"documents": 0, "episodes": 0, "scenes": 0, "shots": 0}
     assert len(calls) == 1

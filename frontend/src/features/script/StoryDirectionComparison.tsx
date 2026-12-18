@@ -2,9 +2,10 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Col, Field, Fieldset, Row, Textarea } from "../../components/ui";
 import { readDirectorAgentThread } from "../director/api";
+import { CitationLinks } from "../knowledge/SourceExcerptDrawer";
 import type { StoryDirectionOption } from "./api";
 
-import { comparable, emptyDirection } from "./storyDirectionOptions";
+import { comparable, directionRejections, emptyDirection } from "./storyDirectionOptions";
 
 export function DirectionDiscussionSource({
   projectId,
@@ -36,6 +37,11 @@ export function DirectionDiscussionSource({
           {origin && (
             <>
               <p>{origin.content}</p>
+              {origin.citations?.length ? (
+                <CitationLinks citations={origin.citations} projectId={projectId} />
+              ) : (
+                <p>原讨论没有可定位的段落引文；不能据此确认史实。</p>
+              )}
               {origin.research_ref && <p>研究版本 · {origin.research_ref.revision_id}</p>}
               {origin.knowledge_ref && <p>知识版本 · {origin.knowledge_ref.revision_id}</p>}
             </>
@@ -60,11 +66,27 @@ export function DirectionDiscussionSource({
 type Props = {
   options: StoryDirectionOption[];
   selected: number | null;
+  rejectionDrafts: Record<number, string>;
+  onRejection: (index: number, value: string | null) => void;
   onChange: (options: StoryDirectionOption[]) => void;
   onPick: (index: number) => void;
 };
 
-export function StoryDirectionComparison({ options, selected, onChange, onPick }: Props) {
+export function StoryDirectionComparison({
+  options,
+  selected,
+  rejectionDrafts,
+  onRejection,
+  onChange,
+  onPick,
+}: Props) {
+  const rejections = directionRejections(rejectionDrafts);
+  const invalidRejection = rejections.some(
+    ({ forbidden_phrases }) =>
+      !forbidden_phrases.length ||
+      forbidden_phrases.length > 8 ||
+      forbidden_phrases.some((phrase) => phrase.length > 120),
+  );
   const fields = [
     ["direction", "故事方向", 2000],
     ["reason", "叙事理由", 1000],
@@ -79,6 +101,7 @@ export function StoryDirectionComparison({ options, selected, onChange, onPick }
               <legend>
                 方向 {index + 1}
                 {selected === index ? "（已选）" : ""}
+                {rejectionDrafts[index] !== undefined ? "（明确否决）" : ""}
               </legend>
               {fields.map(([key, label, limit]) => (
                 <Field key={key}>
@@ -98,13 +121,40 @@ export function StoryDirectionComparison({ options, selected, onChange, onPick }
                   />
                 </Field>
               ))}
-              <Button disabled={!comparable(options)} onClick={() => onPick(index)}>
+              {rejectionDrafts[index] === undefined ? (
+                <Button tone="ghost" onClick={() => onRejection(index, "")}>
+                  明确否决方向 {index + 1}
+                </Button>
+              ) : (
+                <>
+                  <Field>
+                    <span>不允许出现在剧本里的具体词句（每行一条）</span>
+                    <Textarea
+                      aria-label={`方向 ${index + 1} · 禁用词句`}
+                      rows={2}
+                      maxLength={968}
+                      value={rejectionDrafts[index]}
+                      onChange={(event) => onRejection(index, event.target.value)}
+                    />
+                  </Field>
+                  <Button tone="ghost" onClick={() => onRejection(index, null)}>
+                    取消否决方向 {index + 1}
+                  </Button>
+                </>
+              )}
+              <Button
+                disabled={
+                  !comparable(options) || invalidRejection || rejectionDrafts[index] !== undefined
+                }
+                onClick={() => onPick(index)}
+              >
                 选方向 {index + 1} 为草稿
               </Button>
             </Fieldset>
           </Col>
         ))}
       </Row>
+      {invalidRejection && <p>每个明确否决的方向需填写 1 至 8 条具体词句，每条不超过 120 字。</p>}
       {options.length < 4 && (
         <Button tone="ghost" onClick={() => onChange([...options, emptyDirection()])}>
           增加比较方向

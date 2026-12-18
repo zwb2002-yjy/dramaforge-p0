@@ -116,4 +116,12 @@ def test_only_explicitly_saved_comparison_round_trips_without_changing_script(cl
     }
     assert write(options, 0).status_code == 409
     assert client.get(path).json() == saved.json()
+    assert write(
+        options, 1, version=2,
+        rejections=[{"index": 1, "forbidden_phrases": ["必去打卡"]}],
+    ).status_code == 422
+    rejection = [{"index": 0, "forbidden_phrases": ["必去打卡"]}]
+    with_rejection = write(options, 1, version=2, rejections=rejection)
+    assert with_rejection.status_code == 200, with_rejection.text
+    assert client.get(path).json()["comparison"]["rejections"] == rejection
     assert client.get(root + "/script").json() == script

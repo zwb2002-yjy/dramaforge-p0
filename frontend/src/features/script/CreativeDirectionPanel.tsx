@@ -97,7 +97,12 @@ import {
   type StoryDirectionOption,
 } from "./api";
 import { StoryDirectionComparison, DirectionDiscussionSource } from "./StoryDirectionComparison";
-import { compareDirectionPrompt, directionsInReply, emptyDirection } from "./storyDirectionOptions";
+import {
+  compareDirectionPrompt,
+  directionRejections,
+  directionsInReply,
+  emptyDirection,
+} from "./storyDirectionOptions";
 import type { components } from "../../shared/api/generated";
 import "./creative-direction.css";
 
@@ -380,6 +385,7 @@ function ProjectDiscussion({
     selected: number | null;
     baseVersion: number;
     sourceMessageId: string | null;
+    rejectionDrafts: Record<number, string>;
   } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -648,6 +654,12 @@ function ProjectDiscussion({
       options: proposed ?? saved?.options ?? [emptyDirection(), emptyDirection()],
       selected: proposed ? null : (saved?.selected_index ?? null),
       sourceMessageId: proposed ? (messageId ?? null) : (saved?.source_message_id ?? null),
+      rejectionDrafts: Object.fromEntries(
+        (proposed ? [] : (saved?.rejections ?? [])).map(({ index, forbidden_phrases }) => [
+          index,
+          forbidden_phrases.join("\n"),
+        ]),
+      ),
     });
     setCompareOpen(true);
   }
@@ -1774,11 +1786,25 @@ function ProjectDiscussion({
                 <StoryDirectionComparison
                   options={comparison.options}
                   selected={comparison.selected}
+                  rejectionDrafts={comparison.rejectionDrafts}
+                  onRejection={(index, value) => {
+                    const rejectionDrafts = { ...comparison.rejectionDrafts };
+                    if (value === null) delete rejectionDrafts[index];
+                    else rejectionDrafts[index] = value;
+                    setComparison({ ...comparison, rejectionDrafts, selected: null });
+                    if (edit?.comparison) setEdit(null);
+                  }}
                   onChange={(options) => {
-                    setComparison({ ...comparison, options, selected: null });
+                    const rejectionDrafts = Object.fromEntries(
+                      Object.entries(comparison.rejectionDrafts).filter(
+                        ([index]) => Number(index) < options.length,
+                      ),
+                    );
+                    setComparison({ ...comparison, options, rejectionDrafts, selected: null });
                     if (edit?.comparison) setEdit(null);
                   }}
                   onPick={(index) => {
+                    const rejections = directionRejections(comparison.rejectionDrafts);
                     setComparison({ ...comparison, selected: index });
                     setCompareOpen(false);
                     setEdit({
@@ -1787,6 +1813,7 @@ function ProjectDiscussion({
                       comparison: {
                         options: comparison.options,
                         selected_index: index,
+                        ...(rejections.length > 0 && { rejections }),
                         ...(comparison.sourceMessageId && {
                           source_message_id: comparison.sourceMessageId,
                         }),
