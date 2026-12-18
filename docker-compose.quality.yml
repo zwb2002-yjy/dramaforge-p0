@@ -7,6 +7,8 @@ x-institution-runtime: &institution-runtime
   environment: &institution-environment
     # Development enables the real Redis SSE bridge; all identities are synthetic.
     APP_ENV: development
+    INSTITUTION_QUALITY_FIXTURE: "1"
+    INSTITUTION_QUALITY_RUN_ID: ${COMPOSE_PROJECT_NAME:-}
     DATABASE_URL: postgresql+asyncpg://dramaforge_app:quality-institution-app-password@postgres-quality:5432/dramaforge_institution
     REDIS_URL: redis://redis-quality:6379/14
     MINIO_ENDPOINT: http://minio-quality:9000
@@ -183,14 +185,14 @@ services:
       <<: *institution-environment
       INSTITUTION_QUALITY_FIXTURE: "1"
       LITELLM_MODEL_ADMIN_KEY: sk-quality-institution-model-admin
-    command: ["/workspace/backend/.venv/bin/python", "tests/fixtures/institution_bootstrap.py", "gateway"]
+    command: ["/workspace/backend/.venv/bin/python", "tests/fixtures/institution_runtime.py", "gateway"]
     depends_on:
       institution-litellm-quality:
         condition: service_healthy
 
   institution-api-quality:
     <<: *institution-runtime
-    command: ["/workspace/backend/.venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--no-proxy-headers"]
+    command: ["/workspace/backend/.venv/bin/python", "tests/fixtures/institution_runtime.py", "api"]
     healthcheck:
       test: ["CMD", "/workspace/backend/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 2s
@@ -204,7 +206,7 @@ services:
       <<: *institution-environment
       DB_POOL_SIZE: "8"
       DB_MAX_OVERFLOW: "12"
-    command: ["/workspace/backend/.venv/bin/python", "-m", "app.workers.supervisor"]
+    command: ["/workspace/backend/.venv/bin/python", "tests/fixtures/institution_runtime.py", "worker"]
     healthcheck:
       test: ["CMD", "/workspace/backend/.venv/bin/python", "-m", "app.workers.healthcheck"]
       interval: 2s
@@ -214,6 +216,9 @@ services:
   institution-upstream-quality:
     image: ${QUALITY_BACKEND_IMAGE:-dramaforge-backend-quality:local}
     networks: [institution-quality]
+    environment:
+      INSTITUTION_QUALITY_FIXTURE: "1"
+      INSTITUTION_QUALITY_RUN_ID: ${COMPOSE_PROJECT_NAME:-}
     command: ["/workspace/backend/.venv/bin/python", "backend/tests/fixtures/mock_llm_server.py"]
     healthcheck:
       test: ["CMD", "/workspace/backend/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/events', timeout=3)"]

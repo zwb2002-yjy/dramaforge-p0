@@ -9,17 +9,22 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import subprocess
 import wave
 from dataclasses import dataclass
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 from io import BytesIO
 from pathlib import Path
 from struct import iter_unpack, pack
 from typing import Literal
+from uuid import UUID
 
 PROJECT_NAME = "机构旁白技术样片 · 古城灯会"
+DIRECTOR_FIXTURE_MODEL = "institution-narration-director"
 SPEECH_FIXTURE_MODEL = "institution-narration-fixture"
+SPEECH_FIXTURE_VOICE = "alloy"
+SPEECH_FIXTURE_KEY = "synthetic-quality-institution-speech-token"
 SAMPLE_RATE = 16_000
 CLIP_MS = 2_000
 
@@ -52,6 +57,43 @@ SEGMENTS = (
         tone_hz=880,
     ),
 )
+
+
+def complete_narration_proposal(
+    visual_by_key: dict[str, dict[str, object]], *, binding_id: str, voice_id: str,
+) -> dict[str, object]:
+    """Use only the adopted still IDs and voice identity returned by real Director tools."""
+
+    if set(visual_by_key) != {item.key for item in SEGMENTS}:
+        raise ValueError("Missing the exact fixed visuals for the two fixture segments")
+    story = "\n".join([
+        "# Episode 1 — 古城灯会",
+        *(f"{item.source_kind}：{item.source_title}（合成资料）" for item in SEGMENTS),
+        *(f"旁白[{item.key}]：{item.text}" for item in SEGMENTS),
+        "## Scene 1 — 水巷 / night",
+        "### Shot 1 — wide",
+        "Visual: 已许可的灯会静图，没有出镜角色。",
+        "Duration: 4",
+    ])
+    return {
+        "complete_film": {"title": "古城灯会", "episodes": [{
+            "episode_number": 1, "title": "古城灯会", "story_markdown": story,
+            "clips": [{
+                "source": visual_by_key[item.key],
+                "subtitle": item.text, "duration_seconds": CLIP_MS / 1000,
+                "audio_source": {"kind": "generated_media", "generation_key": item.key},
+            } for item in SEGMENTS],
+            "generations": [{
+                "key": item.key, "selection_rule": "approved_plan_technical_selection_v1",
+                "execution": {
+                    "stage": "voice", "mode_id": "narration", "language": "zh-CN",
+                    "prompt": item.text, "requested_binding_id": binding_id,
+                    "voice_id": voice_id, "rate_percent": 0,
+                },
+            } for item in SEGMENTS],
+        }]},
+        "max_provider_calls": len(SEGMENTS),
+    }
 
 
 def speech_wav(text: str) -> tuple[str, bytes]:
@@ -133,12 +175,55 @@ def verify_artifacts(mp4: Path, srt: Path) -> dict[str, object]:
     }
 
 
+def verify_receipt_downloads(mp4: Path, srt: Path, manifest: Path) -> dict[str, object]:
+    """Match actual downloads to the browser's validated delivery and wire receipts."""
+
+    receipt = json.loads(manifest.read_text(encoding="utf-8"))
+    if not isinstance(receipt, dict) or receipt.get("kind") != "synthetic-institution-narration":
+        raise ValueError("Missing the synthetic browser delivery receipt")
+    for field in ("project_id", "plan_id", "edit_session_id", "export_id", "render_node_run_id"):
+        UUID(receipt[field])
+    if not re.fullmatch("[0-9a-f]{64}", receipt["plan_hash"]):
+        raise ValueError("Missing a fixed plan hash")
+    runs = [UUID(run) for run in receipt["voice_run_ids"]]
+    events = receipt["voice_requests"]
+    if len(runs) != 2 or len(set(runs)) != 2 or len(events) != 2:
+        raise ValueError("Expected exactly two accepted speech operations")
+    by_key = {event["segment_key"]: event for event in events}
+    for paragraph in SEGMENTS:
+        event = by_key.get(paragraph.key)
+        _, expected_wave = speech_wav(paragraph.text)
+        if event != {
+            "kind": "voice", "segment_key": paragraph.key,
+            "path": "/n13-narration/v1/audio/speech",
+            "model": SPEECH_FIXTURE_MODEL, "voice": SPEECH_FIXTURE_VOICE, "speed": 1.0,
+            "input_hash": sha256(paragraph.text.encode()).hexdigest(),
+            "wav_hash": sha256(expected_wave).hexdigest(),
+        }:
+            raise ValueError("Synthetic provider wire receipt differs from the approved passage")
+    result = verify_artifacts(mp4, srt)
+    if (result["mp4_sha256"], result["srt_sha256"]) != (
+        receipt["mp4_content_hash"], receipt["srt_content_hash"],
+    ):
+        raise ValueError("Downloaded bytes do not match the browser's original delivery receipt")
+    return {
+        **result, "synthetic": True, "plan_id": receipt["plan_id"],
+        "plan_hash": receipt["plan_hash"],
+        "export_id": receipt["export_id"], "render_node_run_id": receipt["render_node_run_id"],
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mp4", type=Path)
     parser.add_argument("srt", type=Path)
+    parser.add_argument("--manifest", type=Path)
     args = parser.parse_args()
-    print(json.dumps(verify_artifacts(args.mp4, args.srt), ensure_ascii=False))
+    verified = (
+        verify_receipt_downloads(args.mp4, args.srt, args.manifest)
+        if args.manifest else verify_artifacts(args.mp4, args.srt)
+    )
+    print(json.dumps(verified, ensure_ascii=False))
 
 
 if __name__ == "__main__":
