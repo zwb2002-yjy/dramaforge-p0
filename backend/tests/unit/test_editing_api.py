@@ -163,6 +163,159 @@ def test_draft_preview_shares_export_clock_without_saving_or_creating(api) -> No
     assert client.get(path).json()["version"] == 2
 
 
+@pytest.mark.parametrize(
+    ("scenario", "voice_seconds", "status"),
+    [
+        ("normal", "2.200", "extend"),
+        ("still", "2.200", "extend"),
+        ("normal", "1.900", "fits"),
+        ("normal", "3.000", "picture_too_short"),
+        ("normal", None, "unavailable"),
+        ("retimed", "2.200", "manual"),
+        ("crossfade_after", "2.200", "manual"),
+        ("muted", "2.200", "unavailable"),
+        ("revoked", "2.200", "unavailable"),
+    ],
+)
+def test_editing_voice_fit_is_an_exact_read_only_draft_preview(
+    api, scenario: str, voice_seconds: str | None, status: str,
+) -> None:
+    from app.assets.models import AssetVersionReference
+    from app.assets.source_use import SourceUseService
+    from app.delivery.models import Export
+
+    client, factory = api
+    _register(client)
+    project_id = _create_project(client, name="Fit existing narration")
+    media_kind = "image" if scenario == "still" else "video"
+    headers = {CSRF_HEADER: _csrf(client)}
+    prefix = f"/api/v1/projects/{project_id}/edit-sessions"
+    created = client.post(prefix, json={}, headers=headers)
+    assert created.status_code == 201, created.text
+
+    async def existing_media() -> tuple[dict[str, str], str]:
+        async with factory() as db:
+            project = await db.get(Project, UUID(project_id))
+            assert project is not None
+            workspace = await db.get(Workspace, project.workspace_id)
+            assert workspace is not None
+            owner = await db.get(User, workspace.owner_user_id)
+            assert owner is not None
+            picture = Artifact(
+                project_id=project.id, artifact_type=media_kind, storage_state="available",
+                object_key="voice-fit/known-picture.media", content_hash="a" * 64,
+                mime_type="image/png" if scenario == "still" else "video/mp4", byte_size=1024,
+                duration_seconds=None if scenario == "still" else Decimal("2.500"),
+            )
+            sound = Artifact(
+                project_id=project.id, artifact_type="audio", storage_state="available",
+                object_key="voice-fit/known-voice.wav", content_hash="b" * 64,
+                mime_type="audio/wav",
+                byte_size=1024, duration_seconds=Decimal(voice_seconds) if voice_seconds else None,
+            )
+            asset = Asset(project_id=project.id, kind=media_kind, name="Adopted take", version=1)
+            db.add_all([picture, sound, asset])
+            await db.flush()
+            version = AssetVersion(
+                project_id=project.id, asset_id=asset.id, name=asset.name, kind=asset.kind,
+                version_number=1, status="formal", created_by=owner.id,
+            )
+            db.add(version)
+            await db.flush()
+            asset.current_version_id = version.id
+            member = AssetVersionReference(
+                project_id=project.id, asset_version_id=version.id, artifact_id=picture.id,
+                reference_role="primary", label="Existing picture", sort_order=0,
+            )
+            db.add(member)
+            declarations = SourceUseService(db, actor=owner, project=project)
+            for media in (picture, sound):
+                declared = await declarations.declare(
+                    artifact_id=media.id, allowed_uses=["creation", "export"],
+                    statement="Existing synthetic media", request_key=f"voice-fit-{media.id}",
+                )
+            if scenario == "revoked":
+                await declarations.declare(
+                    artifact_id=sound.id, allowed_uses=[], statement="No longer usable",
+                    state="revoked", expected_version=declared.result_version,
+                    request_key="voice-fit-revoked",
+                )
+            await db.commit()
+            return {
+                "kind": "asset_version",
+                "asset_id": str(asset.id),
+                "asset_version_id": str(version.id),
+                "asset_version_reference_id": str(member.id),
+            }, str(sound.id)
+
+    async def assert_no_creation() -> None:
+        async with factory() as db:
+            for model in (NodeRun, ProviderOperation, DirectorProposal, Export):
+                assert (await db.scalars(select(model.id))).first() is None
+
+    visual, audio = _run(factory, existing_media())
+    clips = [
+        {
+            "id": "known-a", "order": 1, "source": visual, "audio_id": audio,
+            "duration_seconds": 2, "source_in_seconds": 0,
+            "source_out_seconds": None if scenario == "still"
+            else 2.5 if scenario == "retimed" else 2,
+            "subtitle": "Narration", "muted": scenario == "muted",
+        },
+        {"id": "known-b", "order": 2, "source": visual, "duration_seconds": 1, "subtitle": "Next"},
+    ]
+    if scenario == "crossfade_after":
+        clips[1]["transition"] = {"kind": "crossfade", "duration_seconds": 0.25}
+    timeline = {"schema_version": 2, "clips": clips, "metadata": {}}
+    path = f"{prefix}/{created.json()['id']}"
+
+    def preview(clip_id: str | None = None):
+        return client.post(
+            path + "/preview-plan", params={"voice_fit_clip_id": clip_id} if clip_id else None,
+            json={"timeline": timeline, "expected_session_version": 1}, headers=headers,
+        )
+
+    response = preview("known-a")
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert plan["voice_fit"] == {
+        "clip_id": "known-a",
+        "status": status,
+        "current_duration_ms": 2000,
+        "voice_duration_ms": int(Decimal(voice_seconds) * 1000)
+        if status != "unavailable" and voice_seconds else None,
+        "picture_duration_ms": 2500 if status != "unavailable" and scenario != "still" else None,
+        "visual_media_kind": media_kind,
+        "later_clips": 1,
+    }
+    assert "voice_fit" not in preview().json()
+    assert "voice_fit" not in preview("absent").json()
+    assert client.get(path).json() == created.json()
+    _run(factory, assert_no_creation())
+
+    if status == "extend":
+        # Apply the same regular draft changes the UI sends only on explicit Save.
+        clips[0]["duration_seconds"] = 2.2
+        if scenario != "still":
+            clips[0]["source_out_seconds"] = 2.2
+        updated = preview().json()["clips"]
+        assert updated[0]["source_out_ms"] == updated[0]["duration_ms"] == 2200
+        assert updated[1]["start_ms"] == 2200
+        assert updated[0]["audio_artifact_id"] == audio
+        assert updated[0]["subtitle_text"] == "Narration"
+        assert client.get(path).json() == created.json()
+        saved = client.patch(
+            path + "/timeline",
+            json={"timeline": timeline, "expected_session_version": 1},
+            headers=headers,
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["version"] == 2
+        stale = preview("known-a")
+        assert stale.status_code == 422
+        _run(factory, assert_no_creation())
+
+
 def test_preview_marks_unavailable_voice_crossfade_and_music_without_preparing(api) -> None:
     client, factory = api
     _register(client)

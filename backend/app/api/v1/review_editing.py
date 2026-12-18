@@ -95,6 +95,7 @@ from app.production.planned_selection import notify_film_candidate_changed
 from app.production.review_gate import evaluate_artifact_admission, record_human_decision
 from app.production.series_delivery import series_delivery_summary
 from app.production.session_exports import SessionExports
+from app.production.timeline_voice_fit import preview_timeline_voice_fit
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.shared.execution_branch import experiment_id as run_experiment_id
 from app.workers.render_context import resolve_manual_render_context
@@ -660,15 +661,21 @@ async def get_timeline_preview_plan(
     user: CurrentUser,
     session: SessionDep,
     _: CsrfDep,
+    voice_fit_clip_id: Annotated[str | None, Query(min_length=1, max_length=80)] = None,
 ) -> TimelinePreviewRead:
     await _owned_session(project_id=project_id, session_id=session_id, user=user, session=session)
-    return await preview_timeline(
+    plan = await preview_timeline(
         session,
         project_id=project_id,
         edit_session_id=session_id,
         expected_timeline_version=body.expected_session_version,
         draft_timeline=body.timeline.model_dump(mode="json"),
     )
+    if voice_fit_clip_id is not None:
+        plan.voice_fit = await preview_timeline_voice_fit(
+            session, project_id=project_id, plan=plan, clip_id=voice_fit_clip_id,
+        )
+    return plan
 
 
 @router.patch(

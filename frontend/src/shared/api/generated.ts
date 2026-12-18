@@ -15542,6 +15542,30 @@ export interface components {
             clips: components["schemas"]["TimelinePreviewClipRead"][];
             /** Unsupported */
             unsupported: string[];
+            voice_fit?: components["schemas"]["TimelineVoiceFitRead"] | null;
+        };
+        /** TimelineVoiceFitRead */
+        TimelineVoiceFitRead: {
+            /** Clip Id */
+            clip_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "unavailable" | "manual" | "fits" | "extend" | "picture_too_short";
+            /** Current Duration Ms */
+            current_duration_ms: number;
+            /** Voice Duration Ms */
+            voice_duration_ms?: number | null;
+            /** Picture Duration Ms */
+            picture_duration_ms?: number | null;
+            /**
+             * Visual Media Kind
+             * @enum {string}
+             */
+            visual_media_kind: "image" | "video";
+            /** Later Clips */
+            later_clips: number;
         };
         /**
          * TranslationReport
@@ -25184,6 +25208,7 @@ export interface operations {
     get_timeline_preview_plan_api_v1_projects__project_id__edit_sessions__session_id__preview_plan_post: {
         parameters: {
             query?: {
+                voice_fit_clip_id?: string | null;
                 workspace_id?: string | null;
             };
             header?: {

@@ -65,6 +65,7 @@ from app.production.render_context_provenance import (
     read_render_context,
 )
 from app.production.series_delivery import require_delivered_render_media
+from app.production.timeline_voice_fit import TimelineVoiceFitRead
 from app.providers.voice_config import freeze_project_voice
 from app.runtime.scheduler import NodeRunScheduler
 from app.shared.errors import (
@@ -1512,6 +1513,9 @@ class TimelinePreviewRead(BaseModel):
     duration_ms: int
     clips: list[TimelinePreviewClipRead]
     unsupported: list[str]
+    voice_fit: TimelineVoiceFitRead | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 async def preview_timeline(

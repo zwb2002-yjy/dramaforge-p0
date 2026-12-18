@@ -321,6 +321,13 @@ evidence, never an approval.
   selected existing voice identity, clip volume and unsupported effects.
   It does not Save, prepare a tail, queue a NodeRun or create a Provider operation.
   Stale baselines and invalid media use the existing validation errors.
+  Optional `voice_fit_clip_id` checks only that selected clip using the resolved, existing
+  project media, current creation permission and stored duration evidence. A simple cut
+  can suggest extending the picture to fit the voice only when there is enough original
+  footage or a selected still. Unknown or revoked sources, cropped starts, retiming,
+  fades, and insufficient picture never trigger a change. The user can accept the
+  difference only into the draft; the original Save gate still applies. This check
+  does not judge spoken content, emotion, or audiovisual synchrony.
   `audio_volume` defaults to 1 when absent; Save, preview and render validate
   its finite 0–1 range and a boolean `muted`. Source video audio is replaced by
   selected/default voice or silence, as in Final Film rendering.

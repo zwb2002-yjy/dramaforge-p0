@@ -50,11 +50,13 @@ export async function previewEditTimeline(
   sessionId: string,
   timeline: TimelineWrite,
   expectedSessionVersion: number,
+  voiceFitClipId?: string,
 ): Promise<TimelinePreviewRead> {
   const csrf = await fetchCsrf();
+  const query = voiceFitClipId ? `?voice_fit_clip_id=${encodeURIComponent(voiceFitClipId)}` : "";
   return apiSend<TimelinePreviewRead>(
     "POST",
-    editSessionPath(projectId, `/${encodeURIComponent(sessionId)}/preview-plan`),
+    editSessionPath(projectId, `/${encodeURIComponent(sessionId)}/preview-plan${query}`),
     {
       timeline: {
         schema_version: timeline.schema_version,

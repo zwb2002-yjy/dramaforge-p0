@@ -56,6 +56,71 @@ const compile = () => {
   fireEvent.click(screen.getByRole("button", { name: "更新剪辑预览" }));
 };
 
+const fitsExistingVoice: NonNullable<TimelinePreviewRead["voice_fit"]> = {
+  clip_id: "clip",
+  status: "extend",
+  current_duration_ms: 1000,
+  voice_duration_ms: 1650,
+  picture_duration_ms: 2500,
+  visual_media_kind: "video",
+  later_clips: 1,
+};
+const checkVoiceFit = () =>
+  fireEvent.click(screen.getByRole("button", { name: "核对本段配音与画面时长" }));
+
+it("shows proven old and new times and only then applies a no-retime patch to the draft", async () => {
+  const onUpdateClip = vi.fn();
+  const withVoice = {
+    ...draft,
+    clips: [{ ...draft.clips[0], muted: false, audio_id: "existing-voice" }],
+  };
+  vi.mocked(previewEditTimeline).mockResolvedValue({ ...plan, voice_fit: fitsExistingVoice });
+  render(<EditingPreviewWorkspace {...props} draft={withVoice} onUpdateClip={onUpdateClip} />);
+  expect(previewEditTimeline).not.toHaveBeenCalled();
+  checkVoiceFit();
+  expect(await screen.findByText(/当前画面 1 秒，已选音轨 1.65 秒/)).toBeInTheDocument();
+  expect(screen.getByText(/之后 1 段的画面和字幕会顺延/)).toBeInTheDocument();
+  expect(previewEditTimeline).toHaveBeenCalledWith("project", "session", withVoice, 1, "clip");
+  expect(onUpdateClip).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "仅调整到剪辑草稿" }));
+  expect(onUpdateClip).toHaveBeenCalledOnce();
+  expect(onUpdateClip).toHaveBeenCalledWith(0, {
+    ...withVoice.clips[0],
+    duration_seconds: 1.65,
+    source_out_seconds: 1.65,
+  });
+});
+
+it("does not apply a stale fit, or extend beyond an actual source", async () => {
+  const onUpdateClip = vi.fn();
+  let complete!: (result: TimelinePreviewRead) => void;
+  vi.mocked(previewEditTimeline).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  const { rerender } = render(
+    <EditingPreviewWorkspace {...props} draft={draft} onUpdateClip={onUpdateClip} />,
+  );
+  checkVoiceFit();
+  const changed = { ...draft, clips: [{ ...draft.clips[0], audio_id: "replacement" }] };
+  rerender(
+    <EditingPreviewWorkspace {...props} draft={changed} onUpdateClip={onUpdateClip} dirty />,
+  );
+  await act(async () => complete({ ...plan, voice_fit: fitsExistingVoice }));
+  expect(screen.queryByRole("button", { name: "仅调整到剪辑草稿" })).not.toBeInTheDocument();
+
+  vi.mocked(previewEditTimeline).mockResolvedValue({
+    ...plan,
+    voice_fit: { ...fitsExistingVoice, status: "picture_too_short", picture_duration_ms: 1500 },
+  });
+  checkVoiceFit();
+  expect(await screen.findByText(/已有画面不足/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "仅调整到剪辑草稿" })).not.toBeInTheDocument();
+  expect(onUpdateClip).not.toHaveBeenCalled();
+});
+
 it("checks a saved public visual type before opening its fixed source preview", async () => {
   const fixed = {
     kind: "public_material",
