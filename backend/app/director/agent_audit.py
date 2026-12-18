@@ -30,6 +30,7 @@ from app.director.creative_capabilities.agent_skills import (
     SkillConflictEvidence,
     read_skill_conflict,
 )
+from app.director.story_cast_setup import STORY_CAST_TOOL, StoryCastProposalInput
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
@@ -43,6 +44,7 @@ _PROPOSAL_FIELDS = {
     "project_delivery_plan_propose": frozenset(DeliveryPlanProposalInput.model_fields),
     "shot_prompt_propose": frozenset(ShotPromptProposalInput.model_fields),
     SHOT_BATCH_TOOL: frozenset(ShotBatchProposalInput.model_fields),
+    STORY_CAST_TOOL: frozenset(StoryCastProposalInput.model_fields),
 }
 _INPUT_ISSUE_REASONS = frozenset({"missing", "unknown_field", "invalid_value", "limit"})
 _ERRORS: dict[str, tuple[str, bool, str]] = {

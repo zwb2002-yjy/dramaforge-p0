@@ -64,6 +64,7 @@ import {
   DirectorMemoryScope,
 } from "../director/DirectorMemory";
 import { DirectorQuestionChoices } from "../director/DirectorQuestionChoices";
+import { StoryCastProposalCard } from "../director/StoryCastProposalCard";
 import { DirectorTurnUsage, DirectorWorkTrace } from "../director/DirectorWorkTrace";
 import { useDirectorTurnStream } from "../director/useDirectorTurnStream";
 import { CitationLinks } from "../knowledge/SourceExcerptDrawer";
@@ -2401,6 +2402,17 @@ function ProjectDiscussion({
                       : "正在等待导演回复…"}
           </p>
         )}
+        {!scopedShot &&
+          threadId &&
+          visibleProposalIds.map((proposalId) => (
+            <StoryCastProposalCard
+              key={`story-cast:${proposalId}`}
+              projectId={projectId}
+              threadId={threadId}
+              proposalId={proposalId}
+              onContinue={() => fillPrompt("根据已确认的人物和故事，继续制定完整制作方案。")}
+            />
+          ))}
         {shotScope &&
           shotScope.shot.id === scopedShot &&
           threadId &&

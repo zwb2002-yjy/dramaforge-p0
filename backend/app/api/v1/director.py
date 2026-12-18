@@ -70,6 +70,7 @@ from app.director.runtime.models import DirectorRuntimeWakeup
 from app.director.runtime.routing import DirectorEngineRouter
 from app.director.runtime.start import DirectorRuntimeStartService
 from app.director.runtime.wakeups import DirectorRuntimeWakeupService
+from app.director.story_cast_setup import STORY_CAST_EVENT, STORY_CAST_FIELD, StoryCastReceipt
 from app.director.stream_emitter import TurnStreamScope, notify_turn_changed
 from app.director.stream_read import TurnStreamSnapshot, read_turn_stream_snapshot
 from app.director.suggestion import (
@@ -81,6 +82,7 @@ from app.director.text_transport import resolve_agent_text_model
 from app.director.turn_advisory import TurnAdvisory
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
+from app.events.models import EventLog
 from app.production.application.run_facts import ProductionRunFacts
 from app.production.film_port import FilmProduction
 from app.production.model_tools import DirectorModelTools
@@ -443,11 +445,30 @@ async def read_director_agent_proposal(
         session, actor_id=user.id, workspace_id=project.workspace_id, project_id=project.id,
         stored=snapshot.get("proposal_citations") if isinstance(snapshot, dict) else None,
     )
+    rows = [DirectorAgentProposalItemRead.model_validate(item) for item in items]
+    cast_document = next(
+        (item for item in rows if STORY_CAST_FIELD in item.payload and item.status == "accepted"),
+        None,
+    )
+    if cast_document is not None and proposal.status == "applied":
+        receipts = list(await session.scalars(select(EventLog).where(
+            EventLog.project_id == project.id, EventLog.actor_id == user.id,
+            EventLog.aggregate_type == "proposal", EventLog.aggregate_id == proposal.id,
+            EventLog.event_type == STORY_CAST_EVENT, EventLog.schema_version == 1,
+        ).limit(2)))
+        if len(receipts) == 1:
+            receipt = StoryCastReceipt.model_validate(receipts[0].payload)
+            rows = [
+                item.model_copy(update={"payload": {
+                    **item.payload, "story_cast_receipt": receipt.model_dump(mode="json"),
+                }}) if item.id == cast_document.id else item
+                for item in rows
+            ]
     return DirectorAgentProposalRead(
         id=proposal.id, project_id=project_id, thread_id=proposal.thread_id,
         scope_type=proposal.scope_type, scope_entity_id=proposal.scope_entity_id,
         status=proposal.status,
-        items=[DirectorAgentProposalItemRead.model_validate(item) for item in items],
+        items=rows,
         citations=[LibraryCitation.model_validate(item) for item in citations],
     )
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 from typing import TYPE_CHECKING, Literal, Self
 from uuid import UUID
 
@@ -9,11 +10,16 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.models import User
 from app.assets.agent_read_service import AgentReadService
+from app.director.agent_source_basis import AgentSourceBasis
 from app.director.assistant_models import DirectorThread
 from app.director.complete_film_plan import CompleteFilmPlanInput
 from app.director.film_revision import FilmRevisionInput
 from app.director.proposal_creation import ProposalItemDraft, create_proposal
+from app.director.story_cast_setup import NewStoryRole, StoryCastProposalInput
+from app.director.story_proposal import create_story_proposal
+from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 if TYPE_CHECKING:
@@ -82,6 +88,50 @@ class DeliveryPlanProposalRead(BaseModel):
     status: Literal["pending"] = "pending"
     requires_apply: Literal[True] = True
     observed_versions: dict[str, int]
+
+
+class StoryCastProposalRead(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    proposal_ids: list[UUID]
+    proposal_item_ids: list[UUID]
+    status: Literal["pending"] = "pending"
+    requires_apply: Literal[True] = True
+    observed_versions: dict[str, int]
+
+
+async def create_agent_story_cast_proposal(
+    session: AsyncSession, *, context: ToolContext, turn: DirectorTurn,
+    arguments: dict[str, object], call_id: str, sources: AgentSourceBasis,
+) -> StoryCastProposalRead:
+    """One ordinary Director tool receipt; no story, asset or production writes yet."""
+    if (
+        context.scope_type != "project" or context.scope_entity_id != context.project_id
+        or turn.id != context.turn_id or turn.thread_id != context.thread_id
+        or turn.actor_id != context.actor_id or turn.project_id != context.project_id
+        or turn.master_run_id is None or turn.intent_snapshot.get("intent") != "create_goal"
+    ):
+        raise ValidationAppError("人物和故事须由当前项目的普通导演目标提出。")
+    payload = StoryCastProposalInput.model_validate(arguments)
+    if sources.has_sources and any(isinstance(role, NewStoryRole) for role in payload.cast.roles):
+        raise ValidationAppError("资料派生角色还不能注册成新的可供 AI 读取的角色卡。")
+    project = await AgentReadService(
+        session, actor_id=context.actor_id, workspace_id=context.workspace_id,
+        project_id=context.project_id,
+    ).project()
+    actor = await session.get(User, context.actor_id)
+    if actor is None:
+        raise NotFoundError("Director proposal owner not found")
+    digest = sha256(call_id.encode()).hexdigest()[:24]
+    result = await create_story_proposal(
+        session, project_id=project.id, actor=actor, brief="", filename="导演拟定的人物与故事.md",
+        draft_text=payload.story_markdown, story_cast=payload.cast,
+        idempotency_key=f"story-cast:{turn.id}:{digest}", expected_thread_id=context.thread_id,
+    )
+    return StoryCastProposalRead(
+        proposal_ids=[result.proposal.id], proposal_item_ids=[item.id for item in result.items],
+        observed_versions={f"project:{project.id}": project.version},
+    )
 
 
 async def create_agent_shot_proposal(

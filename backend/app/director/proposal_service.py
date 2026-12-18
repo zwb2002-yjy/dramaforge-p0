@@ -7,6 +7,7 @@ records per-item status. Rejected items are never executed.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
@@ -30,6 +31,8 @@ from app.director.proposal_commands import (
     ProposalCommandRegistry,
 )
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.story_cast_apply import StoryCastApply, begin_story_cast_apply
+from app.director.story_cast_setup import STORY_CAST_COMMANDS, STORY_CAST_FIELD, FrozenStoryCast
 from app.director.story_expression import (
     authorize_expression_apply,
     expression_receipt,
@@ -270,8 +273,47 @@ class ProposalService:
                 ).with_for_update().execution_options(populate_existing=True)
             )
         ).scalars().all()
-        by_id = {item.id: item for item in items}
+        cast_items = [item for item in items if STORY_CAST_FIELD in item.payload]
+        if not cast_items:
+            return await self._apply_locked_items(project, proposal, items, apply_input)
+        if len(cast_items) != 1 or cast_items[0].command != "story.set_script_document":
+            raise ValidationAppError("无法核对人物和故事提案。")
+        ids = [decision.item_id for decision in apply_input.decisions]
+        if (
+            len(ids) != len(items) or set(ids) != {item.id for item in items}
+            or len({decision.decision for decision in apply_input.decisions}) != 1
+            or self._planned_story_execution is not None
+            or any(item.command not in STORY_CAST_COMMANDS
+                   or item.payload.get("action") != "create" for item in items)
+        ):
+            raise ValidationAppError(
+                "请整组确认或拒绝这份人物和故事，不可只保存一部分。",
+                details={"code": "STORY_CAST_REQUIRES_WHOLE_DECISION"},
+            )
+        decisions = {decision.item_id: decision for decision in apply_input.decisions}
+        order = [item.payload.get("sort_order") for item in items]
+        if any(type(value) is not int for value in order) or set(order) != set(range(len(items))):
+            raise ValidationAppError("人物故事的采用顺序无法核对。")
+        ordered = sorted(items, key=lambda item: int(item.payload["sort_order"]))
+        ordered_input = apply_input.model_copy(update={
+            "decisions": [decisions[item.id] for item in ordered],
+        })
+        async with self._session.begin_nested():
+            result = await self._apply_locked_items(
+                project, proposal, items, ordered_input, cast_document=cast_items[0],
+            )
+            if result.failed:
+                raise ConflictError(
+                    "人物和故事未完整采用，没有保存其中任何一项。",
+                    details={"code": "STORY_CAST_NOT_APPLIED", "failed": result.failed},
+                )
+        return result
 
+    async def _apply_locked_items(
+        self, project: Project, proposal: DirectorProposal, items: Sequence[DirectorProposalItem],
+        apply_input: PartialApplyInput, *, cast_document: DirectorProposalItem | None = None,
+    ) -> PartialApplyResult:
+        by_id = {item.id: item for item in items}
         requested_ids = [decision.item_id for decision in apply_input.decisions]
         if len(requested_ids) != len(set(requested_ids)):
             raise ValidationAppError(
@@ -323,6 +365,25 @@ class ProposalService:
             )
             else None
         )
+        cast_apply: StoryCastApply | None = None
+        if cast_document is not None and (
+            apply_input.decisions[0].decision == "accepted"
+            and any(item.status == "pending" for item in items)
+        ):
+            if (
+                not all(item.status == "pending" for item in items)
+                or not isinstance(story_origin, _GeneratedStoryOrigin)
+                or story_origin.turn_id is None
+            ):
+                raise ConflictError("无法核对人物故事的原导演轮次或完整确认。")
+            try:
+                frozen = FrozenStoryCast.model_validate(cast_document.payload[STORY_CAST_FIELD])
+            except ValidationError as exc:
+                raise ValidationAppError("人物故事缺少已冻结的角色分配。") from exc
+            cast_apply = await begin_story_cast_apply(
+                self._session, project=project, actor=self._actor, proposal=proposal,
+                document=cast_document, frozen=frozen, source_turn_id=story_origin.turn_id,
+            )
         expression_items = tuple(
             item for item in items if STORY_EXPRESSIONS_ITEM in item.payload
         )
@@ -417,6 +478,8 @@ class ProposalService:
                     failure["code"] = exc.details["code"]
                 result.failed.append(failure)
                 continue
+            if cast_apply is not None and isinstance(target, Shot):
+                cast_apply.bind(item, target)
             item.status = "accepted"
             item.decided_at = datetime.now(UTC)
             if item.command == _PLAN_APPLY_COMMAND:
@@ -441,6 +504,11 @@ class ProposalService:
                 )
             else:
                 await self._session.flush()
+        if cast_apply is not None and not result.failed:
+            await cast_apply.record(
+                self._session, project_id=project.id, actor_id=self._actor.id,
+                proposal_id=proposal.id,
+            )
         if delivery_changed:
             await append_production_notice(
                 self._session, project_id=project.id, actor_id=self._actor.id,

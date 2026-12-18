@@ -74,6 +74,7 @@ from app.assets.from_artifact_service import (
     AssetFromArtifactService,
     scene_dialogue_tracks,
 )
+from app.assets.initial_asset import InitialAssetRegistration, insert_initial_asset
 from app.assets.models import (
     Asset,
     AssetTag,
@@ -1206,36 +1207,14 @@ async def create_project_asset(
         actor=user,
         link_id=link_id,
     )
-    asset = Asset(
-        project_id=project_id,
-        kind=body.kind,
-        name=body.name,
-        description=body.description,
-        metadata_json=dict(body.metadata),
-        status="draft" if link_id else body.status,
-        creation_request_key=key,
-        creation_request_hash=digest,
-        version=1,
+    asset, _ = await insert_initial_asset(
+        session, project_id=project_id, actor_id=user.id,
+        registration=InitialAssetRegistration(
+            kind=body.kind, name=body.name, description=body.description, status=body.status,
+            metadata=dict(body.metadata), key=key, request_hash=digest,
+            publication_id=publication_id, public_link_id=link_id,
+        ),
     )
-    session.add(asset)
-    await session.flush()
-    version = AssetVersion(
-        project_id=project_id,
-        asset_id=asset.id,
-        version_number=1,
-        kind=body.kind,
-        name=body.name,
-        description=body.description,
-        metadata_json=dict(body.metadata),
-        status="candidate" if link_id or body.status == "draft" else "formal",
-        base_public_asset_link_id=link_id,
-        base_publication_id=publication_id,
-        created_by=user.id,
-    )
-    session.add(version)
-    await session.flush()
-    if version.status == "formal":
-        asset.current_version_id = version.id
     tags = await AssetTagService(session).set_asset_tags(
         project_id=project_id,
         asset_id=asset.id,

@@ -83,6 +83,7 @@ from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.master_runs import (
     MasterRunService,
 )
+from app.director.story_cast_setup import STORY_CAST_TOOL
 from app.director.text_admission import director_egress_decision
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
@@ -290,16 +291,19 @@ class ProposalBridge:
                 ))
             if spec is not None and call.name in {
                 "shot_prompt_propose", "project_delivery_plan_propose", SHOT_BATCH_TOOL,
+                STORY_CAST_TOOL,
             }:
                 from app.director.agent_proposals import (
                     AgentProposalRead,
                     DeliveryPlanProposalInput,
                     DeliveryPlanProposalRead,
+                    StoryCastProposalRead,
                     create_agent_shot_proposal,
+                    create_agent_story_cast_proposal,
                 )
 
                 try:
-                    proposal: AgentProposalRead | DeliveryPlanProposalRead
+                    proposal: AgentProposalRead | DeliveryPlanProposalRead | StoryCastProposalRead
                     sources = read_source_basis(turn.response_summary.get("source_basis"))
                     project = await self._sessions.reader(session).project()
                     await self._sources.check_turn_sources(
@@ -358,6 +362,12 @@ class ProposalBridge:
                             plan_id=plan.id,
                             observed_versions=dict(context.expected_versions),
                         )
+                    elif call.name == STORY_CAST_TOOL:
+                        async with session.begin_nested():
+                            proposal = await create_agent_story_cast_proposal(
+                                session, turn=turn, context=context, arguments=dict(call.arguments),
+                                call_id=call.call_id, sources=sources,
+                            )
                     else:
                         proposal = await create_agent_shot_proposal(
                             session,

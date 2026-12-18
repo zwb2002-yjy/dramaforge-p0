@@ -25,6 +25,15 @@ from app.assets.script_import import ParsedScript, parse_script_markdown, parse_
 from app.director.assistant_models import DirectorMessage, DirectorThread
 from app.director.proposal_creation import ProposalItemDraft, create_proposal
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.story_cast_setup import (
+    STORY_CAST_COMMANDS,
+    STORY_CAST_FIELD,
+    FrozenStoryCast,
+    StoryCast,
+    check_story_roles,
+    freeze_story_cast,
+    require_empty_cast_story,
+)
 from app.director.story_expression import freeze_story_expressions
 from app.events.models import EventLog
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
@@ -446,6 +455,8 @@ async def create_story_proposal(
     idempotency_key: str,
     authored_by_owner: bool = False,
     direction_expressions: DirectionExpressionSnapshot | None = None,
+    story_cast: StoryCast | None = None,
+    expected_thread_id: UUID | None = None,
 ) -> StoryProposalResult:
     """Persist one typed Story proposal without mutating canonical Story rows."""
 
@@ -465,12 +476,23 @@ async def create_story_proposal(
     is_serial = project.work_type == "serial_comic"
     episodes: list[ParsedScript] | None = None
     expressions: dict[str, StoryExpressionItem] = {}
-    fingerprint = {"brief": brief, "filename": filename, "draft_text": draft_text}
-    if direction_expressions is not None:
+    frozen_cast: FrozenStoryCast | None = None
+    fingerprint: dict[str, object] = {
+        "brief": brief, "filename": filename, "draft_text": draft_text,
+    }
+    if direction_expressions is not None or story_cast is not None:
         episodes = (
             parse_serial_draft(draft_text) if is_serial else [parse_script_markdown(draft_text)]
         )
-        expressions = freeze_story_expressions(draft_text, episodes, direction_expressions)
+        if direction_expressions is not None:
+            expressions = freeze_story_expressions(draft_text, episodes, direction_expressions)
+        if story_cast is not None:
+            if authored_by_owner or expected_thread_id is None:
+                raise ValidationAppError("需经当前导演轮次提出明确的人物和故事方案。")
+            frozen_cast = freeze_story_cast(
+                draft_text, cast=story_cast, serial=is_serial, episodes=episodes,
+            )
+            fingerprint[STORY_CAST_FIELD] = frozen_cast.model_dump(mode="json")
     request_hash = hashlib.sha256(json.dumps(
         {
             **fingerprint,
@@ -516,6 +538,9 @@ async def create_story_proposal(
         episodes = (
             parse_serial_draft(draft_text) if is_serial else [parse_script_markdown(draft_text)]
         )
+    if frozen_cast is not None:
+        await require_empty_cast_story(session, project_id)
+        await check_story_roles(session, project_id, frozen_cast.cast)
     document = await _latest_document(session, project_id=project_id)
     content_hash = hashlib.sha256(draft_text.encode("utf-8")).hexdigest()
     operation_inputs: list[ProposalItemInput] = []
@@ -556,6 +581,14 @@ async def create_story_proposal(
         project_id=project_id,
         actor=actor,
     )
+    if expected_thread_id is not None and thread.id != expected_thread_id:
+        raise ValidationAppError("角色故事方案必须由当前正式对话提出。")
+    if frozen_cast is not None and (
+        not any(item.command == "story.set_script_document" for item in operation_inputs)
+        or any(item.command not in STORY_CAST_COMMANDS or item.action != "create"
+               for item in operation_inputs)
+    ):
+        raise ValidationAppError("人物和故事方案只能正式采用空项目的新内容。")
     if brief.strip():
         session.add(
             DirectorMessage(
@@ -578,6 +611,8 @@ async def create_story_proposal(
                 payload={
                     **op.payload, "key": op.key, "sort_order": sort_order,
                     "_story_request_fingerprint": request_hash,
+                    **({STORY_CAST_FIELD: frozen_cast.model_dump(mode="json")}
+                       if frozen_cast is not None and op.key == "script_document" else {}),
                     **({STORY_EXPRESSIONS_ITEM: expressions[op.key].model_dump(mode="json")}
                         if op.key in expressions else {}),
                 },

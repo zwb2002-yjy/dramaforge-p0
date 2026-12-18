@@ -31,6 +31,7 @@ const toolNames: Record<string, string> = {
   model_compile_preview: "预览生成设置",
   shot_prompt_propose: "提出镜头修改",
   project_delivery_plan_propose: "制定制作方案",
+  project_story_cast_propose: "拟定人物和故事",
 };
 
 export function directorToolLabel(name: string): string {

@@ -69,6 +69,7 @@ from app.director.agent_proposals import (
     DeliveryPlanProposalInput,
     DeliveryPlanProposalRead,
     ShotPromptProposalInput,
+    StoryCastProposalRead,
 )
 from app.director.agent_sources import formal_story_source_basis, read_formal_story_refs
 from app.director.creative_capabilities.agent_skills import (
@@ -93,6 +94,7 @@ from app.director.library_tools import (
     LibraryRequest,
     ReferenceListInput,
 )
+from app.director.story_cast_setup import STORY_CAST_TOOL, StoryCastProposalInput
 from app.shared.errors import AppError
 from app.shared.story_provenance import StoryEntityVersion, StorySourceReadRef
 
@@ -580,6 +582,19 @@ _DEFINITIONS = (
     ),
 )
 
+_STORY_CAST = _Definition(
+    STORY_CAST_TOOL,
+    "For a new project with character dialogue and no saved story, first propose the full story "
+    "and its cast for one explicit approval. Map every exact spoken line to one logical role and "
+    "numbered shot. Narration has no character. Offer distinct new role descriptions based on "
+    "direct creative intent only, or exact adopted existing versions. No media is generated; "
+    "confirm this package before planning speech in the complete film.",
+    StoryCastProposalInput,
+    StoryCastProposalRead,
+    ("project",),
+    risk="PROPOSE",
+)
+
 _DELIVERY_PLAN = _Definition(
     "project_delivery_plan_propose",
     "Draft a plan for explicit confirmation. Choose complete_film (episodes, story, exact "
@@ -596,6 +611,8 @@ _DELIVERY_PLAN = _Definition(
     "member as purpose clothing alongside a separate identity image of the same adopted version. "
     "An outfit image guides generation; never promise clothing consistency or change other "
     "episodes without approval. Do not drop unsupported inputs or switch bindings silently. "
+    "If the goal starts with no saved story but needs character dialogue, first propose "
+    "the reviewed story and role arrangement using project_story_cast_propose. "
     "For character dialogue, read each saved shot with shot_get. Copy the exact dialogue "
     "and saved_dialogue_speaker.asset_version_id into a speech generation on that shot; choose "
     "its voice and binding via voice_capabilities. When the saved speaker is missing or ambiguous, "
@@ -712,7 +729,7 @@ class ToolRegistry:
     def _available(self, context: ToolContext | None) -> tuple[_Definition, ...]:
         if context is not None and context.goal_planning:
             revision = (_FILM_PLAN_SECTION, _EPISODE_GET) if context.goal_revision else ()
-            batch = () if context.goal_revision else (_SHOT_BATCH,)
+            batch = () if context.goal_revision else (_SHOT_BATCH, _STORY_CAST)
             return (*self._definitions, _FILM_MATERIALS, *revision, _DELIVERY_PLAN, *batch)
         return self._definitions
 
