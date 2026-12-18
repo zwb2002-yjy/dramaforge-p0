@@ -238,11 +238,6 @@
       "reason": "Post-merge boundary debt. Move runtime calls behind the Director production or text-model contract."
     },
     {
-      "from": "app.director.wakeup",
-      "to": "app.production.application.facts",
-      "reason": "ARCHITECTURE_MAPPING 搂4.12: Director reads canonical production facts for context/reconciliation. Remove through typed fact ports preserving exact project/run/artifact identity and recovery; do not create a second fact store."
-    },
-    {
       "from": "app.director.workflows.contracts",
       "to": "app.providers.capabilities",
       "reason": "ARCHITECTURE_MAPPING 搂4.4: Workflow planning/read models consume capability and manifest types, not media execution. Remove after neutral contracts and explicit input conversion preserve serialization, capacity limits and approximation consent."

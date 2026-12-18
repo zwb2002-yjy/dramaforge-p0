@@ -106,9 +106,11 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
     `backend/tests/golden_project.py`，测试资产保留。测试种子显式建立审片事实再通过正式门，
     不再从生产模块提供绕门 fixture；两条 production → director 豁免随迁移移除。
 11. **实验分支身份**：当前 DTO/ORM/计划统一为 `experiment_branch_id`，不保留旧字段别名。
-12. **Director 对生产应用与事实的依赖**：assistant context、proposal Apply、runtime
-    delegation/domain_tools/start 和 wakeup 仍直接消费 Production 的授权、计划、
-    receipt、facts 或 ORM；reconcile 已由 Worker 注入既有只读 ExecutionTrackingFact 查询。
+12. **Director 对生产应用与事实的依赖（部分收敛）**：Worker 为 inbox wakeup 注入
+    既有 Production 执行观察和跟踪查询，使用同一已选定项目范围的事务，不改变事件顺序、
+    Formal 匹配或恢复。reconcile 仍使用由 Worker 注入的只读 ExecutionTrackingFact 查询。
+    assistant context、proposal Apply、runtime delegation/domain_tools/start 及 shot batch
+    仍存在 Production 授权、计划、receipt、facts 或 ORM 直接依赖。
     其余应由 typed application/fact ports 收敛，保留单次授权、
     同锁计划复核、显式 Apply、事务与恢复；不能另建 Director 生产事实库。
 13. **领域应用服务读取生产事实（部分收敛）**：场景结构服务经 API 在同一事务注入

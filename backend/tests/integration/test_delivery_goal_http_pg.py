@@ -14,6 +14,7 @@ from app.director.inbox_models import DirectorInbox
 from app.director.wakeup import process_director_wakeup
 from app.events.models import EventLog
 from app.execution.models import NodeRun
+from app.production.application.facts import ProductionFacts
 from pg_support import pytestmark as pytestmark
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -25,7 +26,9 @@ from tests.fixtures.director_http_pg import http_database as http_database
 async def consume_delivery_notice(agent, event_id):
     consumer = DirectorEventConsumer(agent.factory, AsyncMock(), consumer_name="delivery-test")
     inbox_id = await consumer.receive(message_id="1-1", event_id=event_id)
-    return await process_director_wakeup(agent.factory, inbox_id=inbox_id)
+    return await process_director_wakeup(
+        agent.factory, inbox_id=inbox_id, production_read_factory=ProductionFacts,
+    )
 
 
 async def process_delivery_notices(agent):

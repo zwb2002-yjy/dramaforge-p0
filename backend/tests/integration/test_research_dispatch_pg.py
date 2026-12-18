@@ -21,6 +21,7 @@ from app.director.text_transport import DirectorTextRuntimeAdapter
 from app.director.turn_models import DirectorTurn
 from app.director.wakeup import process_director_wakeup
 from app.events.models import EventLog, OutboxEvent
+from app.production.application.facts import ProductionFacts
 from app.providers.model_profiles.orm import ProductionModelProfile
 from app.storage.minio_store import InMemoryObjectStore
 from pg_support import pytestmark as pytestmark
@@ -354,8 +355,12 @@ async def test_research_control_after_upstream_accepts_preserves_the_original_re
             )
             inbox = await receive_production_event(db, project_id=a.project_id, event_id=event_id)
             await db.commit()
-        assert await process_director_wakeup(a.factory, inbox_id=inbox)
-        assert not await process_director_wakeup(a.factory, inbox_id=inbox)
+        assert await process_director_wakeup(
+            a.factory, inbox_id=inbox, production_read_factory=ProductionFacts,
+        )
+        assert not await process_director_wakeup(
+            a.factory, inbox_id=inbox, production_read_factory=ProductionFacts,
+        )
     if operation != "cancel":
         latest = await step_snapshot()
         if outcome == "completed":

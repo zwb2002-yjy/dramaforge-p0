@@ -38,6 +38,7 @@ from app.execution import media_io
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.execution.runtime_invariants import evaluate_required_dependencies
 from app.production import timeline_renderer
+from app.production.application.facts import ProductionFacts
 from app.production.series_delivery import read_original_film_delivery
 from app.providers import agnes, connection_service
 from app.providers.availability_models import ProviderModelAvailability
@@ -1590,7 +1591,9 @@ async def test_download_recovery_wakes_original_film_without_another_create(
         inbox_id = await receive_production_event(db, project_id=world.agent.project_id,
                                                   event_id=event_id)
         await db.commit()
-    assert await process_director_wakeup(world.agent.factory, inbox_id=inbox_id)
+    assert await process_director_wakeup(
+        world.agent.factory, inbox_id=inbox_id, production_read_factory=ProductionFacts,
+    )
     async with world.agent.factory() as db:
         ready = await list_pending_business_flow_scopes(db, limit=50)
         assert flow_id in {identity for identity, _ in ready}

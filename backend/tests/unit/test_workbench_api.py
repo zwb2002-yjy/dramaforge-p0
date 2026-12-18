@@ -709,6 +709,7 @@ async def _deliver_production_notices(factory, project_id):
     from app.director.turn_models import DirectorTurn
     from app.director.wakeup import apply_director_wakeup
     from app.events.models import OutboxEvent
+    from app.production.application.facts import ProductionFacts
     from sqlalchemy import select
 
     async with factory() as session:
@@ -731,7 +732,9 @@ async def _deliver_production_notices(factory, project_id):
             )
             await session.commit()
         async with factory() as session:
-            await apply_director_wakeup(session, inbox_id=inbox_id)
+            await apply_director_wakeup(
+                session, inbox_id=inbox_id, production_read_factory=ProductionFacts,
+            )
             await session.commit()
     async with factory() as session:
         return await session.scalar(

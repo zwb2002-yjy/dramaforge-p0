@@ -18,6 +18,7 @@ from app.director.wakeup import process_director_wakeup
 from app.editing.models import EditSession
 from app.events.models import OutboxEvent
 from app.execution.models import NodeRun, ProviderOperation
+from app.production.application.facts import ProductionFacts
 from pg_support import pg_session as pg_session
 from pg_support import pytestmark as pytestmark
 from sqlalchemy import func, select
@@ -108,7 +109,9 @@ async def test_editing_rejection_survives_restart_and_replays_without_mutation(p
         )
         await before_delivery.commit()
 
-    assert await process_director_wakeup(factory, inbox_id=inbox_id)
+    assert await process_director_wakeup(
+        factory, inbox_id=inbox_id, production_read_factory=ProductionFacts,
+    )
     async with factory() as reader:
         await select_access_scope(
             reader, user_id=user.id, workspace_id=workspace_id, project_id=project_id
