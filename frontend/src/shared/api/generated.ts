@@ -6648,6 +6648,26 @@ export interface components {
             /** Audio Source */
             audio_source?: components["schemas"]["ClipSource"] | components["schemas"]["GeneratedFilmSource"] | components["schemas"]["DeliveredMediaSource"] | null;
         };
+        /**
+         * CompleteFilmDialogueSpeaker
+         * @description A saved shot role's exact, previously adopted character version.
+         */
+        CompleteFilmDialogueSpeaker: {
+            /**
+             * Asset Id
+             * Format: uuid
+             */
+            asset_id: string;
+            /**
+             * Asset Version Id
+             * Format: uuid
+             */
+            asset_version_id: string;
+            /** Version Number */
+            version_number: number;
+            /** Display Name */
+            display_name: string;
+        };
         /** CompleteFilmDraftExecution */
         CompleteFilmDraftExecution: {
             /**
@@ -6944,6 +6964,7 @@ export interface components {
             pinned_image_references?: components["schemas"]["CompleteFilmPinnedImageReference"][] | null;
             voice_execution?: components["schemas"]["VoiceExecutionSpec"] | null;
             narration_scope?: components["schemas"]["CompleteFilmNarrationApproval"] | null;
+            dialogue_speaker?: components["schemas"]["CompleteFilmDialogueSpeaker"] | null;
         };
         /**
          * CompleteFilmImageReference
@@ -6975,7 +6996,7 @@ export interface components {
              * Purpose
              * @enum {string}
              */
-            purpose: "identity" | "generic_reference";
+            purpose: "identity" | "clothing" | "generic_reference";
         };
         /**
          * CompleteFilmNarrationApproval
@@ -9261,6 +9282,7 @@ export interface components {
             next_version_number?: number | null;
             /** Works */
             works: components["schemas"]["FilmCharacterWorkImpact"][];
+            clothing_change?: components["schemas"]["FilmClothingReferenceChange"] | null;
         };
         /** FilmCharacterWorkImpact */
         FilmCharacterWorkImpact: {
@@ -9272,6 +9294,23 @@ export interface components {
             proven_uses: components["schemas"]["FilmCharacterEpisodeUse"][];
             /** Review Episode Numbers */
             review_episode_numbers: number[];
+        };
+        /**
+         * FilmClothingReferenceChange
+         * @description A selected picture changed, not an independently versioned wardrobe.
+         */
+        FilmClothingReferenceChange: {
+            /** Previous Member Id */
+            previous_member_id?: string | null;
+            /** Previous Member Label */
+            previous_member_label?: string | null;
+            /**
+             * Next Member Id
+             * Format: uuid
+             */
+            next_member_id: string;
+            /** Next Member Label */
+            next_member_label: string;
         };
         /**
          * FilmExpressionView
