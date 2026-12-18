@@ -33,8 +33,14 @@ from app.director.agent_sources import (
     require_source_basis,
 )
 from app.director.agent_tools import ToolExecutor
-from app.director.assistant_models import DirectorMessage, DirectorThread, DirectorToolCall
+from app.director.assistant_models import (
+    DirectorInterjection,
+    DirectorMessage,
+    DirectorThread,
+    DirectorToolCall,
+)
 from app.director.effect_metrics import percentile95
+from app.director.interjections import DirectorInterjectionBody
 from app.director.invocation_models import DirectorInvocation
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime.checkpoint import scoped_checkpointer
@@ -1332,6 +1338,117 @@ async def test_real_agent_concurrent_admission_has_one_model_submission(
 
 
 @pytest.mark.asyncio
+async def test_concurrent_interjections_enter_the_active_model_once_in_receipt_order(
+    agent_runtime: AgentRuntime,
+) -> None:
+    runtime = agent_runtime
+    service = runtime.service()
+    initial = AgentRequest(content="整理石桥影片", request_key="interjections-initial")
+
+    class InterjectedModel(BarrierModel):
+        def __init__(self) -> None:
+            super().__init__(AgentModelResponse(text="还没读到补充。"))
+            self.user_passes: list[list[str]] = []
+
+        async def generate(self, **kwargs):
+            self.user_passes.append([
+                message.content for message in kwargs["messages"] if message.role == "user"
+            ])
+            if len(self.user_passes) == 1:
+                return await super().generate(**kwargs)
+            assert len(self.user_passes) == 2, "an unexpected supplement caused another send"
+            return AgentModelResponse(text="已收到两条补充。")
+
+    model = InterjectedModel()
+    accepted, created = await service.accept(runtime.thread_id, initial, model=model)
+    assert created
+    turn_id = accepted.turn_id
+    worker = asyncio.create_task(service.execute_queued(
+        turn_id, checkpointer=MemorySaver(), model=model,
+    ))
+    first = DirectorInterjectionBody(
+        thread_id=runtime.thread_id, request_key="steer-first", content="保留石桥入口。",
+    )
+    second = DirectorInterjectionBody(
+        thread_id=runtime.thread_id, request_key="steer-second", content="不要加旁白。",
+    )
+    payloads = (first, second, first)
+    requested = 0
+    waiting = asyncio.Event()
+
+    def observe_turn_locks(_conn, _cursor, statement, _params, _context, _many):
+        nonlocal requested
+        if "FROM director_turns" in statement and "FOR UPDATE" in statement:
+            requested += 1
+            if requested == len(payloads):
+                waiting.set()
+
+    contenders: list[asyncio.Task] = []
+    try:
+        async with asyncio.timeout(20):
+            await model.started.wait()
+            event.listen(runtime.engine.sync_engine, "before_cursor_execute", observe_turn_locks)
+            try:
+                # Hold the actual turn row until the independent sessions contend for it.
+                with runtime.database.engine.connect() as blocker, blocker.begin():
+                    blocker.execute(
+                        select(DirectorTurn.id).where(DirectorTurn.id == turn_id).with_for_update()
+                    )
+                    contenders = [
+                        asyncio.create_task(runtime.service().interject(turn_id, body))
+                        for body in payloads
+                    ]
+                    await waiting.wait()
+                    assert not any(task.done() for task in contenders)
+                first_receipt, second_receipt, replay = await asyncio.gather(*contenders)
+            finally:
+                event.remove(
+                    runtime.engine.sync_engine, "before_cursor_execute", observe_turn_locks,
+                )
+
+            assert replay == first_receipt and not replay.consumed and not second_receipt.consumed
+            assert {first_receipt.sequence, second_receipt.sequence} == {1, 2}
+            ordered = sorted(
+                [(first_receipt.sequence, first.content, first_receipt.message_id),
+                 (second_receipt.sequence, second.content, second_receipt.message_id)]
+            )
+            model.release.set()
+            settled = await worker
+            assert settled.status == "completed" and settled.assistant_message_id is not None
+            assert model.user_passes == [
+                [initial.content], [initial.content, *(content for _, content, _ in ordered)],
+            ]
+            consumed = await service.interject(turn_id, first)
+            assert consumed.consumed and consumed.message_id == first_receipt.message_id
+            with pytest.raises(ConflictError) as closed:
+                await service.interject(turn_id, first.model_copy(update={"request_key": "late"}))
+            assert closed.value.details["code"] == "DIRECTOR_INTERJECTION_CLOSED"
+
+        async with runtime.factory() as session:
+            rows = list(await session.scalars(
+                select(DirectorInterjection)
+                .where(DirectorInterjection.turn_id == turn_id)
+                .order_by(DirectorInterjection.sequence)
+            ))
+            assert [(row.sequence, row.message_id) for row in rows] == [
+                (sequence, message_id) for sequence, _, message_id in ordered
+            ]
+            assert all(row.consumed_at is not None for row in rows)
+            answer = await session.get(DirectorMessage, settled.assistant_message_id)
+            assert answer is not None and answer.content == "已收到两条补充。"
+            assert await session.scalar(
+                select(func.count(DirectorInvocation.id)).where(
+                    DirectorInvocation.turn_id == turn_id,
+                )
+            ) == 2
+            assert await session.scalar(
+                select(func.count(NodeRun.id)).where(NodeRun.project_id == runtime.project_id)
+            ) == 0
+    finally:
+        model.release.set()
+        await _cancel_pending(worker, *contenders)
+
+
 async def test_agent_stop_survives_fresh_reader_and_late_read_receipt(
     agent_runtime: AgentRuntime,
     monkeypatch: pytest.MonkeyPatch,
