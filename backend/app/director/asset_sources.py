@@ -32,6 +32,7 @@ def asset_reads(
     if name not in ASSET_READ_TOOLS or receipt.get("ok") is not True:
         return ()
     data, observed = receipt.get("data"), receipt.get("observed_versions")
+    identities: tuple[UUID, ...]
     try:
         if not isinstance(data, dict) or not isinstance(observed, dict):
             raise TypeError("missing read evidence")
