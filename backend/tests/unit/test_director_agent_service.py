@@ -3576,8 +3576,9 @@ async def test_composed_work_methods_persist_output_without_selected_styles(agen
     assert len(saved.result_hash) == 64 and len(saved.product.output_hash) == 64
 
 
+@pytest.mark.parametrize("typed_project", [False, True], ids=["unconfirmed-type", "single-comic"])
 async def test_empty_project_story_cast_confirms_then_delivers_two_speakers_and_narration(
-    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch, tmp_path,
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch, tmp_path, typed_project: bool,
 ) -> None:
     from hashlib import sha256
     from unittest.mock import AsyncMock
@@ -3630,10 +3631,11 @@ async def test_empty_project_story_cast_confirms_then_delivers_two_speakers_and_
         assert owner is not None and blank is not None
         # Keep the existing isolated text-fixture policy. Choose the actual
         # work type through ordinary project metadata, with no production calls.
-        await ProjectService(session).update_project(
-            project_id=project_id, actor=owner, expected_version=blank.version,
-            updates={"work_type": "single_comic"},
-        )
+        if typed_project:
+            await ProjectService(session).update_project(
+                project_id=project_id, actor=owner, expected_version=blank.version,
+                updates={"work_type": "single_comic"},
+            )
     world = replace(original, service=DirectorAgentService(
         original.factory, actor_id=original.service.actor_id,
         workspace_id=original.service.workspace_id, project_id=project_id,
@@ -3653,19 +3655,17 @@ async def test_empty_project_story_cast_confirms_then_delivers_two_speakers_and_
             for take in TAKES if take.shot_number is not None
         ],
     }
-    model = ScriptedModel(AgentModelResponse(tool_calls=[AgentToolCall(
-        call_id="cast-and-story", name=STORY_CAST_TOOL,
-        arguments={"story_markdown": STORY, "cast": cast},
-    )]))
+    model = ScriptedModel(
+        AgentModelResponse(tool_calls=[AgentToolCall(
+            call_id="cast-and-story", name=STORY_CAST_TOOL,
+            arguments={"story_markdown": STORY, "cast": cast},
+        )]),
+        AgentModelResponse(text="请先选择作品类型。"),
+    )
     outcome = await submit(world, thread.id, AgentRequest(
         content="从空项目创作灯会故事，安排两位虚构人物分别说话，穿插无角色旁白。",
         request_key="empty-story-cast", intent="create_goal",
     ), model=model)
-    assert len(model.calls) == 1 and outcome.master_run_id is not None, (
-        outcome.status, outcome.stop_reason, outcome.halt_receipt,
-    )
-    [proposal_id] = outcome.proposal_ids
-
     async def counts() -> tuple[int, ...]:
         async with world.factory() as session:
             return tuple([
@@ -3676,6 +3676,17 @@ async def test_empty_project_story_cast_confirms_then_delivers_two_speakers_and_
             ] + [int((await session.scalar(select(func.count(ProviderOperation.id)))) or 0)])
 
     assert await counts() == (0, 0, 0, 0, 0, 0, 0)
+    if not typed_project:
+        assert not outcome.proposal_ids
+        async with world.factory() as session:
+            assert not await session.scalar(select(DirectorProposal.id).where(
+                DirectorProposal.project_id == project_id,
+            ))
+        return
+    assert len(model.calls) == 1 and outcome.master_run_id is not None, (
+        outcome.status, outcome.stop_reason, outcome.halt_receipt,
+    )
+    [proposal_id] = outcome.proposal_ids
     app = create_app()
 
     async def request_session():
