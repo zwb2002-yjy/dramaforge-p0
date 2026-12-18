@@ -18,9 +18,10 @@ from wave import open as open_wave
 import httpx
 import pytest
 from app.access.guard import select_access_scope
+from app.access.projects import ProjectService
 from app.api.v1.director import router as director_router
 from app.api.v1.production import router as production_router
-from app.assets.models import Shot
+from app.assets.models import Asset, Shot
 from app.assets.script_import import import_script
 from app.config import get_settings
 from app.director.agent_proposals import DeliveryPlanProposalInput
@@ -303,6 +304,60 @@ async def test_ordinary_film_keeps_two_dialogue_speakers_and_independent_narrati
         assert speaker["asset_version_id"] == member["asset_version_id"]
         assert speaker["version_number"] == 1
         speakers[shot.shot_number] = speaker
+
+    if not overlong:
+        # Negative fixtures model private/revoked or obsolete saved identities,
+        # never a permission grant. Another visible participant cannot stand in.
+        saved_role = shots[0]
+        original_state = deepcopy(saved_role.director_state)
+        local_asset = await session.get(Asset, UUID(characters[0]["asset_id"]))
+        assert local_asset is not None
+        local_asset.allow_ai = False
+        await session.commit()
+        hidden = await tool.execute(
+            name="shot_get", arguments={"shot_id": str(saved_role.id)},
+            call_id="hidden-speaker", context=context,
+        )
+        assert hidden.ok and hidden.data and "saved_dialogue_speaker" not in hidden.data
+        human = await FilmProduction(session).describe_dialogue_speakers(
+            project_id=project.id, version_ids={UUID(characters[0]["asset_version_id"])},
+        )
+        assert human[UUID(characters[0]["asset_version_id"])].display_name == "小舟"
+        local_asset.allow_ai = True
+        await session.commit()
+
+        other_project = await ProjectService(session).create_project(
+            work_type="single_comic", workspace_id=project.workspace_id, name="其他合成项目",
+            aspect_ratio="9:16", actor=actor,
+        )
+        await select_access_scope(
+            session, user_id=actor.id, workspace_id=project.workspace_id,
+            project_id=other_project.id,
+        )
+        foreign = await seed_narration_still(
+            session, other_project, actor, store, key="other-project-cast",
+            name="外部项目角色", kind="character",
+        )
+        await select_access_scope(
+            session, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+        )
+        for reason, asset_id, version_id in (
+            ("missing", str(uuid4()), str(uuid4())),
+            ("other-project", foreign["asset_id"], foreign["asset_version_id"]),
+        ):
+            corrupt = deepcopy(original_state)
+            corrupt["production_participations"][0].update(
+                asset_id=asset_id, asset_version_id=version_id,
+            )
+            saved_role.director_state = corrupt
+            await session.commit()
+            missing = await tool.execute(
+                name="shot_get", arguments={"shot_id": str(saved_role.id)},
+                call_id=f"{reason}-speaker", context=context,
+            )
+            assert missing.ok and missing.data and "saved_dialogue_speaker" not in missing.data
+        saved_role.director_state = original_state
+        await session.commit()
 
     requests = []
 
