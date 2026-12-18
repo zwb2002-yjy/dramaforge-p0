@@ -707,7 +707,7 @@ async def test_formal_story_pg_retains_origins_across_threads_and_edits(formal_s
     assert len(history_calls) == 2 and reply not in str(history_calls[1])
 
 
-@pytest.mark.parametrize("change", ["withdrawal", "shot_version"])
+@pytest.mark.parametrize("change", ["withdrawal", "shot_version", "episode_withdrawal"])
 async def test_formal_read_pg_rechecks_current_proofs_at_the_text_marker(
     formal_story_world,
     monkeypatch,
@@ -716,11 +716,17 @@ async def test_formal_read_pg_rechecks_current_proofs_at_the_text_marker(
     world = formal_story_world
     agent = world.agent
     shot_id = world.shots[0]
-    thread = await _scoped_thread(agent, "scene", world.scene)
-    calls = _formal_reader(agent, "shot_get", {"shot_id": shot_id}, text="FORMAL-PG-SHOT-ONE")
-    accepted = await _accept(
-        agent, thread, {"content": "读取镜头并回答", "request_key": "formal-marker"}
-    )
+    if change == "episode_withdrawal":
+        thread, tool = world.thread, "episode_get"
+        arguments = {"episode_number": 1}
+        protected = "FORMAL-PG-EPISODE-BODY"
+    else:
+        thread, tool = await _scoped_thread(agent, "scene", world.scene), "shot_get"
+        arguments = {"shot_id": shot_id}
+        protected = "FORMAL-PG-SHOT-ONE"
+    calls = _formal_reader(agent, tool, arguments, text=protected)
+    content = "读取第一集已采用的故事" if change == "episode_withdrawal" else "读取镜头并回答"
+    accepted = await _accept(agent, thread, {"content": content, "request_key": "formal-marker"})
     turn_id = UUID(accepted["turn_id"])
     before = AgentModelCalls.model_step
     changed = False
@@ -734,15 +740,19 @@ async def test_formal_read_pg_rechecks_current_proofs_at_the_text_marker(
                     await db.scalars(
                         select(DirectorToolCall).where(
                             DirectorToolCall.turn_id == turn_id,
-                            DirectorToolCall.call_id == "shot_get",
+                            DirectorToolCall.call_id == tool,
                         )
                     )
                 ).one()
                 assert persisted.result["ok"] is True
-                assert "FORMAL-PG-SHOT-ONE" in str(persisted.result["data"])
-                shot = await db.get(Shot, UUID(shot_id))
-                version = shot.version
-            if change == "withdrawal":
+                assert protected in str(persisted.result["data"])
+                if change == "episode_withdrawal":
+                    assert persisted.result["data"]["id"] == world.episode
+                    assert persisted.result["data"]["episode_number"] == 1
+                else:
+                    shot = await db.get(Shot, UUID(shot_id))
+                    version = shot.version
+            if change in {"withdrawal", "episode_withdrawal"}:
                 await _set_file_use(
                     agent, world.source_file, state="revoked", key="formal-marker-revoke"
                 )

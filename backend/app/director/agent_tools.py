@@ -295,6 +295,10 @@ class EpisodeInput(_Strict):
     episode_id: UUID
 
 
+class EpisodeNumberInput(_Strict):
+    episode_number: int = Field(ge=1, le=2147483647, strict=True)
+
+
 class ShotsInput(PageInput):
     scene_id: UUID
 
@@ -674,6 +678,15 @@ _EPISODE_GET = _Definition(
     EpisodeInput, EpisodeRead, ("project",),
 )
 
+# Ordinary project discussion has no revision target UUID yet. Keep the
+# previously frozen UUID spec unchanged for actual revision requests.
+_EPISODE_BY_NUMBER = _Definition(
+    "episode_get",
+    "Read a saved episode in this project by its exact number to check story continuity. "
+    "Use the returned identity and version. Episode-only decisions do not apply to other episodes.",
+    EpisodeNumberInput, EpisodeRead, ("project",),
+)
+
 _FILM_MATERIALS = _Definition(
     "film_materials_list", "Read only fixed project pictures/video eligible for this film draft. "
     "Follow next_cursor with unchanged limit and outfit filter. Restart if content changes. "
@@ -749,6 +762,8 @@ class ToolRegistry:
             revision = (_FILM_PLAN_SECTION, _EPISODE_GET) if context.goal_revision else ()
             batch = () if context.goal_revision else (_SHOT_BATCH, _STORY_CAST)
             return (*self._definitions, _FILM_MATERIALS, *revision, _DELIVERY_PLAN, *batch)
+        if context is not None and context.scope_type == "project":
+            return (*self._definitions, _EPISODE_BY_NUMBER)
         return self._definitions
 
     def fingerprint(self, context: ToolContext | None = None) -> str:
@@ -1289,8 +1304,13 @@ class ToolExecutor:
                     if len(scenes) > inputs.limit
                     else None,
                 )
-            if definition.name == "episode_get" and isinstance(inputs, EpisodeInput):
-                episode = await reader.episode(inputs.episode_id)
+            if definition.name == "episode_get" and isinstance(
+                inputs, (EpisodeInput, EpisodeNumberInput),
+            ):
+                episode = (
+                    await reader.episode(inputs.episode_id) if isinstance(inputs, EpisodeInput)
+                    else await reader.episode_by_number(inputs.episode_number)
+                )
                 observe("episode", episode.id, episode.version)
                 await self._authorize_story_read(session, context, project, "episode", [episode])
                 text = EpisodeStoryText(

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import Select, select
+from sqlalchemy import ColumnElement, Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.guard import ProjectAccessGuard
@@ -50,9 +50,15 @@ class AgentReadService:
         return list(rows)
 
     async def episode(self, episode_id: UUID) -> Episode:
+        return await self._episode(Episode.id == episode_id)
+
+    async def episode_by_number(self, number: int) -> Episode:
+        return await self._episode(Episode.episode_number == number)
+
+    async def _episode(self, identity: ColumnElement[bool]) -> Episode:
         await self.project()
         row = await self._session.scalar(select(Episode).where(
-            Episode.id == episode_id, Episode.project_id == self._project_id,
+            identity, Episode.project_id == self._project_id,
         ))
         if row is None:
             raise NotFoundError("episode not found")
