@@ -144,6 +144,27 @@ async def _candidate_lineage(
     return (artifact, run, node) if run is not None else None
 
 
+async def is_shot_media_candidate(
+    session: AsyncSession,
+    *,
+    project_id: UUID,
+    shot_id: UUID,
+    artifact_id: UUID,
+    keyframe: bool,
+) -> bool:
+    """The same candidate lineage used by the Shot's review and Formal displays."""
+    return (
+        await _candidate_lineage(
+            session,
+            project_id=project_id,
+            shot_id=shot_id,
+            artifact_id=artifact_id,
+            expected_stage="keyframe" if keyframe else "video",
+            expected_artifact_type="image" if keyframe else "video",
+        )
+    ) is not None
+
+
 async def list_candidate_facts(
     session: AsyncSession,
     *,
