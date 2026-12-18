@@ -22,7 +22,14 @@ from app.contracts.agent import AgentToolCall
 from app.contracts.director_shot_batch import SHOT_BATCH_TOOL, ShotBatchProposalInput
 from app.director.agent_proposals import DeliveryPlanProposalInput, ShotPromptProposalInput
 from app.director.agent_tools import ToolSpec
+from app.director.answer_stream import public_answer
 from app.director.assistant_models import DirectorToolCall
+from app.director.creative_capabilities.agent_skills import (
+    SKILL_OUTPUT_CONFLICT,
+    SKILL_OUTPUT_CONFLICT_MESSAGE,
+    SkillConflictEvidence,
+    read_skill_conflict,
+)
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
@@ -45,6 +52,8 @@ _ERRORS: dict[str, tuple[str, bool, str]] = {
         True,
         "correct_input",
     ),
+    SKILL_OUTPUT_CONFLICT: (SKILL_OUTPUT_CONFLICT_MESSAGE, False, "none"),
+    "SkillProductTooLarge": ("Shorten the drafts or use fewer methods.", True, "correct_input"),
     "SkillOutputInvalid": (
         "The composed draft does not match its method contracts.",
         True,
@@ -179,6 +188,17 @@ def _proposal_input_issues(tool_name: str, raw: object) -> list[dict[str, str]]:
     return safe
 
 
+def displayable_skill_conflict(details: object) -> SkillConflictEvidence | None:
+    """Use the same answer boundary before persisting a skill conflict or showing a choice."""
+    evidence = read_skill_conflict(details)
+    if evidence is None or any(
+        not public_answer(candidate.value) or not public_answer(candidate.display_name)
+        for conflict in evidence.fields for candidate in conflict.alternatives
+    ):
+        return None
+    return evidence
+
+
 def _provenance(row: DirectorToolCall) -> dict[str, str]:
     previous = row.result.get("provenance")
     risk = previous.get("risk") if isinstance(previous, dict) else None
@@ -224,6 +244,16 @@ def _normalize(
     )):
         error["details"] = {"input_issues": issues}
     provenance = _provenance(row)
+    if not ok and not invalid and error_code == SKILL_OUTPUT_CONFLICT:
+        evidence = (
+            displayable_skill_conflict(raw_error.get("details"))
+            if row.tool_name == "creative_skill_run" and provenance["risk"] == "READ"
+            and isinstance(raw_error, dict) else None
+        )
+        error = (
+            {**error, "details": {"conflict": evidence.model_dump(mode="json")}}
+            if evidence is not None else _error("ToolResultInvalid")
+        )
     raw_provenance = raw.get("provenance")
     if (
         provenance["risk"] == "READ"

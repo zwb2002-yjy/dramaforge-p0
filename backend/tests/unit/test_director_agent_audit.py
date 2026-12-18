@@ -148,6 +148,87 @@ async def _complete(
     )
 
 
+@pytest.mark.parametrize(
+    "invalid", ["wrong_tool", "extra_details", "private_reasoning", "oversized_value"],
+)
+async def test_skill_conflict_receipt_rejects_untrusted_or_oversized_details(
+    audit_world: AuditWorld, invalid: str,
+) -> None:
+    world = audit_world
+    tool_name = "shot_get" if invalid == "wrong_tool" else "creative_skill_run"
+    value = {
+        "private_reasoning": "<think>UNPUBLISHED REASONING</think>",
+        "oversized_value": "桥" * 667,
+    }.get(invalid, "第一份字幕。")
+    alternatives = [
+        {"skill_id": key, "skill_version": "1", "contract_hash": digest * 64,
+         "display_name": label, "kind": "hint", "value": draft}
+        for key, digest, label, draft in (
+            ("method-one", "a", "方法一", value),
+            ("method-two", "b", "方法二", "第二份字幕。"),
+        )
+    ]
+    details = {"conflict": {
+        "source_context_hash": "c" * 64,
+        "fields": [{"field": "subtitle_plan", "alternatives": alternatives}],
+    }}
+    if invalid == "extra_details":
+        details["draft_inputs"] = {"secret": "UNPUBLISHED INPUT"}
+    call = AgentToolCall(call_id="malformed-method-evidence", name=tool_name, arguments=(
+        _call(world).arguments if invalid == "wrong_tool" else {
+            "methods": [
+                {"skill_id": row["skill_id"], "draft_outputs": {"subtitle_plan": row["value"]}}
+                for row in alternatives
+            ],
+        }
+    ))
+    async with world.factory() as session:
+        initial = await _prepare(session, world, call, _spec(tool_name))
+        receipt = await _complete(session, world, call.call_id, {
+            "call_id": call.call_id,
+            "ok": False,
+            "error": {"code": "SkillOutputConflict", "details": details},
+        })
+        assert receipt["error"]["code"] == "ToolResultInvalid"
+        assert receipt["error"]["details"] == {}
+        assert value not in str(receipt) and "第二份字幕。" not in str(receipt)
+        assert "UNPUBLISHED INPUT" not in str(public_summary(initial.row))
+
+
+def test_large_conflict_keeps_complete_alternatives_and_counts_omitted_fields() -> None:
+    from app.director.creative_capabilities.agent_skills import (
+        SkillMethodSelection,
+        SkillOutputConflict,
+        compile_skill_product,
+        read_skill_conflict,
+    )
+
+    fields = ("subtitle_first", "subtitle_second", "subtitle_third")
+    values = {"method-one": "1" + "\\\n" * 995 + "1", "method-two": "2" + "\\\n" * 995 + "2"}
+    contracts = {
+        skill_id: {
+            "skill_version": "1", "contract_hash": digest * 64,
+            "display_name": skill_id,
+            "outputs": [{"field": field, "kind": "hint"} for field in fields],
+        }
+        for skill_id, digest in (("method-one", "a"), ("method-two", "b"))
+    }
+    request = SkillMethodSelection.model_validate({"methods": [
+        {"skill_id": skill_id, "draft_outputs": dict.fromkeys(fields, value)}
+        for skill_id, value in values.items()
+    ]})
+    with pytest.raises(SkillOutputConflict) as stopped:
+        compile_skill_product(
+            request, contracts=contracts, observed_versions={}, allowed_tools=set(),
+            source_context_hash="c" * 64,
+        )
+    evidence = stopped.value.evidence
+    assert evidence.omitted_fields == 1 and len(evidence.fields) == 2
+    for conflict in evidence.fields:
+        assert {item.skill_id: item.value for item in conflict.alternatives} == values
+    assert read_skill_conflict({"conflict": evidence.model_dump(mode="json")}) == evidence
+
+
 async def test_completed_receipt_reused_without_executing_and_hash_ignores_timing(
     audit_world: AuditWorld,
 ) -> None:
