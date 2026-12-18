@@ -63,6 +63,7 @@ from app.director.complete_film_plan import (
 )
 from app.director.delivered_film import (
     RETAINED_FILM_DELIVERIES,
+    delivered_film_input,
     delivered_film_stale,
     retained_film_deliveries,
 )
@@ -312,7 +313,9 @@ class MasterRunFilmCandidate:
     ) -> DirectorMasterRunPlan:
         run, prior = await self._lock_manual_film_base(run_id, expected_run_revision, base)
         if not can_revise_film_plan(run) or prior is None or run.archived_at is not None:
-            raise state_conflict("MASTER_RUN_STATE_CONFLICT", "只能在确认前或暂停制作后更换本次模型。")
+            raise state_conflict(
+                "MASTER_RUN_STATE_CONFLICT", "只能在确认前或暂停制作后更换本次模型。",
+            )
         if base.kind == "accepted":
             await self.require_revisable_film_plan(prior)
         if delivered_film_input(prior.plan_data) is not None:

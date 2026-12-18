@@ -18,8 +18,7 @@ const bindingLabel = (model: { model_id: string; connection_name?: string | null
 export function FilmModelChoiceSummary({ plan }: { plan: Plan }) {
   const revision = plan.film_revision;
   const change = revision?.changes[0];
-  const flowKey =
-    revision && "model_choice_flow_key" in revision ? revision.model_choice_flow_key : undefined;
+  const flowKey = revision?.model_choice_flow_key;
   const episode = plan.complete_film?.episodes.find(
     (item) => item.episode_number === change?.episode_number,
   );
@@ -56,7 +55,7 @@ const availableStages = {
   video: { media: "video", purpose: "video", label: "视频" },
 } as const;
 
-export const filmModelChoiceErrors: Record<string, string> = {
+const filmModelChoiceErrors: Record<string, string> = {
   FILM_MODEL_CHOICE_EXISTING_EXECUTION: "有相关制作步骤已经开始或结果待核实，请先查看原任务。",
   FILM_MODEL_CHOICE_UNRELATED_CHANGE: "其他生成项也发生了变化，请重新核对完整方案。",
   FILM_MODEL_CHOICE_INPUT_CHANGED:

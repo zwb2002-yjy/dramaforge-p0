@@ -7018,6 +7018,13 @@ export interface components {
              */
             purpose: "identity" | "clothing" | "generic_reference";
         };
+        /** CompleteFilmModelChoiceRequest */
+        CompleteFilmModelChoiceRequest: {
+            /** Expected Run Revision */
+            expected_run_revision: number;
+            base: components["schemas"]["FilmRevisionBase"];
+            model_choice: components["schemas"]["FilmModelChoice"];
+        };
         /**
          * CompleteFilmNarrationApproval
          * @description The original narration text, segment and clip interval approved together.
@@ -9366,6 +9373,18 @@ export interface components {
             receipt_id?: string | null;
             citation?: components["schemas"]["LibraryCitation"] | null;
         };
+        /** FilmModelChoice */
+        FilmModelChoice: {
+            /** Episode Number */
+            episode_number: number;
+            /** Generation Key */
+            generation_key: string;
+            /**
+             * Requested Binding Id
+             * Format: uuid
+             */
+            requested_binding_id: string;
+        };
         /** FilmNewShot */
         "FilmNewShot-Input": {
             shot_number: components["schemas"]["StorySlotNumber"];
@@ -9461,6 +9480,8 @@ export interface components {
             /** Preserved Episode Numbers */
             preserved_episode_numbers: number[];
             provider_calls: components["schemas"]["FilmRevisionProviderCalls"];
+            /** Model Choice Flow Key */
+            model_choice_flow_key?: string | null;
             /** Episode Impacts */
             episode_impacts?: components["schemas"]["FilmRevisionEpisodeImpact"][] | null;
             /** Character Version Impacts */
@@ -22404,7 +22425,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CompleteFilmPlanRequest"];
+                "application/json": components["schemas"]["CompleteFilmPlanRequest"] | components["schemas"]["CompleteFilmModelChoiceRequest"];
             };
         };
         responses: {
