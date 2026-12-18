@@ -67,7 +67,8 @@ def main() -> None:
         raise RuntimeError("Refusing to set any provider trust outside the exact quality runtime")
     address = pin_quality_speech_origin(run_id)
     os.environ["PROVIDER_BASE_URL_ALLOW_PRIVATE"] = "true"
-    os.environ["PROVIDER_TRUSTED_HTTP_NETWORKS"] = json.dumps([f"{address}/32"])
+    # Settings uses a comma-separated list, not JSON. Trust only this pinned peer.
+    os.environ["PROVIDER_TRUSTED_HTTP_NETWORKS"] = f"{address}/32"
     os.environ["INSTITUTION_SYNTHETIC_SPEECH_URL"] = f"http://{address}:{_PORT}/n13-narration"
     os.execv(sys.executable, (sys.executable, *_ROLES[sys.argv[1]]))
 

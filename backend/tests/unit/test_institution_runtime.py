@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import ipaddress
 import json
 import socket
 import sys
@@ -11,6 +12,8 @@ from types import ModuleType
 from unittest.mock import Mock
 
 import pytest
+from app.config import Settings
+from pydantic import ValidationError
 
 _RUN_ID = "df-quality-a1b2c3d4-spec-123456789abc-institution-1"
 _TRUST_KEYS = (
@@ -127,7 +130,12 @@ def test_only_same_run_peer_enables_exact_synthetic_transport(
         quality_runtime.main()
         environment = quality_runtime.os.environ
         assert environment["PROVIDER_BASE_URL_ALLOW_PRIVATE"] == "true"
-        assert json.loads(environment["PROVIDER_TRUSTED_HTTP_NETWORKS"]) == [f"{address}/32"]
+        settings = Settings(_env_file=None)
+        assert environment["PROVIDER_TRUSTED_HTTP_NETWORKS"] == f"{address}/32"
+        assert settings.provider_base_url_allow_private is True
+        assert settings.provider_trusted_network_objects() == (
+            ipaddress.IPv4Network(f"{address}/32"),
+        )
         assert environment["INSTITUTION_SYNTHETIC_SPEECH_URL"] == (
             f"http://{address}:9000/n13-narration"
         )
@@ -146,3 +154,31 @@ def test_only_same_run_peer_enables_exact_synthetic_transport(
     connect.assert_called_once_with(address, 9000, timeout=4)
     peer.request.assert_called_once_with("GET", "/n13-narration/fixture-identity")
     peer.close.assert_called_once_with()
+
+
+def test_legacy_json_network_is_rejected_by_real_settings(
+    quality_environment: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PROVIDER_TRUSTED_HTTP_NETWORKS", '["172.30.40.8/32"]')
+    with pytest.raises(ValidationError, match="entry is not a valid network"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("key", _TRUST_KEYS)
+def test_preconfigured_trust_is_not_replaced(
+    quality_runtime: ModuleType, quality_environment: None, monkeypatch: pytest.MonkeyPatch,
+    key: str,
+) -> None:
+    monkeypatch.setenv(key, "do-not-replace")
+    pin_origin = Mock(side_effect=AssertionError("preconfigured trust reached the network"))
+    execute = Mock()
+    monkeypatch.setattr(quality_runtime, "pin_quality_speech_origin", pin_origin)
+    monkeypatch.setattr(quality_runtime.os, "execv", execute)
+
+    with pytest.raises(RuntimeError, match="outside the exact quality runtime"):
+        quality_runtime.main()
+
+    pin_origin.assert_not_called()
+    execute.assert_not_called()
+    assert set(_TRUST_KEYS).intersection(quality_runtime.os.environ) == {key}
+    assert quality_runtime.os.environ[key] == "do-not-replace"
