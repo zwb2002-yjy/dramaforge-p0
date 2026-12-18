@@ -11,7 +11,7 @@ export function ResearchComparison({
     return (
       <EventTimeComparison
         {...props}
-        onSaved={() => onSaved("已保留两条原文，并保存用户的年代判断。")}
+        onSaved={() => onSaved("已保存事件对照，两条原文来自各自的固定版本。")}
       />
     );
   }

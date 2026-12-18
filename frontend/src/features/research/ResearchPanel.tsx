@@ -143,6 +143,7 @@ export function ResearchPanel({
       return;
     const discussionBody = { ...rev.body };
     delete discussionBody.identity_review;
+    delete discussionBody.event_stage_review;
     attachToDirector({
       label: `研究版本 ${rev.number} · ${selected.current?.summary || "文化研究"}`,
       research_ref: {
@@ -517,6 +518,7 @@ export function ResearchPanel({
                   delete body.related_place_ids;
                   delete body.time_review;
                   delete body.identity_review;
+                  delete body.event_stage_review;
                   setPublication({
                     workspaceId,
                     kind: selected.kind as ResearchKind,
@@ -615,9 +617,10 @@ export function ResearchPanel({
                         ) : (
                           historical.data.applied_result_version === null &&
                           selected.kind === "event" &&
-                          Boolean(currentRevision.data.body.time_review) && (
-                            <p>采纳会更新待核实的正文；原来人工判定的年代及引文会保留。</p>
-                          )
+                          Boolean(
+                            currentRevision.data.body.time_review ||
+                            currentRevision.data.body.event_stage_review,
+                          ) && <p>采纳会更新待核实的正文；原有年代、阶段判断及对应引文会保留。</p>
                         )}
                         <Button
                           disabled={

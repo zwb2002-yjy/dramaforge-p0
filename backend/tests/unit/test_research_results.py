@@ -8,7 +8,7 @@ import pytest
 from app.access.models import Project, User, Workspace
 from app.assets.project_files import ProjectFileService
 from app.assets.research import CitationInput, ResearchConflictError, ResearchService
-from app.assets.research_bodies import content_hash, validate_body
+from app.assets.research_bodies import content_hash, research_text_projection, validate_body
 from app.assets.research_models import ResearchResultRevision
 from app.shared.errors import ValidationAppError
 from app.storage.minio_store import InMemoryObjectStore
@@ -432,6 +432,36 @@ async def test_event_time_review_keeps_each_source_and_only_accepts_a_cited_year
     cited_time = await service.list_citations(unknown.revision_id)
     assert len(cited_time) == 2
 
+    first_date_citation = next(
+        item.id for item in cited_time if item.file_revision_id == left.file_revision_id
+    )
+    still_uncertain = {
+        "decision": "unknown",
+        "evidence": [
+            {"revision_id": str(unknown_revision.id), "citation_id": str(first_date_citation)},
+            review["evidence"][1],
+        ],
+    }
+    stage_body = {**unknown_revision.body, "event_stage_review": still_uncertain}
+    with pytest.raises(ValidationAppError) as stage_not_model:
+        validate_body("event", stage_body, allow_time_review=True)
+    assert stage_not_model.value.details["code"] == "RESEARCH_EVENT_STAGE_REVIEW_USER_REQUIRED"
+    adjudicated = await service.append_revision(
+        first.result_id, expected_version=unknown.result_version,
+        base_revision_id=unknown.revision_id, body=stage_body, verification="user_asserted",
+        citations=[], request_key="event-stage-unknown",
+    )
+    stage_revision = await service.read_revision(adjudicated.revision_id)
+    assert stage_revision.body == stage_body
+    assert research_text_projection(stage_revision.body) == research_text_projection(
+        unknown_revision.body,
+    )
+    stage_citations = [
+        item for item in await service.list_citations(stage_revision.id)
+        if item.claim_key == "event_stage"
+    ]
+    assert len(stage_citations) == 2
+
     # The model may finish from a prior base, but a freshly reopened comparison
     # must not let that candidate erase a later human Unknown decision.
     session = research["session"]
@@ -463,20 +493,21 @@ async def test_event_time_review_keeps_each_source_and_only_accepts_a_cited_year
         ], kind="event", body=body)
         return row
 
-    outdated = await model_candidate(after.id, unknown_revision.number + 1)
+    outdated = await model_candidate(after.id, stage_revision.number + 1)
     with pytest.raises(ResearchConflictError) as stale:
         await service.accept_candidate(
-            first.result_id, expected_version=unknown.result_version,
-            base_revision_id=unknown.revision_id, candidate_revision_id=outdated.id,
+            first.result_id, expected_version=adjudicated.result_version,
+            base_revision_id=adjudicated.revision_id, candidate_revision_id=outdated.id,
             request_key="event-stale-accept",
         )
     assert stale.value.code == "RESEARCH_CANDIDATE_STALE_BASE"
-    assert (await service.read_result(first.result_id)).current_revision_id == unknown.revision_id
+    event = await service.read_result(first.result_id)
+    assert event.current_revision_id == adjudicated.revision_id
     assert (await service.read_revision(outdated.id)).body["time"]["start"] == "1902"
 
-    fresh = await model_candidate(unknown.revision_id, outdated.number + 1)
+    fresh = await model_candidate(adjudicated.revision_id, outdated.number + 1)
     decision = dict(
-        expected_version=unknown.result_version, base_revision_id=unknown.revision_id,
+        expected_version=adjudicated.result_version, base_revision_id=adjudicated.revision_id,
         candidate_revision_id=fresh.id, request_key="event-fresh-accept",
     )
     accepted = await service.accept_candidate(first.result_id, **decision)
@@ -485,6 +516,7 @@ async def test_event_time_review_keeps_each_source_and_only_accepts_a_cited_year
     assert adopted.verification == "unverified"
     assert adopted.body["description"] == fresh.body["description"]
     assert adopted.body["time"] is None and adopted.body["time_review"] == no_date
+    assert adopted.body["event_stage_review"] == still_uncertain
     assert adopted.content_hash == content_hash(adopted.body) != fresh.content_hash
     citations = await service.list_citations(adopted.id)
 
@@ -496,6 +528,9 @@ async def test_event_time_review_keeps_each_source_and_only_accepts_a_cited_year
     assert sorted(identity(item) for item in citations if item.claim_key == "time") == sorted(
         identity(item) for item in cited_time
     )
+    assert sorted(identity(item) for item in stage_citations) == sorted(
+        identity(item) for item in citations if item.claim_key == "event_stage"
+    )
     assert [item.source_fragment_id for item in citations if item.claim_key == "root"] == [
         first_fragment.id
     ]
@@ -506,6 +541,19 @@ async def test_event_time_review_keeps_each_source_and_only_accepts_a_cited_year
         item for item in citations if item.claim_key == "time"
         and item.file_revision_id == left.file_revision_id
     )
+    stage_copy = next(item for item in citations if item.claim_key == "event_stage")
+    with pytest.raises(ValidationAppError) as stage_not_date:
+        await service.append_revision(
+            first.result_id, expected_version=accepted.result_version, base_revision_id=adopted.id,
+            body={"description": adopted.body["description"], "time_review": {
+                **review, "evidence": [
+                    {"revision_id": str(adopted.id), "citation_id": str(stage_copy.id)},
+                    review["evidence"][1],
+                ],
+            }},
+            verification="user_asserted", citations=[], request_key="stage-is-not-date-evidence",
+        )
+    assert stage_not_date.value.details["code"] == "RESEARCH_TIME_EVIDENCE_UNAVAILABLE"
     reviewed_again = await service.append_revision(
         first.result_id, expected_version=accepted.result_version, base_revision_id=adopted.id,
         body={"description": "复核年代", "time_review": {

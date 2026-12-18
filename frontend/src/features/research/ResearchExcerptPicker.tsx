@@ -12,6 +12,10 @@ import { describeFile } from "./researchDraftSources";
 const PAGE_SIZE = 8;
 const MAX_SELECTED = 4;
 
+function readableExcerptCitation(citation: ResearchRevisionRead["citations"][number]) {
+  return citation.source_available && !["identity", "event_stage"].includes(citation.claim_key);
+}
+
 function backedByCurrentCitations(
   chunk: SearchHit,
   file: ProjectFileRead,
@@ -31,7 +35,7 @@ function backedByCurrentCitations(
       if (!span || typeof span !== "object" || !("fragment_id" in span)) return false;
       return revision.citations.some(
         (citation) =>
-          citation.source_available &&
+          readableExcerptCitation(citation) &&
           citation.file_revision_id === chunk.revision_id &&
           citation.source_fragment_id === span.fragment_id,
       );
@@ -56,7 +60,8 @@ export function ResearchExcerptPicker({
   const [picked, setPicked] = useState<SearchHit[]>([]);
   const choices = files.filter((file) =>
     revision.citations.some(
-      (citation) => citation.source_available && citation.file_revision_id === file.revision_id,
+      (citation) =>
+        readableExcerptCitation(citation) && citation.file_revision_id === file.revision_id,
     ),
   );
   const current = choices.find(({ id }) => id === fileId);

@@ -17,6 +17,7 @@ from app.access.models import Project
 from app.assets.library_contracts import SearchHit
 from app.assets.library_index import MAX_CHUNK
 from app.assets.library_page_reads import PassageWindow
+from app.assets.research_bodies import PRIVATE_COMPARISON_CLAIMS
 from app.assets.research_models import ResearchCitation
 from app.director.library_citations import (
     LibraryCitation,
@@ -163,7 +164,7 @@ async def read_project_excerpts(
         ).where(
             ResearchCitation.project_id == project.id,
             ResearchCitation.research_revision_id == research_revision_id,
-            ResearchCitation.claim_key != "identity",
+            ResearchCitation.claim_key.not_in(PRIVATE_COMPARISON_CLAIMS),
         ))).tuples()
     }
     retrieval = PassageWindow(

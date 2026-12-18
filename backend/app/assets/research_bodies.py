@@ -19,6 +19,7 @@ from app.shared.errors import ValidationAppError
 
 SCHEMA_VERSION: Literal[1] = 1
 MAX_CITATIONS = 200
+PRIVATE_COMPARISON_CLAIMS = ("identity", "event_stage")
 
 
 class ResearchBodyBase(BaseModel):
@@ -38,8 +39,8 @@ class ResearchEvidenceRef(BaseModel):
     citation_id: UUID
 
 
-class IdentityReview(BaseModel):
-    """A human decision scoped to two fixed, still-separate person or place entries."""
+class ResearchPairReview(BaseModel):
+    """A human judgment about two fixed sources, never a merge or a date selection."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -59,7 +60,7 @@ class NamedBody(ResearchBodyBase):
     display_name: str = Field(min_length=1, max_length=240)
     aliases: list[str] = Field(default_factory=list, max_length=50)
     description: str = Field(default="", max_length=8_000)
-    identity_review: IdentityReview | None = Field(
+    identity_review: ResearchPairReview | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
 
@@ -99,6 +100,9 @@ class EventBody(ResearchBodyBase):
     time_review: EventTimeReview | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    event_stage_review: ResearchPairReview | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 class TimelineItem(BaseModel):
@@ -129,7 +133,12 @@ _BODIES: dict[str, type[ResearchBodyBase]] = {
 
 
 def validate_body(
-    kind: str, raw: object, *, allow_time_review: bool = False, allow_identity_review: bool = False,
+    kind: str,
+    raw: object,
+    *,
+    allow_time_review: bool = False,
+    allow_identity_review: bool = False,
+    allow_event_stage_review: bool = False,
 ) -> dict[str, object]:
     """Validate one typed body and return its canonical JSON object."""
     if kind not in RESEARCH_KINDS:
@@ -148,6 +157,14 @@ def validate_body(
             details={"code": "RESEARCH_TIME_REVIEW_USER_REQUIRED"},
         )
     if (
+        isinstance(parsed, EventBody) and parsed.event_stage_review is not None
+        and not allow_event_stage_review
+    ):
+        raise ValidationAppError(
+            "事件阶段对照只能由用户基于指定原文保存",
+            details={"code": "RESEARCH_EVENT_STAGE_REVIEW_USER_REQUIRED"},
+        )
+    if (
         isinstance(parsed, NamedBody)
         and parsed.identity_review is not None
         and not allow_identity_review
@@ -162,7 +179,8 @@ def validate_body(
 def research_text_projection(body: dict[str, object]) -> dict[str, object]:
     """Keep private comparison IDs out of both research text inputs and the search index."""
     result = {
-        key: value for key, value in body.items() if key not in {"time_review", "identity_review"}
+        key: value for key, value in body.items()
+        if key not in {"time_review", "identity_review", "event_stage_review"}
     }
     if isinstance(review := body.get("time_review"), dict):
         result["time_review"] = {
@@ -187,6 +205,8 @@ def claim_keys(kind: str, body: dict[str, object]) -> set[str]:
             keys.update(f"item:{index}" for index in range(len(items)))
     elif kind == "event":
         keys.add("time")
+        if isinstance(body.get("event_stage_review"), dict):
+            keys.add("event_stage")
     elif kind in {"person", "place"} and isinstance(body.get("identity_review"), dict):
         keys.add("identity")
     return keys

@@ -27,13 +27,13 @@ from app.assets.models import ProjectFile, ProjectFileRevision
 from app.assets.research_bodies import (
     MAX_CITATIONS,
     EventTimeReview,
-    IdentityReview,
+    ResearchPairReview,
     TimePoint,
     claim_keys,
     content_hash,
     validate_body,
 )
-from app.assets.research_identity import current_identity_evidence
+from app.assets.research_comparison import current_pair_evidence
 from app.assets.research_models import (
     RESEARCH_KINDS,
     RESEARCH_VERIFICATIONS,
@@ -110,6 +110,13 @@ def _citation_payload(citations: list[CitationInput]) -> list[object]:
         ]
         for item in citations
     ]
+
+
+def _citation_input(row: ResearchCitation) -> CitationInput:
+    return CitationInput(
+        row.source_fragment_id, row.file_revision_id, row.claim_key,
+        row.locator_override, row.quoted_text,
+    )
 
 
 class ResearchService:
@@ -327,15 +334,15 @@ class ResearchService:
             )
 
     async def _citations_to_copy(
-        self, source_id: UUID, *, fixed: tuple[UUID, str] | None = None,
+        self, source_id: UUID, *, fixed: tuple[UUID, set[str]] | None = None,
     ) -> list[ResearchCitation]:
         revision = ResearchCitation.research_revision_id
         claim = ResearchCitation.claim_key
         selected: ColumnElement[bool] = revision == source_id
         if fixed is not None:
-            fixed_revision, fixed_claim = fixed
-            selected = (selected & (claim != fixed_claim)) | (
-                (revision == fixed_revision) & (claim == fixed_claim)
+            fixed_revision, fixed_claims = fixed
+            selected = (selected & claim.not_in(fixed_claims)) | (
+                (revision == fixed_revision) & claim.in_(fixed_claims)
             )
         citations = list(await self.session.scalars(
             select(ResearchCitation).where(ResearchCitation.project_id == self.project_id, selected)
@@ -455,12 +462,8 @@ class ResearchService:
             )
         if review == previous:
             # A prose correction keeps the already accepted review and its evidence intact.
-            fixed = [
-                CitationInput(
-                    row.source_fragment_id, row.file_revision_id, row.claim_key,
-                    row.locator_override, row.quoted_text,
-                ) for row in await self.list_citations(base.id) if row.claim_key == "time"
-            ]
+            fixed = [_citation_input(row) for row in await self.list_citations(base.id)
+                     if row.claim_key == "time"]
         else:
             if selected.evidence[0].revision_id != base.id:
                 raise ResearchConflictError(
@@ -480,6 +483,7 @@ class ResearchService:
                 view = next((
                     row for row in await self.citation_views(revision.id)
                     if row.citation.id == evidence.citation_id and row.source_available
+                    and row.citation.claim_key in {"root", "time"}
                 ), None)
                 if view is None:
                     raise ValidationAppError(
@@ -515,6 +519,59 @@ class ResearchService:
             raise ValidationAppError("引用数超过上限")
         return list(merged.values())
 
+    async def _event_review(
+        self,
+        base: ResearchResultRevision,
+        body: dict[str, object],
+        citations: list[CitationInput],
+        verification: str,
+    ) -> tuple[list[CitationInput], str]:
+        """Record a stage disagreement without adjudicating any date or rewriting the event."""
+        previous = base.body.get("event_stage_review")
+        raw = body.get("event_stage_review", previous)
+        if raw is None:
+            return await self._time_review(base, body, citations, verification), verification
+        review = ResearchPairReview.model_validate(raw)
+        body["event_stage_review"] = review.model_dump(mode="json")
+        if raw == previous:
+            fixed = [_citation_input(row) for row in await self.list_citations(base.id)
+                     if row.claim_key == "event_stage"]
+            retained = await self._time_review(
+                base, body, [cite for cite in citations if cite.claim_key != "event_stage"],
+                verification,
+            )
+        else:
+            if verification != "user_asserted":
+                raise ValidationAppError(
+                    "事件阶段对照必须由用户明确确认。",
+                    details={"code": "RESEARCH_EVENT_STAGE_REVIEW_USER_REQUIRED"},
+                )
+            before = validate_body(
+                "event", {key: value for key, value in base.body.items()
+                          if key != "event_stage_review"}, allow_time_review=True,
+            )
+            if citations or before != {key: value for key, value in body.items()
+                                       if key != "event_stage_review"}:
+                raise ResearchConflictError(
+                    "RESEARCH_EVENT_STAGE_SAVE_TEXT_FIRST",
+                    "先保存正文、年代或引文修正，再单独记录事件阶段对照。",
+                )
+            views = await current_pair_evidence(
+                self, base=base, kind="event", review=review, comparison="EVENT_STAGE",
+            )
+            fixed = [
+                CitationInput(
+                    view.fragment.id, view.citation.file_revision_id, "event_stage",
+                    view.location_override()[0], view.citation.quoted_text,
+                ) for view in views
+            ]
+            retained = [_citation_input(row) for row in await self.list_citations(base.id)
+                        if row.claim_key != "event_stage"]
+            verification = base.verification
+        if len(retained) + len(fixed) > MAX_CITATIONS:
+            raise ValidationAppError("引用数超过上限")
+        return retained + fixed, verification
+
     async def _identity_review(
         self,
         base: ResearchResultRevision,
@@ -527,7 +584,7 @@ class ResearchService:
         raw = body.get("identity_review", previous)
         if raw is None:
             return citations, verification
-        review = IdentityReview.model_validate(raw)
+        review = ResearchPairReview.model_validate(raw)
         if raw == previous:
             fixed = [
                 CitationInput(
@@ -550,7 +607,9 @@ class ResearchService:
                 raise ResearchConflictError(
                     "RESEARCH_IDENTITY_SAVE_TEXT_FIRST", "请先保存正文修正，再完成同名对照。",
                 )
-            views = await current_identity_evidence(self, base=base, kind=kind, review=review)
+            views = await current_pair_evidence(
+                self, base=base, kind=kind, review=review, comparison="IDENTITY",
+            )
             fixed = [
                 CitationInput(
                     view.fragment.id, view.citation.file_revision_id, "identity",
@@ -585,6 +644,7 @@ class ResearchService:
         result = await self._result(result_id, lock=True)
         canonical = validate_body(
             result.kind, body, allow_time_review=True, allow_identity_review=True,
+            allow_event_stage_review=True,
         )
         request_hash = _request_hash(
             ["append", str(result_id), expected_version, str(base_revision_id),
@@ -600,7 +660,7 @@ class ResearchService:
             )
         if result.current_revision_id is not None:
             if result.kind == "event":
-                citations = await self._time_review(
+                citations, verification = await self._event_review(
                     await self._revision(result.current_revision_id), canonical, citations,
                     verification,
                 )
@@ -612,6 +672,10 @@ class ResearchService:
         elif canonical.get("identity_review") is not None:
             raise ResearchConflictError(
                 "RESEARCH_IDENTITY_STALE", "先保存原始条目，才能进行同名对照。",
+            )
+        elif canonical.get("event_stage_review") is not None:
+            raise ResearchConflictError(
+                "RESEARCH_EVENT_STAGE_STALE", "先保存原始事件条目，才能进行阶段对照。",
             )
         revision = ResearchResultRevision(
             project_id=self.project_id,
@@ -696,16 +760,24 @@ class ResearchService:
         )
         fixed = None
         body, digest = candidate.body, candidate.content_hash
-        claim = "time" if result.kind == "event" else "identity"
-        review_field = f"{claim}_review"
-        if base is not None and base.body.get(review_field) is not None:
-            payload = {**candidate.body, review_field: base.body[review_field]}
-            if claim == "time":
-                payload["time"] = base.body.get("time")
-            body = validate_body(
-                result.kind, payload, allow_time_review=True, allow_identity_review=True,
-            )
-            digest, fixed = content_hash(body), (base.id, claim)
+        if base is not None:
+            payload = dict(candidate.body)
+            claims = {"time", "event_stage"} if result.kind == "event" else {"identity"}
+            fixed_claims = set()
+            for claim in claims:
+                field = f"{claim}_review"
+                if base.body.get(field) is not None:
+                    payload[field] = base.body[field]
+                    fixed_claims.add(claim)
+            if fixed_claims:
+                if result.kind == "event":
+                    payload["time"] = base.body.get("time")
+                    fixed_claims.add("time")
+                body = validate_body(
+                    result.kind, payload, allow_time_review=True, allow_identity_review=True,
+                    allow_event_stage_review=True,
+                )
+                digest, fixed = content_hash(body), (base.id, fixed_claims)
         citations = await self._citations_to_copy(candidate.id, fixed=fixed)
         revision = ResearchResultRevision(
             project_id=self.project_id,

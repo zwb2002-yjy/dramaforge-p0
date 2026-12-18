@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from app.api.v1 import knowledge as project_files
 from app.shared.security import CSRF_HEADER
 from app.storage.minio_store import InMemoryObjectStore
@@ -427,3 +428,122 @@ def test_http_identity_comparison_preserves_evidence_identity_after_detach(api, 
     assert client.get(f"{base}/research-results/{second['result_id']}").json()[
         "current_revision_id"
     ] == second["id"]
+
+
+@pytest.mark.parametrize("judgment", ["different", "unknown"])
+def test_event_stage_review_has_its_own_citations_and_does_not_change_the_year(
+    api, monkeypatch, judgment,
+):
+    client, factory = api
+    store = InMemoryObjectStore()
+    monkeypatch.setattr(project_files, "get_object_store", lambda: store)
+    project = _project(client, _register(client), "Event stages")
+    base = f"/api/v1/projects/{project}"
+    csrf = {CSRF_HEADER: _csrf(client)}
+    quotes = (
+        "地方志：旧桥初建于1886年。",
+        "校勘札记：旧桥初建于1892年。",
+        "碑文：旧桥复建于1930年。",
+    )
+    files = []
+    for index, quote in enumerate(quotes):
+        upload = client.post(
+            f"{base}/files", headers=csrf, content=quote.encode(),
+            params={"filename": f"桥史原件{index}.txt", "request_key": f"bridge-source-{index}"},
+        )
+        assert upload.status_code == 201, upload.text
+        files.append(upload.json())
+    assert asyncio.run(process_project_files(factory, store=store)) == {"processed": 3, "failed": 0}
+
+    def read(revision_id):
+        response = client.get(f"{base}/research-revisions/{revision_id}")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def evidence(revision, file):
+        cite = next(item for item in revision["citations"] if (
+            item["file_revision_id"] == file["revision_id"] and item["claim_key"] != "event_stage"
+        ))
+        return {"revision_id": revision["id"], "citation_id": cite["id"]}
+
+    results = []
+    for index, (file, quote) in enumerate(zip(files, quotes, strict=True)):
+        item = client.get(f"{base}/files/{file['id']}").json()
+        fragments = client.get(
+            f"{base}/extractions/{item['current_extraction_id']}/fragments"
+        ).json()["items"]
+        response = client.post(
+            f"{base}/research-results", headers=csrf, json={
+                "request_key": f"bridge-event-{index}", "kind": "event",
+                "verification": "unverified",
+                "body": {"description": f"旧桥研究说法 {index + 1}"},
+                "citations": [{
+                    "file_revision_id": file["revision_id"],
+                    "source_fragment_id": fragments[0]["id"],
+                    "quoted_text": quote,
+                }],
+            },
+        )
+        assert response.status_code == 201, response.text
+        results.append((response.json(), read(response.json()["revision_id"])))
+    (initial, first), (_, alternative), (_, later) = results
+    target = f"{base}/research-results/{initial['result_id']}"
+    time_review = {
+        "stage": "first_build", "year": "1886", "choice": "first",
+        "evidence": [evidence(first, files[0]), evidence(alternative, files[1])],
+    }
+
+    def append(receipt, body, key):
+        return client.post(f"{target}/revisions", headers=csrf, json={
+            "request_key": key, "expected_version": receipt["result_version"],
+            "base_revision_id": receipt["revision_id"], "verification": "user_asserted",
+            "body": body, "citations": [],
+        })
+
+    accepted = append(initial, {**first["body"], "time_review": time_review}, "bridge-date")
+    assert accepted.status_code == 201, accepted.text
+    dated = read(accepted.json()["revision_id"])
+    assert dated["body"]["time"]["start"] == "1886"
+    note = {
+        "decision": judgment, "evidence": [evidence(dated, files[0]), evidence(later, files[2])],
+    }
+    body = {**dated["body"], "event_stage_review": note}
+    mixed = append(accepted.json(), {**body, "time": None}, "try-changing-date-with-stage")
+    assert mixed.status_code == 409
+    assert mixed.json()["code"] == "RESEARCH_EVENT_STAGE_SAVE_TEXT_FIRST"
+    assert client.get(target).json()["current_revision_id"] == dated["id"]
+    saved = append(accepted.json(), body, "bridge-stage")
+    assert saved.status_code == 201, saved.text
+    assert append(accepted.json(), body, "bridge-stage").json() == saved.json()
+    saved_version = read(saved.json()["revision_id"])
+    assert saved_version["body"] == body and saved_version["verification"] == dated["verification"]
+    assert read(dated["id"]) == dated
+    assert read(later["id"]) == later
+    assert client.get(f"{base}/research-results/{later['result_id']}").json()[
+        "current_revision_id"
+    ] == later["id"]
+
+    stage = [item for item in saved_version["citations"] if item["claim_key"] == "event_stage"]
+    assert {item["quoted_text"] for item in stage} == {quotes[0], quotes[2]}
+    assert {item["file_revision_id"] for item in stage} == {
+        files[0]["revision_id"], files[2]["revision_id"],
+    }
+    original = f"{base}/file-revisions/{files[2]['revision_id']}/original"
+    assert client.get(original).status_code == 200
+    for file in [files[0], files[2]]:
+        detached = client.delete(
+            f"{base}/files/{file['id']}", headers=csrf,
+            params={"expected_version": file["content_version"]},
+        )
+        assert detached.status_code == 200, detached.text
+    historical = read(saved_version["id"])
+    assert historical["content_hash"] == saved_version["content_hash"]
+    assert historical["body"] == body
+    unavailable = [item for item in historical["citations"] if not item["source_available"]]
+    assert {item["claim_key"] for item in unavailable} == {"time", "event_stage"}
+    assert all(item["quoted_text"] == "" and item["locator"]["kind"] == "paragraph"
+               for item in unavailable)
+    assert quotes[0] not in str(historical) and quotes[2] not in str(historical)
+    assert client.get(original).status_code == 404
+    assert not read(later["id"])["citations"][0]["quoted_text"]
+    assert append(accepted.json(), body, "bridge-stage").json() == saved.json()

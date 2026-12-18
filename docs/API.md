@@ -1105,6 +1105,14 @@ locator_override 仅可缩小原片段的范围，保留页／段／表格身份
 本判定及其专用引文不自动进入
 导演原文选段，也不发布为共享知识或作为自动创作前提。
 
+事件阶段的人工对照沿用同一研究修订入口。记录
+`event_stage_review={decision:different|unknown,evidence:[{revision_id,citation_id},{revision_id,citation_id}]}`
+时提交当前事件正文及 `time_review` 原值，`citations:[]`，其余修改先另存。服务从两个当前事件条目
+校验固定引文和两份不同可读原件，另存两条 `event_stage` 引文，保留原正文、年代、日期引文及核验状态。
+对照不指定新的日期，不合并事件；重新分析的候选、普通正文修正不替换已保存的对照。事件原件解除关联后，
+历史读取保留原版本、定位和判定，已不可用的引文不回显原句。该私有判断和专用引文不送入导演模型正文，
+也不能用作导演原文选段或替代当前研究用途及外发准入。
+
 ### 独立知识库与项目固定引用
 
 `KnowledgeBody`使用D2安全形状：只允许KnowledgeEntry关联，不能序列化私有ResearchResult/Fragment ID。
