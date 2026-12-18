@@ -17,6 +17,7 @@ from app.assets.models import AssetVersion
 from app.config import clear_settings_cache
 from app.contracts.shot_reference import ShotReferenceIntent
 from app.execution.models import Artifact, ProviderOperation
+from app.execution.runtime_invariants import evaluate_required_dependencies
 from app.production.models import ShotReferenceBinding
 from app.storage.minio_store import reset_object_store_for_tests
 from app.workers import jobs
@@ -80,10 +81,24 @@ async def test_shared_asset_reaches_both_episode_provider_submissions(
     await session.commit()
     assert planned_artifacts == [str(artifact.id), str(artifact.id)]
 
-    # Run both queued shots through the actual worker composition, including
-    # its same-transaction story-source check before each new submission.
+    # Run the actual queued prompt prerequisites, then both keyframes through
+    # the Worker job and its same-transaction story-source check.
+    prompt_run_ids: list[UUID] = []
+    for run in runs:
+        dependency = await evaluate_required_dependencies(session, run=run)
+        assert dependency.action == "defer"
+        [prompt] = dependency.dependencies
+        assert prompt.node_key == "prompt" and prompt.run_id is not None
+        prompt_run_ids.append(prompt.run_id)
+    await session.commit()
+
     factory = async_sessionmaker(session.bind, expire_on_commit=False)
     monkeypatch.setattr(jobs, "get_session_factory", lambda: factory)
+    for prompt_run_id in prompt_run_ids:
+        prompt_result = await jobs.execute_node_run({}, str(prompt_run_id))
+        assert prompt_result["status"] == "completed"
+    assert not submitted
+
     results = [await jobs.execute_node_run({}, str(run.id)) for run in runs]
     assert [result["status"] for result in results] == ["completed", "completed"]
     assert [result["node_run_id"] for result in results] == [str(run.id) for run in runs]
