@@ -56,3 +56,27 @@ it("does not equate an unproven version impact with no dependency when adopting"
   expect(screen.getByText("仍需核对：第 1 集、第 2 集、第 3 集。")).toBeVisible();
   expect(screen.getByText(/采用只更新素材版本，不会重做影片或调用模型/)).toBeVisible();
 });
+
+it("shows an outfit picture change without implying a new character edition or a final look", () => {
+  render(
+    <FilmCharacterImpact
+      impacts={[
+        {
+          ...impact,
+          next_version_id: impact.previous_version_id ?? "prior-x",
+          next_version_number: 1,
+          clothing_change: {
+            previous_member_id: "old-shirt",
+            previous_member_label: "旅途外衣",
+            next_member_id: "new-shirt",
+            next_member_label: "仪式礼服",
+          },
+        },
+      ]}
+    />,
+  );
+  expect(screen.getByText("小林的服装参考图：旅途外衣 → 仪式礼服")).toBeVisible();
+  expect(screen.getByText("本次只在以下各集更换服装参考图：第 1 集。")).toBeVisible();
+  expect(screen.getByText(/第 2 集已使用原服装参考图/)).toBeVisible();
+  expect(screen.getByText(/参考图的使用不代表成片造型一致/)).toBeVisible();
+});

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.guard import ProjectAccessGuard
 from app.access.models import Project, User
-from app.assets.models import Asset
+from app.assets.models import Asset, AssetVersionReference
 from app.assets.private_edit_media import list_private_edit_media, read_private_edit_media
 from app.assets.public_assets import ProjectPublicAssetLinkService, PublicAssetService
 from app.assets.public_edit_media import read_public_edit_media
@@ -41,6 +41,7 @@ class FilmMaterialsInput(BaseModel):
 
     limit: int = Field(default=6, ge=1, le=50, strict=True)
     cursor: PageCursor | None = None
+    outfits_for_asset_id: UUID | None = None
 
 
 class FilmMaterialsRead(BaseModel):
@@ -54,6 +55,9 @@ class FilmMaterialsRead(BaseModel):
     page_hash: str
     has_more: bool
     next_cursor: str | None
+    outfits_for_asset_id: UUID | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 # Keep the declaration IDs, byte hashes and private source identities out of the tool DTO.
@@ -62,6 +66,7 @@ type _Member = tuple[dict[str, JsonValue], object]
 
 async def _private(
     session: AsyncSession, project_id: UUID, *, external: bool,
+    outfits_for_asset_id: UUID | None,
 ) -> AsyncIterator[_Member]:
     cursor = None
     while True:
@@ -69,16 +74,38 @@ async def _private(
         page = await list_private_edit_media(
             session, project_id, slot=None, limit=16, cursor=cursor,
         )
-        if page.items:
+        candidates = page.items
+        if outfits_for_asset_id is not None:
+            candidates = [
+                item for item in candidates
+                if item.asset_id == outfits_for_asset_id and item.media_kind == "image"
+            ]
+            if candidates:
+                wardrobe_ids = set(await session.scalars(
+                    select(AssetVersionReference.id)
+                    .join(Asset, Asset.current_version_id == AssetVersionReference.asset_version_id)
+                    .where(
+                        Asset.id == outfits_for_asset_id, Asset.project_id == project_id,
+                        Asset.kind == "character", AssetVersionReference.project_id == project_id,
+                        AssetVersionReference.reference_role == "outfit",
+                        AssetVersionReference.id.in_(
+                            {item.asset_version_reference_id for item in candidates},
+                        ),
+                    )
+                ))
+                candidates = [
+                    item for item in candidates if item.asset_version_reference_id in wardrobe_ids
+                ]
+        if candidates:
             allowed = {row.id: (row.version, row.ai_permission_revision) for row in (
                 await session.execute(select(
                     Asset.id, Asset.version, Asset.ai_permission_revision,
                 ).where(
                     Asset.project_id == project_id, Asset.status != "recycled", Asset.allow_ai,
-                    Asset.id.in_({item.asset_id for item in page.items}),
+                    Asset.id.in_({item.asset_id for item in candidates}),
                 ))
             )}
-            for item in page.items:
+            for item in candidates:
                 if item.asset_id not in allowed:
                     continue
                 try:
@@ -101,6 +128,8 @@ async def _private(
                     "media_kind": item.media_kind,
                     "duration_seconds": item.duration_seconds,
                     "version": item.version_number,
+                    **({"reference_role": "outfit", "member_label": item.label}
+                       if outfits_for_asset_id is not None else {}),
                     "source": {
                         "kind": "asset_version",
                         "asset_id": str(item.asset_id),
@@ -186,19 +215,23 @@ async def _public(
 
 async def _members(
     session: AsyncSession, project: Project, actor_id: UUID, *, external: bool,
+    outfits_for_asset_id: UUID | None = None,
 ) -> AsyncIterator[_Member]:
     actor = await session.get(User, actor_id)
     if actor is None or not actor.is_active:
         raise NotFoundError("Director actor is unavailable")
-    async for member in _private(session, project.id, external=external):
+    async for member in _private(
+        session, project.id, external=external, outfits_for_asset_id=outfits_for_asset_id,
+    ):
         yield member
-    async for member in _public(session, project.id, actor, external=external):
-        yield member
+    if outfits_for_asset_id is None:
+        async for member in _public(session, project.id, actor, external=external):
+            yield member
 
 
 async def _window(
     session: AsyncSession, project: Project, actor_id: UUID, start: int, limit: int,
-    *, external: bool,
+    *, external: bool, outfits_for_asset_id: UUID | None = None,
 ) -> tuple[list[_Member], int, str]:
     # Project.version alone does not change on link, adoption or declaration changes.
     # Fold the ordered, authorized projection in batches. Retain at most one result page.
@@ -207,10 +240,13 @@ async def _window(
         str(project.workspace_id), str(project.id), project.version,
         project.allow_external_cloud, project.external_cloud_revision,
         str(actor_id), external,
+        *(["outfits", str(outfits_for_asset_id)] if outfits_for_asset_id is not None else []),
     ]))
     rows: list[_Member] = []
     total = 0
-    async for member in _members(session, project, actor_id, external=external):
+    async for member in _members(
+        session, project, actor_id, external=external, outfits_for_asset_id=outfits_for_asset_id,
+    ):
         fingerprint.update(encoded(member))
         if start <= total < start + limit:
             rows.append(member)
@@ -227,6 +263,7 @@ async def read_film_materials(
     start = int(request.cursor.split(":")[1]) if request.cursor else 0
     rows, total, revision = await _window(
         session, project, actor_id, start, request.limit, external=external,
+        outfits_for_asset_id=request.outfits_for_asset_id,
     )
     binding = digest([scope, request.limit, revision])
     if position(request.cursor, binding) != (start, 0) or (request.cursor and not rows):
@@ -237,6 +274,7 @@ async def read_film_materials(
             items=[item for item, _ in rows], page_hash=digest(rows),
             start=start, end=end, total=total, revision=revision, has_more=end < total,
             next_cursor=continuation(binding, end) if end < total else None,
+            outfits_for_asset_id=request.outfits_for_asset_id,
         )
         if fits(page):
             return page
@@ -259,6 +297,7 @@ async def require_film_materials_page(
         )
         rows, total, revision = await _window(
             session, authorized, actor_id, page.start, len(page.items), external=external,
+            outfits_for_asset_id=page.outfits_for_asset_id,
         )
         if (
             ([item for item, _ in rows], total, revision) != (page.items, page.total, page.revision)
@@ -296,7 +335,7 @@ async def require_material_reads(
         ))
         receipts = {(turn_id, key): result for turn_id, key, result in records}
         pages = []
-        needed: set[str] = set()
+        needed: dict[UUID | None, set[str]] = {}
         for ref in reads:
             receipt = receipts.get((ref.origin_turn_id, ref.call_id))
             if (
@@ -308,17 +347,26 @@ async def require_material_reads(
                 raise PageChanged
             page = FilmMaterialsRead.model_validate(receipt.get("data"))
             pages.append(page)
-            needed.update(digest(item) for item in page.items)
-        current: dict[str, _Member] = {}
-        if needed:
-            async for member in _members(session, authorized, actor_id, external=external):
+            needed.setdefault(page.outfits_for_asset_id, set()).update(
+                digest(item) for item in page.items
+            )
+        current: dict[UUID | None, dict[str, _Member]] = {}
+        for asset_id, keys in needed.items():
+            observed: dict[str, _Member] = {}
+            current[asset_id] = observed
+            if not keys:
+                continue
+            async for member in _members(
+                session, authorized, actor_id, external=external, outfits_for_asset_id=asset_id,
+            ):
                 key = digest(member[0])
-                if key in needed:
-                    current[key] = member
-                    if current.keys() == needed:
+                if key in keys:
+                    observed[key] = member
+                    if observed.keys() == keys:
                         break
         for page in pages:
-            if digest([current[digest(item)] for item in page.items]) != page.page_hash:
+            observed = current[page.outfits_for_asset_id]
+            if digest([observed[digest(item)] for item in page.items]) != page.page_hash:
                 raise PageChanged
         return tuple(pages)
     except (KeyError, PageChanged, ValidationError) as exc:

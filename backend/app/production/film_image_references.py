@@ -73,8 +73,16 @@ async def freeze_film_image_references(
             .execution_options(populate_existing=True)
         )).all()
     }
+    identity_roles: dict[tuple[UUID, UUID], set[str]] = {}
+    for ref in inputs:
+        found = members.get(ref.asset_version_reference_id)
+        if ref.purpose == "identity" and found is not None:
+            identity_roles.setdefault((ref.asset_id, ref.asset_version_id), set()).add(
+                found[2].reference_role
+            )
     pinned = []
     seen: set[UUID] = set()
+    outfit_targets: set[tuple[UUID, UUID]] = set()
     for image in inputs:
         found = members.get(image.asset_version_reference_id)
         if found is None:
@@ -82,9 +90,20 @@ async def freeze_film_image_references(
         asset, version_number, member = found
         if (
             asset.id != image.asset_id or asset.current_version_id != image.asset_version_id
-            or asset.kind != ("character" if image.purpose == "identity" else "scene")
+            or asset.kind != ("scene" if image.purpose == "generic_reference" else "character")
         ):
             raise _reference_unavailable()
+        if image.purpose == "clothing":
+            target = (image.asset_id, image.asset_version_id)
+            if (
+                member.reference_role != "outfit" or target not in identity_roles
+                or "outfit" in identity_roles[target] or target in outfit_targets
+            ):
+                raise ValidationAppError(
+                    "每个角色仅选一张本版本的服装图，并同时选择同版本的角色参考图。",
+                    details={"code": "COMPLETE_FILM_CLOTHING_REFERENCE_INVALID"},
+                )
+            outfit_targets.add(target)
         try:
             media = await read_adopted_media_member(
                 session, project_id=project.id, reference_id=image.asset_version_reference_id,
@@ -113,11 +132,11 @@ async def freeze_film_image_references(
     )
     by_artifact = {item.artifact_id: item for item in pinned}
     ordered_pins = []
-    for ref in ordered:
-        item = by_artifact.get(ref.artifact_id) if ref.artifact_id is not None else None
+    for intent in ordered:
+        item = by_artifact.get(intent.artifact_id) if intent.artifact_id is not None else None
         if item is None or (
-            ref.asset_version_id != item.source.asset_version_id
-            or ref.fingerprint != item.fingerprint or ref.mime_type != item.mime_type
+            intent.asset_version_id != item.source.asset_version_id
+            or intent.fingerprint != item.fingerprint or intent.mime_type != item.mime_type
         ):
             raise _reference_unavailable()
         ordered_pins.append(item)

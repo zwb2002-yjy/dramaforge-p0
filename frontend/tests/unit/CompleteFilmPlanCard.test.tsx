@@ -60,18 +60,19 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
 }
 
 describe("Complete film plan in the project conversation", () => {
-  it("shows the exact fixed character and scene images without expanding the episode", () => {
+  it("shows the exact fixed character, outfit and scene images without expanding the episode", () => {
     const plan = fixture();
     const episode = plan.episodes[0];
     const images = [
       { purpose: "identity", name: "小林", label: "人物正面", version: 2 },
+      { purpose: "clothing", name: "小林", label: "仪式礼服", version: 2 },
       { purpose: "generic_reference", name: "河岸", label: "清晨全景", version: 4 },
     ] as const;
     const pins = images.map(({ purpose, name, label, version }) => ({
       source: {
         kind: "asset_version" as const,
-        asset_id: "asset-" + purpose,
-        asset_version_id: "fixed-version-" + purpose,
+        asset_id: "asset-" + (purpose === "clothing" ? "identity" : purpose),
+        asset_version_id: "fixed-version-" + (purpose === "clothing" ? "identity" : purpose),
         asset_version_reference_id: "member-" + purpose,
         purpose,
       },
@@ -117,7 +118,7 @@ describe("Complete film plan in the project conversation", () => {
         destination_host: "127.0.0.1",
         purpose: "video_generation",
         required_purposes: [],
-        payload_summary: { text_count: 1, reference_count: 2, file_count: 0, fragment_count: 0 },
+        payload_summary: { text_count: 1, reference_count: 3, file_count: 0, fragment_count: 0 },
         source_eligibility: {
           allowed: true,
           status: "eligible",
@@ -134,10 +135,13 @@ describe("Complete film plan in the project conversation", () => {
     expect(screen.getByRole("region", { name: "本方案使用的参考图" })).toBeVisible();
     expect(screen.getByText("角色参考图：小林 · 人物正面（版本 2）")).toBeVisible();
     expect(screen.getByText("场景参考图：河岸 · 清晨全景（版本 4）")).toBeVisible();
+    expect(screen.getByText("服装参考图：小林 · 仪式礼服（版本 2）")).toBeVisible();
+    expect(screen.getByText("服装图会作为生成参考，实际造型仍需审片确认。")).toBeVisible();
     expect(
       screen.getAllByRole("link", { name: "查看原图" }).map((link) => link.getAttribute("href")),
     ).toEqual([
       "/api/v1/projects/project-1/artifacts/image-identity/content",
+      "/api/v1/projects/project-1/artifacts/image-clothing/content",
       "/api/v1/projects/project-1/artifacts/image-generic_reference/content",
     ]);
   });

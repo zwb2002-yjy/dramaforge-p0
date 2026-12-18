@@ -8,12 +8,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
-from app.assets.models import Asset, AssetVersion, Episode
+from app.assets.models import Asset, AssetVersion, AssetVersionReference, Episode
 from app.contracts.delivered_film import DeliveredEpisodeEvidence, DeliveredFilmEvidence
 from app.contracts.film_character_impact import (
     FilmCharacterEpisodeUse,
     FilmCharacterVersionImpact,
     FilmCharacterWorkImpact,
+    FilmClothingReferenceChange,
 )
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_film import (
@@ -60,15 +61,18 @@ class _Work:
 
     def impact(
         self, asset_id: UUID, version_id: UUID | None, edited: set[int],
+        *, clothing: FilmClothingReferenceChange | None = None,
     ) -> FilmCharacterWorkImpact:
         proven: dict[int, list[int]] = {}
         checked: dict[int, int] = {}
         for clip in self.selected:
             checked[clip.episode] = checked.get(clip.episode, 0) + 1
             if any(
-                pin.source.purpose == "identity"
+                pin.source.purpose == ("clothing" if clothing is not None else "identity")
                 and pin.source.asset_id == asset_id
                 and pin.source.asset_version_id == version_id
+                and (clothing is None
+                     or pin.source.asset_version_reference_id == clothing.previous_member_id)
                 for pin in clip.pins
             ):
                 proven.setdefault(clip.episode, []).append(clip.ordinal)
@@ -93,12 +97,23 @@ class _Work:
 class _Change:
     source: CompleteFilmImageReference
     previous_version_id: UUID | None
+    previous_member_id: UUID | None
 
 
 def _character_refs(generation: object) -> tuple[CompleteFilmImageReference, ...]:
     if not isinstance(generation, CompleteFilmDraftGeneration):
         return ()
-    return tuple(ref for ref in (generation.image_references or ()) if ref.purpose == "identity")
+    return tuple(
+        ref for ref in (generation.image_references or ())
+        if ref.purpose in {"identity", "clothing"}
+    )
+
+
+def _reference_relation(ref: CompleteFilmImageReference) -> tuple[UUID, UUID | None]:
+    return (
+        ref.asset_version_id,
+        ref.asset_version_reference_id if ref.purpose == "clothing" else None,
+    )
 
 
 def _explicit_changes(
@@ -134,7 +149,7 @@ def _explicit_changes(
             ordinal = operation.clip_ordinal + 1
             old_refs = tuple(
                 pin.source for pin in clips.get((number, ordinal), ())
-                if pin.source.purpose == "identity"
+                if pin.source.purpose in {"identity", "clothing"}
             )
             old_source = original.clips[operation.clip_ordinal].source
             if not old_refs and isinstance(old_source, GeneratedFilmSource):
@@ -146,19 +161,22 @@ def _explicit_changes(
         else:
             continue
         for source in new_refs:
+            previous = [ref for ref in old_refs if ref.purpose == source.purpose]
             prior = {
-                ref.asset_version_id for ref in old_refs
-                if ref.asset_id == source.asset_id and ref.purpose == "identity"
+                _reference_relation(ref) for ref in previous if ref.asset_id == source.asset_id
             }
-            if source.asset_version_id in prior:
+            if _reference_relation(source) in prior:
                 continue
-            # A known different character is not a version change. A clip with no
-            # usable historic identity can only report the newly requested edition.
-            if not prior and old_refs:
+            # A different character is not a version change. Missing clothing records
+            # stay unknown; a matched identity alone is not evidence of a costume.
+            if not prior and previous:
                 continue
-            versions: tuple[UUID | None, ...] = tuple(sorted(prior)) if prior else (None,)
-            for version_id in versions:
-                edits.setdefault(_Change(source, version_id), set()).add(number)
+            versions: tuple[tuple[UUID | None, UUID | None], ...] = (
+                tuple(sorted(prior, key=lambda item: (str(item[0]), str(item[1]))))
+                if prior else ((None, None),)
+            )
+            for version_id, member_id in versions:
+                edits.setdefault(_Change(source, version_id, member_id), set()).add(number)
     return edits
 
 
@@ -380,14 +398,16 @@ class FilmCharacterImpactReader:
             plan, before, delivered=delivered, accepted=revision.base.kind != "pending",
         )
         changes = _explicit_changes(revision=revision, before=before, after=after, observed=work)
-        grouped: dict[tuple[UUID, UUID | None, UUID], set[int]] = {}
+        grouped: dict[tuple[UUID, UUID | None, UUID, UUID | None, UUID | None], set[int]] = {}
         for change, edited in changes.items():
+            next_id, member_id = _reference_relation(change.source)
             identity = (
-                change.source.asset_id, change.previous_version_id, change.source.asset_version_id,
+                change.source.asset_id, change.previous_version_id, next_id,
+                change.previous_member_id, member_id,
             )
             grouped.setdefault(identity, set()).update(edited)
         impacts = []
-        for (asset_id, previous, next_id), edited in grouped.items():
+        for (asset_id, previous, next_id, prior_member, next_member), edited in grouped.items():
             target = (await self.session.execute(
                 select(Asset.name, AssetVersion.version_number)
                 .join(AssetVersion, AssetVersion.asset_id == Asset.id)
@@ -403,11 +423,36 @@ class FilmCharacterImpactReader:
                 AssetVersion.id == previous, AssetVersion.asset_id == asset_id,
                 AssetVersion.project_id == self.project.id,
             )) if previous is not None else None
+            clothing = None
+            if next_member is not None:
+                member_rows = (await self.session.scalars(
+                    select(AssetVersionReference).where(
+                        AssetVersionReference.project_id == self.project.id,
+                        AssetVersionReference.reference_role == "outfit",
+                        AssetVersionReference.id.in_(
+                            [item for item in (prior_member, next_member) if item is not None],
+                        ),
+                        AssetVersionReference.asset_version_id.in_(
+                            [version for version in (previous, next_id) if version is not None],
+                        ),
+                    )
+                )).all()
+                labels = {(item.asset_version_id, item.id): item.label for item in member_rows}
+                if (next_id, next_member) not in labels:
+                    continue
+                clothing = FilmClothingReferenceChange(
+                    previous_member_id=prior_member,
+                    previous_member_label=(
+                        labels.get((previous, prior_member)) if previous and prior_member else None
+                    ),
+                    next_member_id=next_member, next_member_label=labels[next_id, next_member],
+                )
             impacts.append(FilmCharacterVersionImpact(
                 asset_id=asset_id, display_name=target.name,
                 previous_version_id=previous, previous_version_number=old_number,
                 next_version_id=next_id, next_version_number=target.version_number,
-                works=(work.impact(asset_id, previous, edited),),
+                works=(work.impact(asset_id, previous, edited, clothing=clothing),),
+                clothing_change=clothing,
             ))
         return tuple(impacts)
 

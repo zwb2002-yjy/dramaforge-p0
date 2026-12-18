@@ -589,7 +589,10 @@ _DELIVERY_PLAN = _Definition(
     "do not substitute a reference or silently downgrade. For supported draft omni_reference, "
     "copy exact asset_version sources from film_materials_list into image_references and verify "
     "asset kind with asset_get: purpose identity for character, generic_reference for scene. "
-    "Do not drop unsupported inputs or switch bindings silently. "
+    "For a selected outfit, read film_materials_list with outfits_for_asset_id; copy that exact "
+    "member as purpose clothing alongside a separate identity image of the same adopted version. "
+    "An outfit image guides generation; never promise clothing consistency or change other "
+    "episodes without approval. Do not drop unsupported inputs or switch bindings silently. "
     "For Chinese narration, add one "
     "'旁白[key]：exact text' line after the episode heading, before scenes. Bind its unique clip "
     "audio_source and exact subtitle to a generation with the same key, stage voice, mode_id "
@@ -636,7 +639,8 @@ _EPISODE_GET = _Definition(
 
 _FILM_MATERIALS = _Definition(
     "film_materials_list", "Read only fixed project pictures/video eligible for this film draft. "
-    "Follow next_cursor with unchanged limit for [start,end). Restart if content changes. "
+    "Follow next_cursor with unchanged limit and outfit filter. Restart if content changes. "
+    "Use outfits_for_asset_id for an adopted character's outfit pictures only. "
     "Copy the exact source into the plan. Never guess a member ID.",
     FilmMaterialsInput, FilmMaterialsRead, ("project",),
 )

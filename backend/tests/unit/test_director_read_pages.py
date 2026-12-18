@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 from app.access.guard import select_access_scope
 from app.access.models import Project, User
-from app.assets.models import Asset, AssetVersionReference
+from app.assets.models import Asset, AssetVersion, AssetVersionReference
 from app.assets.public_asset_models import ProjectPublicAssetLink
 from app.assets.public_assets import (
     ProjectPublicAssetLinkService,
@@ -33,7 +33,7 @@ from app.director.agent_sources import (
 )
 from app.director.agent_tools import ToolExecutor, _Definition
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
-from app.director.film_materials import require_film_materials_page
+from app.director.film_materials import require_film_materials_page, require_material_reads
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ValidationAppError
 from sqlalchemy import select
@@ -643,3 +643,62 @@ async def test_material_page_freezes_render_grants_without_external_permission(p
         else:
             assert str(grant.access.public_asset_link_id) == source["public_asset_link_id"]
             assert str(grant.access.publication_item_id) == source["publication_item_id"]
+
+
+async def test_outfit_filter_binds_cursor_and_rechecks_actual_mixed_read_receipts(planning):
+    w = planning
+    ctx = w.context
+    await _private(w, 2)
+    async with w.factory() as session:
+        chosen = await session.get(AssetVersionReference, UUID(int=1))
+        other = await session.get(AssetVersionReference, UUID(int=2))
+        version = await session.get(AssetVersion, chosen.asset_version_id)
+        other_version = await session.get(AssetVersion, other.asset_version_id)
+        chosen.reference_role = "outfit"
+        chosen.label = "Travel coat"
+        session.add(AssetVersionReference(
+            id=UUID(int=3), project_id=ctx.project_id, asset_version_id=version.id,
+            artifact_id=other.artifact_id, reference_role="outfit", label="Ceremony coat",
+        ))
+        selected_asset_id, other_asset_id = version.asset_id, other_version.asset_id
+        await session.commit()
+    filtered = await _journal(w, {"limit": 1, "outfits_for_asset_id": str(selected_asset_id)}, 1)
+    default = await _journal(w, {"limit": 1}, 2)
+    assert filtered["outfits_for_asset_id"] == str(selected_asset_id)
+    assert filtered["next_cursor"]
+    assert filtered["items"][0]["reference_role"] == "outfit"
+    assert filtered["items"][0]["member_label"] == "Travel coat"
+    assert "outfits_for_asset_id" not in default and "reference_role" not in default["items"][0]
+    denied = await _read(w, {
+        "limit": 1, "cursor": filtered["next_cursor"],
+        "outfits_for_asset_id": str(other_asset_id),
+    })
+    assert not denied.ok and denied.error.code == "ContextStale" and denied.data is None
+    continued = await _read(w, {
+        "limit": 1, "cursor": filtered["next_cursor"],
+        "outfits_for_asset_id": str(selected_asset_id),
+    })
+    assert continued.ok and continued.data["items"][0]["member_label"] == "Ceremony coat"
+    async with w.factory() as session:
+        recorded = list(await session.scalars(select(DirectorToolCall).where(
+            DirectorToolCall.turn_id == ctx.turn_id,
+        ).order_by(DirectorToolCall.step)))
+        reads = tuple(MaterialRead(
+            origin_turn_id=ctx.turn_id, call_id=call.call_id,
+            result_hash=call.result["result_hash"],
+        ) for call in recorded)
+        project = await session.get(Project, ctx.project_id)
+        pages = await require_material_reads(
+            session, project=project, actor_id=ctx.actor_id, reads=reads, external=False,
+        )
+        assert pages[0].outfits_for_asset_id == selected_asset_id
+        assert pages[1].outfits_for_asset_id is None
+        asset = await session.get(Asset, selected_asset_id)
+        asset.allow_ai = False
+        asset.ai_permission_revision += 1
+        await session.flush()
+        with pytest.raises(ValidationAppError) as stale:
+            await require_material_reads(
+                session, project=project, actor_id=ctx.actor_id, reads=reads, external=False,
+            )
+        assert stale.value.details["code"] == "CONTEXT_STALE"

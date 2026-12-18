@@ -162,7 +162,7 @@ class CompleteFilmImageReference(BaseModel):
     asset_id: UUID
     asset_version_id: UUID
     asset_version_reference_id: UUID
-    purpose: Literal["identity", "generic_reference"]
+    purpose: Literal["identity", "clothing", "generic_reference"]
 
 
 class CompleteFilmPinnedImageReference(BaseModel):

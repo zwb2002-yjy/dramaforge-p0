@@ -240,8 +240,12 @@ function FilmImageReferences({
           <ol>
             {references.map((reference) => (
               <li key={reference.source.asset_version_reference_id}>
-                {reference.source.purpose === "identity" ? "角色参考图" : "场景参考图"}：
-                {reference.display_name}
+                {reference.source.purpose === "identity"
+                  ? "角色参考图"
+                  : reference.source.purpose === "clothing"
+                    ? "服装参考图"
+                    : "场景参考图"}
+                ：{reference.display_name}
                 {reference.member_label && reference.member_label !== reference.display_name
                   ? ` · ${reference.member_label}`
                   : ""}
@@ -252,6 +256,9 @@ function FilmImageReferences({
               </li>
             ))}
           </ol>
+          {references.some((reference) => reference.source.purpose === "clothing") && (
+            <p>服装图会作为生成参考，实际造型仍需审片确认。</p>
+          )}
         </div>
       ))}
     </section>
