@@ -147,7 +147,8 @@ class ContextAssembler:
             actor_id=self._sessions.actor_id, thread=thread, request=request,
         )
         context = prepare_tool_context(
-            self._sessions, thread, request, turn_id=turn_id, deadline=deadline, discussion=discussion,
+            self._sessions, thread, request, turn_id=turn_id, deadline=deadline,
+            discussion=discussion,
         )
         reader = self._sessions.reader(session)
         if thread.scope_type == "scene":

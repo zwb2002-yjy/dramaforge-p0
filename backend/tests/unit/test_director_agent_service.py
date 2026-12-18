@@ -2557,8 +2557,6 @@ async def test_explicit_speaker_choice_uses_the_ordinary_durable_apply(
     agent_world, case, configured_director_runtime, monkeypatch,
 ) -> None:
     import httpx
-    from fastapi import FastAPI
-
     from app.access.guard import select_access_scope
     from app.api.v1.director import router as director_router
     from app.assets.models import Asset
@@ -2581,6 +2579,7 @@ async def test_explicit_speaker_choice_uses_the_ordinary_durable_apply(
         issue_session_token,
     )
     from app.storage.minio_store import InMemoryObjectStore
+    from fastapi import FastAPI
     from tests.fixtures.film_narration import seed_narration_still
 
     world = agent_world
@@ -2598,6 +2597,7 @@ async def test_explicit_speaker_choice_uses_the_ordinary_durable_apply(
         )
         requested = await seed_narration_still(
             session, project, actor, store, key="new-speaker", name="阿岚", kind="character",
+            color=(75, 120, 150),
         )
         chosen = requested
         shot.dialogue = "灯已经挂好了。"
@@ -2635,10 +2635,27 @@ async def test_explicit_speaker_choice_uses_the_ordinary_durable_apply(
         call_id="choose-speaker", name=SHOT_SPEAKER_TOOL,
         arguments={"asset_id": original["asset_id"]} if case == "model-invents-target" else {},
     )]), AgentModelResponse(text="不能保存不在当前镜头中的角色。"))
+    goal_id, revision = None, None
+    if case == "discussion-purpose":
+        from app.director.master_run_models import DirectorMasterRun
+
+        goal = await submit(
+            world, thread.id,
+            AgentRequest(content="继续完善灯会故事", request_key="speaker-review-goal",
+                         intent="create_goal"),
+            model=ScriptedModel(AgentModelResponse(text="已记录故事目标。")),
+        )
+        async with world.factory() as session:
+            run = await session.get(DirectorMasterRun, goal.master_run_id)
+            assert run is not None
+            goal_id, revision = run.id, run.revision
     request = AgentRequest(
         content="谁说这句话？" if case == "plain-discussion" else SPEAKER_REQUEST,
         request_key=f"speaker-{case}",
-        purpose="discussion" if case == "discussion-purpose" else None,
+        intent="continue_goal" if goal_id else "conversation",
+        master_run_id=goal_id,
+        expected_run_revision=revision,
+        purpose="discussion" if goal_id else None,
         ui_context=AgentUIContext(selected_refs=[
             SelectedReference(kind="shot", id=world.shot_id),
             SelectedReference(kind="asset", id=UUID(chosen["asset_id"])),
