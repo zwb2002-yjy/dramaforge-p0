@@ -150,6 +150,11 @@ exception contexts so invalid passwords and Keys are not echoed.
 临时 URL/媒体字节属于晚绑定传输值，预检成功不代表真实账号、可达性或供应商传输实测通过；
 同一命令的回执/重试复用 Idempotency-Key，用户明确再次创建另用新命令身份。
 
+使用正式首帧的新镜头视频预检与确认会拒绝该精确产物的最新人工身份驳回
+（`REVIEW_APPROVAL_REQUIRED`，`reason=REVIEW_DECISION_REJECTED`）。排队后、首次提交标记前，Worker
+按冻结首帧和同一项目锁复核；已提交任务继续查询原任务，未知提交不重放。驳回不回写旧正式指针，
+也不改变既有确认回执；旧正式素材无审片结论时保持兼容。
+
 `DELETE /api/v1/projects/{project_id}?expected_version=N` requires Owner workspace access
 and CSRF. Stale versions and active NodeRun/Director work return 409. Success returns 204,
 hides the project from lists and denies subsequent workbench access. Historical execution,

@@ -194,6 +194,35 @@ async def _latest_decision(
     return latest_review_decision(rows)
 
 
+async def require_unrejected_first_frame(
+    session: AsyncSession,
+    *,
+    project_id: UUID,
+    shot_id: UUID,
+    artifact_id: UUID,
+) -> None:
+    """A new generation cannot consume a Formal first frame explicitly rejected by a human.
+
+    This is not promotion: pre-existing Formal with no decision stays usable.
+    The caller supplies the exact input and holds the existing Project command or
+    egress lock when committing that new use.
+    """
+    latest = await _latest_decision(
+        session, project_id=project_id, artifact_id=artifact_id, review_kind="identity"
+    )
+    if latest is not None and latest.shot_id == shot_id and latest.decision == "rejected":
+        raise ValidationAppError(
+            "该正式首帧已被人工驳回。请先审片通过并选择要使用的首帧。",
+            details={
+                "code": "REVIEW_APPROVAL_REQUIRED",
+                "reason": "REVIEW_DECISION_REJECTED",
+                "stage": "formal_keyframe",
+                "review_kind": "identity",
+                "artifact_id": str(artifact_id),
+            },
+        )
+
+
 def latest_review_decision(rows: Sequence[HumanReviewDecision]) -> HumanReviewDecision | None:
     """Choose a supersession head, identically for individual gates and batch readers."""
     if not rows:
@@ -649,6 +678,7 @@ __all__ = [
     "evaluate_artifact_admissions",
     "judgement_fingerprint",
     "record_human_decision",
+    "require_unrejected_first_frame",
     "review_request_hash",
     "subject_fingerprint",
 ]

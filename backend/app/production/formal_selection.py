@@ -446,6 +446,11 @@ async def require_formal_keyframe(
             _NO_FORMAL_KEYFRAME,
             details={"code": "NO_FORMAL_KEYFRAME"},
         )
+    from app.production.review_gate import require_unrejected_first_frame
+
+    await require_unrejected_first_frame(
+        session, project_id=project_id, shot_id=shot_id, artifact_id=artifact.id
+    )
     return artifact
 
 

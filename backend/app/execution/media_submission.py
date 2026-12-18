@@ -1391,6 +1391,20 @@ async def prepare_media_submission(
         frozen=snap.get("egress"),
         legacy_current=not snap.get("asset_id") and snap.get("planned_execution") is None,
     )
+    if (
+        first_frame is not None
+        and workbench_plan is not None
+        and workbench_plan.shot_id is not None
+    ):
+        from app.production.review_gate import require_unrejected_first_frame
+
+        # Egress holds Project FOR SHARE through submission_started. A decision
+        # serialized before that marker applies to the exact queued frame, not the
+        # current Formal pointer. Already sent/unknown operations bypass creation.
+        await require_unrejected_first_frame(
+            session, project_id=project.id, shot_id=workbench_plan.shot_id,
+            artifact_id=first_frame.id,
+        )
     await require_frozen_create_admission(session, identity)
     if reference_authority is not None:
         await admit_reference_delivery(session, project, reference_authority)

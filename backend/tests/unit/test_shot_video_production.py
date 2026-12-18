@@ -10,16 +10,19 @@ from uuid import UUID
 
 import pytest
 from app.access.models import Workspace
+from app.api.v1.projects import create_execution, create_execution_plan
 from app.assets.source_use import SourceUseService
 from app.config import clear_settings_cache
+from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
 from app.contracts.shot_reference import ShotReferenceIntent
+from app.delivery.models import HumanReviewDecision
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.execution.product_path import execute_media_node_run
 from app.production.formal_selection import set_formal_keyframe, set_formal_video
 from app.production.models import ShotReferenceBinding
 from app.providers.destinations import DestinationService, destination_configuration_hash
 from app.providers.models import ProviderConnection
-from app.shared.errors import ProviderTaskPendingError
+from app.shared.errors import ProviderTaskPendingError, ValidationAppError
 from app.storage.minio_store import reset_object_store_for_tests
 from cryptography.fernet import Fernet
 from production_harness import (
@@ -32,7 +35,7 @@ from production_harness import (
     seed_project,
     shared_asset_reference,
 )
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.fixtures.project_media import select_project_media
 from tests.formal_fixture import approve_candidate
@@ -206,7 +209,10 @@ async def test_video_stage_submits_the_formal_keyframe(session: AsyncSession, mo
 
 
 @pytest.mark.asyncio
-async def test_video_stage_completes_to_a_formal_video(session: AsyncSession, monkeypatch) -> None:
+@pytest.mark.parametrize("rejected_after_submission", [False, True])
+async def test_video_stage_completes_to_a_formal_video(
+    session: AsyncSession, monkeypatch, rejected_after_submission: bool,
+) -> None:
     ready = await _shot_with_formal_keyframe(
         session,
         monkeypatch,
@@ -220,6 +226,15 @@ async def test_video_stage_completes_to_a_formal_video(session: AsyncSession, mo
     with pytest.raises(ProviderTaskPendingError):
         await execute_media_node_run(session, node_run_id=run.id, store=ready.store)
     await session.commit()
+
+    if rejected_after_submission:
+        # An already submitted task is still the same task. A late decision
+        # affects future creation, not readback of the original remote identity.
+        await approve_candidate(
+            session, shot=ready.shot, artifact=ready.keyframe, actor_id=ready.owner.id,
+            verdict="rejected",
+        )
+        await session.commit()
 
     # The next observation is allowed once the deferred poll becomes due.
     stored_run = await session.get(NodeRun, run.id)
@@ -254,3 +269,102 @@ async def test_video_stage_completes_to_a_formal_video(session: AsyncSession, mo
 
     await session.refresh(ready.shot)
     assert ready.shot.formal_video_artifact_id == video.id
+
+
+@pytest.mark.parametrize("boundary", ["preview", "confirm", "first_worker_send"])
+async def test_latest_rejection_blocks_only_new_consumption_of_a_formal_first_frame(
+    session: AsyncSession, monkeypatch, boundary: str,
+) -> None:
+    ready = await _shot_with_formal_keyframe(session, monkeypatch)
+    project_id, shot_id = ready.project.id, ready.shot.id
+    plan_body = ExecutionPlanBody(
+        stage="video", mode_id="image_to_video", prompt=ready.shot.video_prompt,
+        semantic_intent={"intent": "shot_keyframe"}, requested_binding_id=ready.video_binding.id,
+        expected_shot_version=ready.shot.version,
+        references=[ShotReferenceIntent(
+            purpose="first_frame", artifact_id=ready.keyframe.id, mime_type="image/png",
+        )],
+    )
+    # The same ordinary HTTP contract works before the owner records a rejection.
+    preview = await create_execution_plan(
+        project_id, shot_id, plan_body, ready.owner, session, None,
+    )
+    proof = preview.compiler_contract_preview
+    assert proof is not None and proof.readiness == "contract_validated"
+    assert preview.plan.egress and not preview.plan.egress.blockers
+    request = ExecutionBody(
+        **plan_body.model_dump(), plan_fingerprint=preview.plan_fingerprint,
+        compiler_wire_fingerprint=proof.wire_fingerprint,
+    )
+    queued = (
+        await create_execution(
+            project_id, shot_id, request, ready.owner, session, None, "old-video",
+        )
+        if boundary == "first_worker_send" else None
+    )
+
+    await approve_candidate(
+        session, shot=ready.shot, artifact=ready.keyframe, actor_id=ready.owner.id,
+        verdict="rejected",
+    )
+    await session.commit()
+    before_runs = set(await session.scalars(select(NodeRun.id)))
+    before_ops = set(await session.scalars(select(ProviderOperation.id)))
+    if queued is not None:
+        # Only the new send is blocked. The original accepted receipt still reads back.
+        renewed = await create_execution(
+            project_id, shot_id, request, ready.owner, session, None, "old-video",
+        )
+        assert renewed == queued
+    assert not ready.video_requests
+
+    with pytest.raises(ValidationAppError) as blocked:
+        if boundary == "preview":
+            await create_execution_plan(project_id, shot_id, plan_body, ready.owner, session, None)
+        elif boundary == "confirm":
+            await create_execution(project_id, shot_id, request, ready.owner, session, None, "new")
+        else:
+            assert queued is not None
+            await execute_media_node_run(session, node_run_id=queued.node_run_id, store=ready.store)
+    assert blocked.value.details["reason"] == "REVIEW_DECISION_REJECTED"
+    assert not _creates(ready.video_requests)
+    assert set(await session.scalars(select(NodeRun.id))) == before_runs
+    assert set(await session.scalars(select(ProviderOperation.id))) == before_ops
+    await session.refresh(ready.shot)
+    assert ready.shot.formal_keyframe_artifact_id == ready.keyframe.id
+
+
+async def test_historical_formal_without_a_recorded_rejection_keeps_existing_compatibility(
+    session: AsyncSession, monkeypatch,
+) -> None:
+    ready = await _shot_with_formal_keyframe(session, monkeypatch)
+    # Synthetic legacy data predating the human review rows, not a production mutation.
+    await session.execute(
+        delete(HumanReviewDecision).where(HumanReviewDecision.artifact_id == ready.keyframe.id)
+    )
+    await session.commit()
+    _, queued = await _dispatch_video(session, ready)
+    with pytest.raises(ProviderTaskPendingError):
+        await execute_media_node_run(session, node_run_id=queued.id, store=ready.store)
+    assert len(_creates(ready.video_requests)) == 1
+
+
+async def test_a_new_explicit_approval_supersedes_the_rejection_for_future_use(
+    session: AsyncSession, monkeypatch,
+) -> None:
+    ready = await _shot_with_formal_keyframe(session, monkeypatch)
+    rejected = await approve_candidate(
+        session, shot=ready.shot, artifact=ready.keyframe, actor_id=ready.owner.id,
+        verdict="rejected",
+    )
+    await session.commit()
+    approved = await approve_candidate(
+        session, shot=ready.shot, artifact=ready.keyframe, actor_id=ready.owner.id,
+    )
+    assert approved.supersedes_id == rejected.id
+    await session.commit()
+
+    _, queued = await _dispatch_video(session, ready)
+    with pytest.raises(ProviderTaskPendingError):
+        await execute_media_node_run(session, node_run_id=queued.id, store=ready.store)
+    assert len(_creates(ready.video_requests)) == 1
