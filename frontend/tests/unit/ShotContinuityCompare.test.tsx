@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ShotContinuityCompare } from "../../src/features/shots/ShotContinuityCompare";
@@ -204,6 +204,41 @@ describe("ShotContinuityCompare", () => {
     ) as HTMLInputElement;
     expect(resetCostumeIssueRadio.checked).toBe(false);
   });
+
+  it.each([
+    ["video Artifact", 0, { formal_video_artifact_id: "art-vid-1-new" }],
+    ["keyframe Artifact", 1, { formal_keyframe_artifact_id: "art-kf-2-new" }],
+    ["shot version", 0, { version: 2 }],
+  ] as const)(
+    "resets the checklist when the current formal %s changes without a selected candidate",
+    (_label, index, change) => {
+      const shot = mockShots[index];
+      const comparison = (current: ShotLite) => (
+        <ShotContinuityCompare
+          projectId="p1"
+          shots={mockShots.map((item) => (item.id === current.id ? current : item))}
+          shotId={current.id}
+          bindings={[...mockBindings]}
+        />
+      );
+      const { rerender } = render(comparison(shot));
+      fireEvent.click(screen.getByRole("button", { name: "相邻镜头对照" }));
+      const costumeRow = () => within(screen.getByTestId("checklist-row-costume_prop"));
+      fireEvent.click(costumeRow().getByRole("radio", { name: "发现问题" }));
+      fireEvent.click(screen.getByTestId("open-record-issue-button"));
+      expect(screen.getByTestId("continuity-issue-form")).toBeInTheDocument();
+
+      // A refetch of the same evidence must keep the review in progress.
+      rerender(comparison({ ...shot }));
+      expect(costumeRow().getByRole("radio", { name: "发现问题" })).toBeChecked();
+      expect(screen.getByTestId("continuity-issue-form")).toBeInTheDocument();
+
+      rerender(comparison({ ...shot, ...change }));
+      expect(costumeRow().getByRole("radio", { name: "未检查" })).toBeChecked();
+      expect(screen.getByTestId("open-record-issue-button")).toBeDisabled();
+      expect(screen.queryByTestId("continuity-issue-form")).not.toBeInTheDocument();
+    },
+  );
 
   it("submits continuity annotation to review API, shows review board link and repair scope guidance", async () => {
     const createAnnotationSpy = vi.spyOn(apiModule, "createReviewAnnotation").mockResolvedValue({
