@@ -96,6 +96,18 @@ def pdftotext_use() -> ProcessorUse:
     )
 
 
+def optional_ocr_language() -> str | None:
+    """Missing OCR must not block reading a PDF's independent native text layer."""
+    if ocr.executable() is None:
+        return None
+    try:
+        return ocr.selected_language()
+    except SourceParseError as exc:
+        if exc.code != "source_processor_unavailable":
+            raise
+        return None
+
+
 def document_info(data: bytes | Path) -> dict[str, object]:
     """Page count and encryption flag without rendering anything."""
     completed = _run(["pdfinfo", "-"], data=data, timeout=20)
@@ -219,7 +231,7 @@ def parse_pdf_part(
         text_pages.extend([""] * (page_end - page_start - len(text_pages)))
     collector = Collector()
     uses: list[ProcessorUse] = [pdftotext_use()]
-    language = ocr.selected_language() if ocr.executable() is not None else None
+    language = optional_ocr_language()
     if language is not None:
         uses.append(ocr.processor_use(language))
     native_pages = 0

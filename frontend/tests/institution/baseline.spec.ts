@@ -286,7 +286,7 @@ test("灯会日期表解析失败后只重试该文件，修复新版并保留�
     await page.getByRole("button", { name: "解析记录", exact: true }).click();
   }
   await openTable();
-  await expect(page.getByText(/解析失败：source_table_invalid。原件仍保留/)).toBeVisible({
+  await expect(page.getByText(/解析失败：这份表格无法读取。.*原件仍保留/u)).toBeVisible({
     timeout: 45_000,
   });
   await expect
