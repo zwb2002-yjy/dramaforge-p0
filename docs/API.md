@@ -1060,9 +1060,11 @@ locator_override 仅可缩小原片段的范围，保留页／段／表格身份
 | GET /projects/{p}/research-results/{r}/revisions | limit/cursor | Page<RevisionSummary>，包括未采用候选并标明origin/applied状态 |
 | GET /projects/{p}/research-revisions/{v} | 无 | ResearchRevisionRead，只读不可变内容 |
 | POST /projects/{p}/research-results/{r}/revisions | VersionedCommand+{base_revision_id:UUID|null,body,verification,citations} | 201 ResearchMutationReceipt；直接用户修正，不走Proposal |
-| POST /projects/{p}/research-results/{r}/accept | VersionedCommand+{candidate_revision_id:UUID,base_revision_id:UUID|null} | 新增origin=accept修订并推进current，不能改候选行 |
+| POST /projects/{p}/research-results/{r}/accept | VersionedCommand+{candidate_revision_id:UUID,base_revision_id:UUID|null} | 候选固定的base必须仍是current；新增origin=accept修订并推进current，不能改候选行 |
 | POST /projects/{p}/research-results/{r}/restore | VersionedCommand+{restore_revision_id:UUID,base_revision_id:UUID|null} | 复制内容/引用为新origin=restore，不倒拨版本 |
 | PATCH /projects/{p}/research-results/{r} | {expected_version:int>=1,archived:boolean} | ResearchResultRead；仅元数据CAS，无request_key，不删除修订/引用 |
+
+旧候选不能借刷新或重新打开对照变成当前候选；应根据当前版本重新分析。采纳当前候选仍保留已有的人工年代判断及其引文，新正文保持待核实；改变年代请重新人工对照。恢复仅用已应用过的历史修订。
 
 `ResearchMutationReceipt={result_id,revision_id,result_version,revision_number,origin,content_hash}`。
 首次创建Result先内部version=1，再新增第1条修订并推进version=2，与D2指针触发器一致；响应版本不能假写成1。

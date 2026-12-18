@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import ColumnElement, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
@@ -324,17 +324,26 @@ class ResearchService:
                 details={"code": "RESEARCH_LOCATOR_OUT_OF_RANGE"},
             )
 
-    async def _copy_citations(
-        self, source_revision: ResearchResultRevision, target: ResearchResultRevision
-    ) -> None:
-        citations = list(
-            await self.session.scalars(
-                select(ResearchCitation).where(
-                    ResearchCitation.project_id == self.project_id,
-                    ResearchCitation.research_revision_id == source_revision.id,
-                )
+    async def _citations_to_copy(
+        self, source_id: UUID, *, fixed_time_from: UUID | None = None,
+    ) -> list[ResearchCitation]:
+        revision = ResearchCitation.research_revision_id
+        claim = ResearchCitation.claim_key
+        selected: ColumnElement[bool] = revision == source_id
+        if fixed_time_from is not None:
+            selected = (selected & (claim != "time")) | (
+                (revision == fixed_time_from) & (claim == "time")
             )
-        )
+        citations = list(await self.session.scalars(
+            select(ResearchCitation).where(ResearchCitation.project_id == self.project_id, selected)
+        ))
+        if fixed_time_from is not None and len(citations) > MAX_CITATIONS:
+            raise ValidationAppError("引用数超过上限")
+        return citations
+
+    def _copy_citations(
+        self, citations: list[ResearchCitation], target: ResearchResultRevision,
+    ) -> None:
         for citation in citations:
             self.session.add(
                 ResearchCitation(
@@ -609,14 +618,36 @@ class ResearchService:
                 "RESEARCH_CANDIDATE_ALREADY_APPLIED",
                 "This candidate is already part of an applied decision",
             )
+        if candidate.base_revision_id != result.current_revision_id:
+            raise ResearchConflictError(
+                "RESEARCH_CANDIDATE_STALE_BASE",
+                "候选不是根据当前研究版本生成的。历史仍可查看，请根据当前版本重新分析。",
+            )
+        # A model may propose fresh prose, but changing a human's time judgment
+        # still requires the existing explicit comparison against current evidence.
+        base = (
+            await self._revision(base_revision_id)
+            if result.kind == "event" and base_revision_id is not None else None
+        )
+        fixed_time_from = None
+        body, digest = candidate.body, candidate.content_hash
+        if base is not None and base.body.get("time_review") is not None:
+            body = validate_body(result.kind, {
+                **candidate.body,
+                "time": base.body.get("time"),
+                "time_review": base.body["time_review"],
+            }, allow_time_review=True)
+            digest = content_hash(body)
+            fixed_time_from = base.id
+        citations = await self._citations_to_copy(candidate.id, fixed_time_from=fixed_time_from)
         revision = ResearchResultRevision(
             project_id=self.project_id,
             result_id=result.id,
             number=await self._next_number(result.id),
             origin="accept",
-            body=candidate.body,
-            content_hash=candidate.content_hash,
-            verification=candidate.verification,
+            body=body,
+            content_hash=digest,
+            verification="unverified" if fixed_time_from is not None else candidate.verification,
             base_revision_id=result.current_revision_id,
             accepts_revision_id=candidate.id,
             applied_result_version=result.version + 1,
@@ -625,7 +656,7 @@ class ResearchService:
         )
         self.session.add(revision)
         await self.session.flush()
-        await self._copy_citations(candidate, revision)
+        self._copy_citations(citations, revision)
         result.current_revision_id = revision.id
         result.version += 1
         await self.session.flush()
@@ -675,6 +706,12 @@ class ResearchService:
             raise ResearchConflictError(
                 "RESEARCH_STALE_BASE", "The base revision is no longer current"
             )
+        if target.applied_result_version is None:
+            raise ResearchConflictError(
+                "RESEARCH_RESTORE_UNAPPLIED",
+                "未采纳的候选不是已保存的历史版本，请先核对候选和当前研究版本。",
+            )
+        citations = await self._citations_to_copy(target.id)
         revision = ResearchResultRevision(
             project_id=self.project_id,
             result_id=result.id,
@@ -691,7 +728,7 @@ class ResearchService:
         )
         self.session.add(revision)
         await self.session.flush()
-        await self._copy_citations(target, revision)
+        self._copy_citations(citations, revision)
         result.current_revision_id = revision.id
         result.version += 1
         await self.session.flush()

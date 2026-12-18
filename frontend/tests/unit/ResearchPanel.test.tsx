@@ -202,7 +202,7 @@ describe("ResearchPanel", () => {
     expect(decisions[0].preview).toEqual(previews[1]);
   });
 
-  it("compares the full candidate and accepts it only after the user selects it", async () => {
+  it.each([false, true])("compares the candidate and blocks stale bases (%s)", async (stale) => {
     const writes: { url: string; body: Record<string, unknown> }[] = [];
     const current = {
       ...REVISION,
@@ -215,6 +215,7 @@ describe("ResearchPanel", () => {
       number: 2,
       origin: "model",
       applied_result_version: null,
+      base_revision_id: stale ? "ffffffff-ffff-4fff-8fff-ffffffffffff" : REVISION_ID,
       body: { display_name: "张某", aliases: ["石匠"] },
     };
     vi.stubGlobal(
@@ -241,6 +242,13 @@ describe("ResearchPanel", () => {
     expect(await panel.findByText("石匠")).toBeTruthy();
     expect(writes).toHaveLength(0);
     const accept = panel.getByRole("button", { name: "采纳候选为新版本" });
+    if (stale) {
+      expect(panel.getByText("旧候选只能查看；请根据当前版本重新分析。")).toBeVisible();
+      expect(accept).toBeDisabled();
+      fireEvent.click(accept);
+      expect(writes).toHaveLength(0);
+      return;
+    }
     fireEvent.change(screen.getByLabelText("修正内容"), { target: { value: "未保存的内容" } });
     expect(accept).toBeDisabled();
     fireEvent.change(screen.getByLabelText("修正内容"), { target: { value: "" } });

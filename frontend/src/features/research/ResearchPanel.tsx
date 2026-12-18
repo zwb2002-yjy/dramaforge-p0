@@ -1,4 +1,4 @@
-﻿/** Project cultural research: typed findings, corrections and analysis acceptance. */
+/** Project cultural research: typed findings, corrections and analysis acceptance. */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, useContext, useEffect } from "react";
@@ -158,6 +158,9 @@ export function ResearchPanel({
     enabled: Boolean(historyId),
     retry: false,
   });
+  const staleCandidate =
+    historical.data?.applied_result_version === null &&
+    historical.data.base_revision_id !== selected?.current_revision_id;
   const files = useQuery({
     queryKey: queryKeys.source.files(projectId),
     queryFn: () => listProjectFiles(projectId),
@@ -251,6 +254,7 @@ export function ResearchPanel({
       )
         throw new Error("请选择要恢复的版本");
       if (historical.data.applied_result_version === null) {
+        if (staleCandidate) throw new Error("旧候选只能查看；请根据当前版本重新分析。");
         return acceptResearchCandidate(projectId, selected.id, {
           request_key: requestKey("research-accept"),
           expected_version: selected.version,
@@ -583,10 +587,20 @@ export function ResearchPanel({
                         {historyRevision?.baseVersion !== selected.version && (
                           <p>研究已更新，请重新选择版本对照。</p>
                         )}
+                        {staleCandidate ? (
+                          <p role="status">旧候选只能查看；请根据当前版本重新分析。</p>
+                        ) : (
+                          historical.data.applied_result_version === null &&
+                          selected.kind === "event" &&
+                          Boolean(currentRevision.data.body.time_review) && (
+                            <p>采纳会更新待核实的正文；原来人工判定的年代及引文会保留。</p>
+                          )
+                        )}
                         <Button
                           disabled={
                             restore.isPending ||
                             historyRevision?.baseVersion !== selected.version ||
+                            staleCandidate ||
                             !!correction.trim() ||
                             historical.data.id === selected.current_revision_id
                           }
