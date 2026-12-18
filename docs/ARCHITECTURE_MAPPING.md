@@ -80,9 +80,11 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
    规划元数据、资格判断及只读展示；无运行时消费者的图构造器及其强制注册要求已移除。
    模板 key/version/contract hash 不变，真实 Shot 图仍由 `execution/shot_pipeline.py`
    唯一定义，FinalFilm 内部图只负责成片渲染。不再维护未执行的平行图定义。
-6. **creative_capabilities 与 access → creative 初始化依赖（初始化边已收敛）**：
-   `app/api/project_creation.py` 装配原 creative compiler，Access 在原事务内保存唯一 Profile；
-   三条原依赖已移除。Creative 目录不搬迁，项目列表读取执行事实的独立债务仍保留。
+6. **（已解决，编号保留）项目初始化与列表的域外依赖**：
+   `app/api/project_creation.py` 装配原 creative compiler，Access 在原事务内保存唯一 Profile。
+   项目列表由 API 注入 `ProductionFacts.project_list_media`，原 Formal 封面与计数查询部件仍合入
+   Access 鉴权后的一条列表 SELECT。Access 不再读取执行 ORM，工作区归属、项目排序及可用媒体条件不变。
+   Creative 目录不搬迁。
 7. **（已解决，编号保留）ShotReferenceIntent 旧导入入口已清退**：唯一类型定义与唯一导入
    入口均为 `contracts/shot_reference.py`；`production/reference_intents.py` 只保留
    `PURPOSE_TO_ROLE` 与 `compile_references` 实现，不再重新导出该类型；

@@ -58,6 +58,7 @@ from app.production.application.events import (
     append_delivery_facts_changed,
     append_production_notice,
 )
+from app.production.application.facts import ProductionFacts
 from app.production.formal_selection import set_formal_keyframe, set_formal_video
 from app.production.repair_service import (
     RepairPlanRead,
@@ -174,6 +175,7 @@ async def list_workspace_projects(
 ) -> list[ProjectCardRead]:
     projects = await ProjectService(session).list_project_profiles(
         workspace_id=workspace_id, actor=user,
+        media_query=ProductionFacts(session).project_list_media,
     )
     return [
         ProjectCardRead(

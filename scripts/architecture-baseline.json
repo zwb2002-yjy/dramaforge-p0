@@ -3,11 +3,6 @@
   "source_commit": "3ad42b1b",
   "dependencies": [
     {
-      "from": "app.access.projects",
-      "to": "app.execution.models",
-      "reason": "Post-merge boundary debt. Move integration queries behind the scoped authorization interface."
-    },
-    {
       "from": "app.access.work_scopes",
       "to": "app.contracts.director_shot_batch",
       "reason": "Post-merge boundary debt. Move integration queries behind the scoped authorization interface."
