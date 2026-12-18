@@ -29,6 +29,7 @@ from app.director.agent_tools import ToolExecutor
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
 from app.director.master_runs import MasterRunService
+from app.director.proposal_bridge import ProposalBridge
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.models import DirectorRuntimeControl
@@ -120,6 +121,142 @@ async def test_same_response_memory_persists_message_roots_under_pg_rls(http_age
     assert visible.status_code == 200
     assert "记下这个讨论偏好。" in visible.text
     assert "producer_invocation_id" not in visible.text
+
+
+@pytest.mark.parametrize("change", ["promote", "withdraw"])
+@pytest.mark.parametrize("during", ["model", "tool"])
+async def test_http_rule_changes_fence_inflight_project_turn_on_pg(
+    http_agent: HttpAgent, monkeypatch: pytest.MonkeyPatch, change: str, during: str,
+) -> None:
+    agent = http_agent
+    quote = "本镜禁用旧城钟声"
+    shot_thread = await _open_thread(agent)
+    project_thread = await _open_thread(agent, project_scope=True)
+
+    def reply(body, message, finish_reason="stop"):
+        return httpx.Response(200, json={
+            "model": body["model"],
+            "choices": [{"finish_reason": finish_reason, "message": message}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        })
+
+    async def remember_rule(request):
+        body = json.loads(request.content)
+        return reply(body, {"role": "assistant", "content": json.dumps({
+            "protocol": "dramaforge_reply_v1", "answer": "收到这个镜头的要求。",
+            "memory_update": {"version": 1, "items": [{
+                "kind": "constraint",
+                "evidence": [{"source": "current_user", "quote": quote}],
+            }]},
+        }, ensure_ascii=False)})
+
+    monkeypatch.setattr(agent.chat, "handle", remember_rule)
+    remembered = await _accept(agent, shot_thread, {"content": quote, "request_key": "rule-root"})
+    assert (await _settle(agent, shot_thread, remembered))["turn"]["status"] == "completed"
+    note_read = await agent.client.get(f"{agent.threads_path}/{shot_thread}")
+    assert note_read.status_code == 200, note_read.text
+    [note] = note_read.json()["memory"]["items"]
+    assert note["promotion_eligible"] and not note["promoted"]
+    path = f"{agent.threads_path}/{shot_thread}/memory/{note['id']}/promote"
+    if change == "withdraw":
+        initial = await agent.client.post(path, headers=agent.headers)
+        assert initial.status_code == 200 and initial.json()["items"][0]["promoted"]
+
+    request_key = "project-rule-inflight"
+    acceptance = await _accept(agent, project_thread, {
+        "content": "查看指定镜头，讨论当前作品。", "request_key": request_key,
+    })
+    turn_id = UUID(acceptance["turn_id"])
+    reached = asyncio.Event()
+    release = asyncio.Event()
+    bodies = []
+
+    async def read_shot_after_barrier(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        if len(bodies) > 1:
+            return reply(body, {"role": "assistant", "content": "过期答案不应写回。"})
+        if during == "model":
+            reached.set()
+            await release.wait()
+        return reply(body, {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "read-before-rule-change", "type": "function",
+            "function": {
+                "name": "shot_get", "arguments": json.dumps({"shot_id": str(agent.shot_id)}),
+            },
+        }]}, "tool_calls")
+
+    if during == "tool":
+        execute_tool = ProposalBridge.tool_step
+
+        async def read_tool_after_barrier(self, context, lease, call, step):
+            value = await execute_tool(self, context, lease, call, step)
+            assert value["ok"]
+            reached.set()
+            await release.wait()
+            return value
+
+        monkeypatch.setattr(ProposalBridge, "tool_step", read_tool_after_barrier)
+
+    monkeypatch.setattr(agent.chat, "handle", read_shot_after_barrier)
+    running = asyncio.create_task(_execute(agent, str(turn_id)))
+    try:
+        async with asyncio.timeout(25):
+            await reached.wait()
+            contexts = [
+                json.loads(message["content"]) for message in bodies[0]["messages"]
+                if message["role"] == "system" and message["content"].startswith("{")
+            ]
+            memory = next(row["conversation_memory"] for row in contexts
+                          if "conversation_memory" in row)
+            assert [item["quotes"][0] for item in memory["items"]] == (
+                [quote] if change == "withdraw" else []
+            )
+            method = "DELETE" if change == "withdraw" else "POST"
+            denied = await agent.client.request(method, path)
+            assert denied.status_code == 403, denied.text
+            outside = await agent.client.request(method, path, headers={
+                **agent.headers, "X-Workspace-Id": str(agent.other_workspace_id),
+            })
+            assert outside.status_code == 404, outside.text
+            changed = await agent.client.request(method, path, headers=agent.headers)
+            assert changed.status_code == 200, changed.text
+            assert changed.json()["items"][0]["promoted"] is (change == "promote")
+            release.set()
+            result = await running
+        assert result["status"] == "stale" and result["stop_reason"] == "context_stale", result
+        assert len(bodies) == 1
+        recovered = await agent.client.get(
+            f"{agent.threads_path}/{project_thread}/requests", params={"request_key": request_key},
+        )
+        assert recovered.status_code == 200, recovered.text
+        saved = recovered.json()["turn"]
+        assert saved["status"] == "stale" and saved["assistant_message_id"] is None
+        assert saved["proposal_ids"] == []
+        async with agent.factory() as session:
+            await _agent_scope(agent, session)
+            invocations = list(await session.scalars(select(DirectorInvocation).where(
+                DirectorInvocation.project_id == agent.project_id,
+                DirectorInvocation.turn_id == turn_id,
+            )))
+            assert len(invocations) == 1 and invocations[0].status == "completed"
+            assert await session.scalar(select(func.count(DirectorToolCall.id)).where(
+                DirectorToolCall.turn_id == turn_id,
+            )) == (1 if during == "tool" else 0)
+            assert await session.scalar(select(func.count(NodeRun.id)).where(
+                NodeRun.project_id == agent.project_id,
+            )) == 0
+            assert await session.scalar(select(func.count(DirectorProposal.id)).where(
+                DirectorProposal.project_id == agent.project_id,
+            )) == 0
+            assert await session.scalar(
+                select(func.count(ProviderOperation.id))
+                .join(NodeRun, NodeRun.id == ProviderOperation.node_run_id)
+                .where(NodeRun.project_id == agent.project_id)
+            ) == 0
+    finally:
+        release.set()
+        await asyncio.gather(running, return_exceptions=True)
 
 
 @pytest.mark.asyncio

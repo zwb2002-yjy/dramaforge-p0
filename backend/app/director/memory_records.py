@@ -238,6 +238,7 @@ class MemorySelection:
     recovered_from: UUID | None = None
     committed_record_hash: str | None = None
     promoted_item_ids: frozenset[str] = frozenset()
+    promotion_fingerprint: str | None = None
 
     @property
     def audit(self) -> dict[str, object]:
@@ -256,6 +257,8 @@ class MemorySelection:
             **({"recovered_from": str(self.recovered_from)} if self.recovered_from else {}),
             **({"stale_ids": [item.id for item in self.stale_entries]}
                if self.stale_entries else {}),
+            **({"promotion_fingerprint": self.promotion_fingerprint}
+               if self.promotion_fingerprint is not None else {}),
         }
 
     @property

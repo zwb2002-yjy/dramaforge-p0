@@ -75,22 +75,6 @@ def _parse_promotions(raw: object) -> list[_PromotionRow]:
     return rows
 
 
-async def promoted_source_ids(
-    session: AsyncSession, *, project_id: UUID, actor_id: UUID,
-) -> frozenset[str]:
-    raw = await session.scalar(
-        select(DirectorThread.memory_promotions).where(
-            DirectorThread.project_id == project_id,
-            DirectorThread.scope_type == "project",
-            DirectorThread.scope_entity_id == project_id,
-        )
-    )
-    return frozenset(
-        row.entry.promoted_item_id for row in _parse_promotions(raw)
-        if row.actor_id == actor_id and row.entry.promoted_item_id
-    )
-
-
 async def read_promoted_entries(
     session: AsyncSession, *, project_id: UUID, actor_id: UUID,
 ) -> list[MemoryEntry]:
@@ -105,6 +89,22 @@ async def read_promoted_entries(
         row.entry for row in _parse_promotions(raw)
         if row.actor_id == actor_id and row.entry.scope_entity_id == project_id
     ]
+
+
+async def promotion_snapshot(
+    session: AsyncSession, *, project_id: UUID, actor_id: UUID,
+) -> tuple[frozenset[str], str]:
+    # Read only the unique, size-limited project row. Entry IDs bind the
+    # validated content; the actor/project also bind an empty selection.
+    entries = await read_promoted_entries(session, project_id=project_id, actor_id=actor_id)
+    return (
+        frozenset(item.promoted_item_id for item in entries if item.promoted_item_id),
+        _hash({
+            "project": str(project_id),
+            "actor": str(actor_id),
+            "entries": [item.id for item in entries],
+        }),
+    )
 
 
 def _fits(entries: tuple[MemoryEntry, ...]) -> bool:

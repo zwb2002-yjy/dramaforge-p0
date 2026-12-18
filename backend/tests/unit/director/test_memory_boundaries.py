@@ -632,6 +632,129 @@ async def test_promote_scoped_note_to_project_and_withdraw(agent_world):
     ] == [([quote], "scene")]
 
 
+@pytest.mark.parametrize("change", ["promote", "withdraw"])
+@pytest.mark.parametrize("during", ["model", "tool"])
+async def test_inflight_project_turn_rechecks_rule_promotions(
+    agent_world, monkeypatch, change, during,
+):
+    from app.director.assistant_models import DirectorToolCall
+    from app.director.proposal_bridge import ProposalBridge
+    from sqlalchemy import select
+
+    world = agent_world
+    project_thread = await world.service.open_thread(AgentThreadCreate())
+    scoped = await world.service.open_thread(AgentThreadCreate(
+        scope_type="shot", scope_entity_id=world.shot_id,
+    ))
+    quote = "本镜禁用旧城钟声"
+    assert (await _pin(world, scoped, "promotion-root", quote)).memory_status == "updated"
+    [note] = (await world.service.read_thread(scoped.id))["memory"].items
+    assert note.promotion_eligible
+    if change == "withdraw":
+        await world.service.promote_thread_memory(scoped.id, note.id)
+
+    async def change_promotion():
+        if change == "withdraw":
+            await world.service.withdraw_thread_memory_promotion(scoped.id, note.id)
+        else:
+            await world.service.promote_thread_memory(scoped.id, note.id)
+
+    if during == "tool":
+        execute = ProposalBridge.tool_step
+
+        async def finish_read(self, context, lease, call, step):
+            result = await execute(self, context, lease, call, step)
+            assert result["ok"]
+            await change_promotion()
+            return result
+
+        monkeypatch.setattr(ProposalBridge, "tool_step", finish_read)
+
+    class ReturnAfterChange(ScriptedModel):
+        async def generate(self, **kwargs):
+            first = not self.calls
+            response = await super().generate(**kwargs)
+            if first and during == "model":
+                await change_promotion()
+            return response
+
+    model = ReturnAfterChange(
+        read_shot(world.shot_id, "read-before-memory-change"),
+        AgentModelResponse(text="旧选择不应继续发布。"),
+    )
+    result = await submit(world, project_thread.id, AgentRequest(
+        content="查看这个镜头，不更改作品。", request_key="promotion-inflight",
+    ), model=model)
+    expected = [quote] if change == "withdraw" else []
+    assert [item["quotes"][0] for item in _visible_memory(model)["items"]] == expected
+    assert result.status == "stale" and result.stop_reason == "context_stale", result
+    assert result.assistant_message_id is None and len(model.calls) == 1
+    assert not result.proposal_ids
+    async with world.factory() as session:
+        rows = list(await session.scalars(select(DirectorToolCall).where(
+            DirectorToolCall.turn_id == result.turn_id,
+        )))
+        # A read committed before the rule changed remains an honest historical receipt.
+        assert len(rows) == (1 if during == "tool" else 0)
+    finished = (await world.service.read_thread(project_thread.id))["messages"]
+    assert all("旧选择不应继续发布" not in item["content"] for item in finished)
+
+
+async def test_rule_snapshot_is_scoped_to_actor_and_project_even_when_empty(agent_world):
+    from uuid import uuid4
+
+    from app.director.memory_promotions import promotion_snapshot
+
+    world = agent_world
+    actor, project = world.service.actor_id, world.service.project_id
+    other_actor = uuid4()
+    scoped = await world.service.open_thread(AgentThreadCreate(
+        scope_type="shot", scope_entity_id=world.shot_id,
+    ))
+    quote = "此镜不配旁白"
+    assert (await _pin(world, scoped, "isolated-rule", quote)).memory_status == "updated"
+    [note] = (await world.service.read_thread(scoped.id))["memory"].items
+
+    async def all_scopes():
+        async with world.factory() as session:
+            own = await promotion_snapshot(session, actor_id=actor, project_id=project)
+            bystander = await promotion_snapshot(session, actor_id=other_actor, project_id=project)
+            other = await promotion_snapshot(
+                session, actor_id=actor, project_id=world.other_project_id,
+            )
+        return own, bystander, other
+
+    own, bystander, other = await all_scopes()
+    assert own[0] == bystander[0] == other[0] == frozenset()
+    assert len({own[1], bystander[1], other[1]}) == 3
+    await world.service.promote_thread_memory(scoped.id, note.id)
+    updated, same_bystander, same_other = await all_scopes()
+    assert updated[0] == frozenset({note.id}) and updated[1] != own[1]
+    assert (same_bystander, same_other) == (bystander, other)
+    await world.service.withdraw_thread_memory_promotion(scoped.id, note.id)
+    assert await all_scopes() == (own, bystander, other)
+
+
+async def test_legacy_accepted_turn_still_checks_original_memory_identity(agent_world):
+    from tests.unit.test_director_agent_service import accept_turn, execute
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    model = ScriptedModel(AgentModelResponse(text="继续当前讨论。"))
+    accepted = await accept_turn(world, thread.id, AgentRequest(
+        content="继续讨论。", request_key="legacy-memory-snapshot",
+    ), model=model)
+    async with world.factory.begin() as session:
+        turn = await session.get(DirectorTurn, accepted.turn_id)
+        frozen = dict(turn.intent_snapshot)
+        selection = dict(frozen["conversation_memory_selection"])
+        assert len(selection.pop("promotion_fingerprint")) == 64
+        frozen["conversation_memory_selection"] = selection
+        turn.intent_snapshot = frozen
+    assert (await execute(world, accepted, model=model)).status == "completed"
+    assert len(model.calls) == 1
+
+
 async def test_only_direct_user_rules_can_be_promoted(agent_world):
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate(

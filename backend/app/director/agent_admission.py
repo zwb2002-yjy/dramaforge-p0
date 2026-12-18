@@ -28,6 +28,7 @@ from app.director.agent_contracts import (
 from app.director.agent_facts import goal_state_fact
 from app.director.agent_harness import AgentHalt
 from app.director.agent_leases import recover_expired
+from app.director.agent_memory import memory_selection_matches
 from app.director.agent_queue import (
     WAITING_PREDECESSOR,
     enqueue_agent_turn,
@@ -296,8 +297,9 @@ class AgentAdmission:
                     retry_source.intent_snapshot.get("retry_origin_turn_id") or retry_source.id,
                 )
                 if can_resume_turn(retry_source):
-                    if retry_source.intent_snapshot.get("conversation_memory_selection") != (
-                        snapshot.get("conversation_memory_selection")
+                    if not memory_selection_matches(
+                        retry_source.intent_snapshot.get("conversation_memory_selection"),
+                        snapshot.get("conversation_memory_selection"),
                     ):
                         raise ConflictError(
                             "对话记忆已变化，请重新读取。",

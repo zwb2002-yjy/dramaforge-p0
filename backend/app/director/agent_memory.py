@@ -133,8 +133,8 @@ async def select_memory(
     # Reading the source thread for display or saving a skill never imports ancestors.
     if preference_only is not None:
         return local
-    from app.director.memory_promotions import filter_inherited, promoted_source_ids
-    promoted_item_ids = await promoted_source_ids(
+    from app.director.memory_promotions import filter_inherited, promotion_snapshot
+    promoted_item_ids, promotion_fingerprint = await promotion_snapshot(
         session, project_id=project.id, actor_id=actor_id,
     )
     inherited: list[MemoryEntry] = []
@@ -227,6 +227,7 @@ async def select_memory(
         local, entries=visible, focus=focus, stale_entries=tuple(stale), stale_reasons=reasons,
         inherited_ids=frozenset(i.id for i in inherited if i.id in live),
         hidden_turns=frozenset(hidden), promoted_item_ids=promoted_item_ids,
+        promotion_fingerprint=promotion_fingerprint,
     )
 
 
@@ -235,6 +236,7 @@ class MemorySelectionCache:
     """Reuse only local, unprotected records serialized by the current project thread.
 
     Parent writers and source permissions can change independently of this lease.
+    Explicit project rules can also change without a project-thread turn.
     Re-check them on each guard, including restore and final settlement.
     """
 
@@ -266,6 +268,17 @@ class MemorySelectionCache:
                 and not self.selection.sources.has_sources and self.selection.focus == focus
                 and not self.selection.stale_entries
                 and all(i.thread_stable for i in self.selection.entries)):
+            from app.director.memory_promotions import promotion_snapshot
+
+            # The caller holds the project lock, also taken by explicit promotion
+            # and withdrawal. Even a cached empty selection may now be stale.
+            _, current_fingerprint = await promotion_snapshot(
+                session, project_id=project.id, actor_id=actor_id,
+            )
+            if current_fingerprint != self.selection.promotion_fingerprint:
+                raise ConflictError(
+                    "Conversation memory changed", details={"code": "CONTEXT_STALE"},
+                )
             return self.selection
         selection = await select_memory(
             session, project=project, actor_id=actor_id, thread_id=thread_id,
@@ -784,6 +797,18 @@ async def complete_memory(
     })
 
 
+def memory_selection_matches(expected: object, current: object) -> bool:
+    if (
+        isinstance(expected, dict)
+        and "promotion_fingerprint" not in expected
+        and isinstance(current, dict)
+    ):
+        # Previously admitted turns/checkpoints did not freeze this digest.
+        # Their existing selected IDs, source/version and focus checks still apply.
+        current = {key: value for key, value in current.items() if key != "promotion_fingerprint"}
+    return expected == current
+
+
 def require_same_selection(expected: object, selected: MemorySelection) -> None:
-    if expected is not None and expected != selected.audit:
+    if expected is not None and not memory_selection_matches(expected, selected.audit):
         raise ConflictError("Conversation memory changed", details={"code": "CONTEXT_STALE"})
