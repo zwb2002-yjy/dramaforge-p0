@@ -593,7 +593,9 @@ async def _matches_film_reference_approval(
     current = await _freeze_first_frame_approval(
         session,
         project=project,
-        reference=CompleteFilmFirstFrame(generation_key=scope.generation_key),
+        reference=CompleteFilmFirstFrame(
+            generation_key=scope.generation_key, role=scope.role, source=scope.source,
+        ),
         manifest=ModelCapabilityManifest.model_validate(entry.capability_manifest_json),
         model=model,
         egress=actual.egress,

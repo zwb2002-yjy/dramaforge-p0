@@ -1350,6 +1350,7 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
     from app.access.guard import select_access_scope
     from app.contracts.delivered_film import (
         DeliveredEpisodeEvidence,
+        DeliveredEpisodeSnapshot,
         DeliveredFirstFrameBinding,
         DeliveredFirstFrameChoice,
         DeliveredMediaBinding,
@@ -1611,6 +1612,16 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
         frozen_scopes.append(approval)
         return approval
 
+    async def materialize_delivered(
+        frozen: CompleteFilmGenerationFacts, original: DeliveredFirstFrameBinding | None,
+    ):
+        return await materialize_film_generation(
+            production, actor=fixture.actor, project=fixture.project,
+            generation=historical_motion, story_receipt=story,
+            facts=frozen.model_dump(mode="json"), scope=fixture.origin,
+            delivered_first_frame=original,
+        )
+
     with monkeypatch.context() as isolated:
         isolated.setattr(film_port, "require_delivered_first_frame", read_historical)
         isolated.setattr(film_port, "_freeze_first_frame_approval", record_scope)
@@ -1618,26 +1629,50 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
             session, actor=fixture.actor, project=fixture.project, film=historical_episode,
             generation=historical_motion, story_receipt=story, production=production,
         )
-        assert delivered_facts.reference_scope is not None
-        assert delivered_facts.reference_scope.source == "delivered_plan_formal_keyframe"
+        approved_scope = delivered_facts.reference_scope
+        assert approved_scope is not None
+        assert approved_scope.source == "delivered_plan_formal_keyframe"
+        delivered_shot, regenerated = await materialize_delivered(delivered_facts, delivered)
+        assert delivered_shot == shot_id
+        assert regenerated.references == command.references
+        assert regenerated.compiler_wire_fingerprint == command.compiler_wire_fingerprint
+
+        changed_source = delivered_facts.model_copy(update={
+            "reference_scope": approved_scope.model_copy(
+                update={"source": "approved_plan_formal_keyframe"},
+            ),
+        })
         with pytest.raises(ConflictError) as mismatched_source:
-            await materialize_film_generation(
-                production, actor=fixture.actor, project=fixture.project,
-                generation=historical_motion, story_receipt=story,
-                facts=delivered_facts.model_dump(mode="json"), scope=fixture.origin,
-                delivered_first_frame=delivered,
-            )
+            await materialize_delivered(changed_source, delivered)
         assert mismatched_source.value.details["code"] == "COMPLETE_FILM_PLAN_STALE"
+        with pytest.raises(ConflictError) as missing_receipt:
+            await materialize_delivered(delivered_facts, None)
+        assert missing_receipt.value.details["code"] == "COMPLETE_FILM_FIRST_FRAME_NOT_READY"
 
     read_historical.assert_awaited_once_with(
         session, project_id=fixture.project.id, actor_id=fixture.actor.id,
         shot_id=fixture.shot.id, binding=delivered,
     )
-    preview_scope, materialized_scope = frozen_scopes
-    assert preview_scope == delivered_facts.reference_scope
-    assert materialized_scope.source == "approved_plan_formal_keyframe"
-    assert materialized_scope.model_dump(exclude={"source"}) == preview_scope.model_dump(
-        exclude={"source"},
+    assert frozen_scopes == [approved_scope, approved_scope]
+
+    # An archive with the wrong video digest is not an original source, even
+    # if its video and shot IDs match. Exercise the real historical frame verifier.
+    with monkeypatch.context() as isolated:
+        load_original = AsyncMock(return_value=DeliveredEpisodeSnapshot(
+            evidence=delivered.original,
+            timeline={"clips": [{
+                "id": delivered.video.clip_id,
+                "source": {"artifact_id": str(delivered.video.artifact_id)},
+                "selection_snapshot": {"artifact_hash": "0" * 64},
+            }]},
+            technical_selections=[],
+        ))
+        isolated.setattr(film_port, "read_original_film_delivery", load_original)
+        with pytest.raises(ConflictError) as mismatched_original:
+            await materialize_delivered(delivered_facts, delivered)
+        assert mismatched_original.value.details["code"] == "COMPLETE_FILM_FIRST_FRAME_NOT_READY"
+    load_original.assert_awaited_once_with(
+        session, project_id=fixture.project.id, evidence=delivered.original,
     )
     assert await _generation_records(session) == before
 
@@ -1657,6 +1692,11 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
             first_frame_receipt=receipt,
         )
     assert changed_destination.value.details["code"] == "COMPLETE_FILM_PLAN_STALE"
+    with monkeypatch.context() as isolated:
+        isolated.setattr(film_port, "require_delivered_first_frame", read_historical)
+        with pytest.raises(ConflictError) as stale_delivered_destination:
+            await materialize_delivered(delivered_facts, delivered)
+        assert stale_delivered_destination.value.details["code"] == "COMPLETE_FILM_PLAN_STALE"
     assert await _generation_records(session) == before
 
 
