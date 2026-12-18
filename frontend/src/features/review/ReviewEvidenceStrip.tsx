@@ -84,6 +84,9 @@ export function ReviewEvidenceStrip({
         <strong>视频证据</strong>
         <span>{summary.data?.evidence?.sampling_version ?? "未标注采样版本"}</span>
       </header>
+      <p className="muted">
+        这里只展示抽样画面。其余画面、音频和字幕未在此处检查；抽帧不代表内容审片通过。
+      </p>
       <div>
         {frames.map((frame) => (
           <figure key={frame.sample_id} data-testid={`review-evidence-${frame.sample_id}`}>
