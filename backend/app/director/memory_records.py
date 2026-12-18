@@ -319,6 +319,45 @@ class MemorySelection:
         return merge_source_bases(*(item.sources for item in (*self.entries, *self.stale_entries)))
 
 
+async def suppression_order(session: AsyncSession, selected: MemorySelection) -> list[str]:
+    if selected.suppression_order or not selected.suppressed:
+        return list(selected.suppression_order)
+    # Old JSONB maps have no insertion order. Recover a deterministic chronology
+    # from their original turns; unknown/deleted sources sort first.
+    times = {str(message_id): _utc(created) for message_id, created in (
+        await session.execute(select(DirectorMessage.id, DirectorTurn.created_at).join(
+            DirectorTurn, DirectorTurn.id == DirectorMessage.turn_id,
+        ).where(DirectorMessage.id.in_(selected.suppressed_message_ids)))
+    )}
+    return sorted(selected.suppressed, key=lambda key: (
+        times.get(key.split(":", 1)[0], datetime.min.replace(tzinfo=UTC)), key,
+    ))
+
+
+async def trim_suppression(
+    session: AsyncSession, *, turn: DirectorTurn, suppressed: dict[str, list[tuple[int, int]]],
+    order: list[str], history_before: datetime | None,
+) -> datetime | None:
+    evicted = order[:-128]
+    if not evicted:
+        return history_before
+    for key in evicted:
+        message_id = UUID(key.split(":", 1)[0])
+        origin = await session.scalar(select(DirectorTurn).join(
+            DirectorMessage, DirectorMessage.turn_id == DirectorTurn.id,
+        ).where(
+            DirectorMessage.id == message_id, DirectorMessage.project_id == turn.project_id,
+            DirectorMessage.thread_id == turn.thread_id, DirectorTurn.actor_id == turn.actor_id,
+        ))
+        # A deleted/unproven root has no recoverable timestamp. Bound the entire
+        # existing past, while allowing independently evidenced future turns.
+        cutoff = _utc(origin.created_at if origin else turn.created_at)
+        history_before = max(_utc(history_before), cutoff) if history_before else cutoff
+        del suppressed[key]
+    del order[:-128]
+    return history_before
+
+
 def _merge_versions(target: dict[str, int], observed: Mapping[str, object]) -> None:
     for key, value in observed.items():
         if type(value) is not int or value < 1:

@@ -8,9 +8,7 @@ from time import monotonic_ns
 from typing import TYPE_CHECKING, TypedDict
 from uuid import UUID
 
-from pydantic import (
-    ValidationError,
-)
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,10 +31,7 @@ from app.director.agent_context import (
     prompt_evidence,
     refit_without_optional_facts,
 )
-from app.director.agent_harness import (
-    AgentHalt,
-    AgentLimits,
-)
+from app.director.agent_harness import AgentHalt, AgentLimits
 from app.director.agent_leases import AgentLease, owns_agent_lease
 from app.director.agent_sessions import AgentSessions
 from app.director.agent_sources import (
@@ -46,12 +41,7 @@ from app.director.agent_sources import (
     read_source_basis,
 )
 from app.director.context_calibration import model_identity
-from app.director.context_metrics import (
-    context_with_usage,
-    measure_context,
-    project_invocation_usage,
-    turn_context_metrics,
-)
+from app.director.context_metrics import context_with_usage, project_invocation_usage
 from app.director.history_vision import (
     PreparedVision,
     prepare_history_vision,
@@ -59,6 +49,7 @@ from app.director.history_vision import (
 )
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
+from app.director.model_context_evidence import measure_model_context, project_context_pass
 from app.director.personal_skill import PERSONAL_SKILL_VERSION
 from app.director.research_discussion import (
     KnowledgeDiscussionRef,
@@ -68,16 +59,13 @@ from app.director.research_discussion import (
 from app.director.text_transport import (
     PreparedAgentTextRequest,
     ResolvedAgentTextModel,
-    agent_chat_messages,
     director_egress_decision,
 )
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.providers.errors import ProviderErrorCode
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
-from app.shared.vision import (
-    SourceMediaInput,
-)
+from app.shared.vision import SourceMediaInput
 
 if TYPE_CHECKING:
     from app.director.context_assembler import ContextAssembler
@@ -595,49 +583,10 @@ class AgentModelCalls:
                 project_id=self._sessions.project_id, invocation_id=invocation.id,
             ):
                 raise AgentHalt("unknown_submission")
-            uncompressed = None
-            if (
-                projected.omitted_history_groups
-                or projected.directory_bytes
-                or projected.omitted_facts
-            ):
-                original = list(projected.original_messages)
-                if isinstance(model, ResolvedAgentTextModel):
-                    uncompressed = model.prepare_request(
-                        messages=original, tools=tools, images=images,
-                        current_user_groups=projected.required_user_groups,
-                        history_images={
-                            origin: tuple(frame.png for _, frame in frames)
-                            for origin, frames in history_frames.items()
-                        },
-                    ).payload.messages
-                else:
-                    uncompressed = agent_chat_messages(original)
-            payload = prepared_request.payload if prepared_request is not None else None
-            history = turn.intent_snapshot.get("history_selection")
-            window_omissions = (
-                history.get("window_omitted_groups") if isinstance(history, dict) else None
-            )
-            measured = measure_context(
-                step=step,
-                messages=payload.messages if payload is not None else agent_chat_messages(messages),
-                tools=(payload.tools or ()) if payload is not None else tools,
-                budget=model.context_budget if isinstance(model, ResolvedAgentTextModel) else None,
-                receipt=payload.context_budget_receipt if payload is not None else None,
-                original_messages=uncompressed,
-                omitted_history_groups=projected.omitted_history_groups,
-                window_omitted_groups=window_omissions if type(window_omissions) is int else None,
-                tokens_per_byte=tokens_per_byte,
-                required_user_groups=projected.required_user_groups,
-                prompt_version=(
-                    DIRECTOR_PROMPT_VERSION if version == DIRECTOR_PROMPT_VERSION else None
-                ),
-                model_identity=identity,
-                omission_reasons=projected.omission_reasons,
-                directory_bytes=projected.directory_bytes,
-                fitting_caps=dict(projected.bucket_caps),
-                fitting_bucket_bytes=dict(projected.bucket_bytes),
-                omitted_facts=projected.omitted_facts,
+            measured = measure_model_context(
+                turn, step=step, model=model, identity=identity, projected=projected,
+                messages=messages, tools=tools, prepared_request=prepared_request,
+                tokens_per_byte=tokens_per_byte, images=images, history_frames=history_frames,
             )
             invocation.response_summary = {
                 **invocation.response_summary, "context_metrics": measured,
@@ -647,21 +596,10 @@ class AgentModelCalls:
             turn.provider_cost = None
             turn.cost_status = "unknown"
             turn.step_count = step
-            previous_context = turn.response_summary.get("context")
-            passes = previous_context.get("passes") if isinstance(previous_context, dict) else None
-            projected_passes = list(passes) if isinstance(passes, list) else []
-            projected_passes.append(context_with_usage(measured, {}))
-            # Keep fitting buckets under `fitting` and wire buckets at the top
-            # level. The immutable invocation snapshot still uses its original shape.
-            turn_projection = {key: value for key, value in context_summary.items()
-                               if key != "bucket_bytes"}
             turn.response_summary = {
                 **turn.response_summary,
                 "model_calls": step,
-                "context": {
-                    **turn_projection,
-                    **turn_context_metrics(projected_passes, turn.token_usage),
-                },
+                "context": project_context_pass(turn, context_summary, measured),
                 "source_basis": sources.model_dump(mode="json"),
             }
             turn.revision += 1

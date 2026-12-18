@@ -49,7 +49,7 @@ from app.director.personal_skill import PERSONAL_SKILL_VERSION
 from app.director.runtime.checkpoint_refs import read_reference
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.versions import AGENT_V2, engine_version
-from app.director.task_root import starts_replacement_task
+from app.director.task_root import bind_task_root
 from app.director.text_transport import ResolvedAgentTextModel
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import TERMINAL_TURN_STATUSES
@@ -438,49 +438,10 @@ class AgentAdmission:
             )
             session.add(message)
             await session.flush()
-            await self._bind_task_root(
-                session, turn=turn, message=message, retry_source=retry_source,
-            )
+            await bind_task_root(session, turn=turn, message=message, retry_source=retry_source)
             if not deferred:
                 await enqueue_agent_turn(session, turn, message)
             return self._sessions.acceptance_of(turn, message), True
-
-    async def _bind_task_root(
-        self, session: AsyncSession, *, turn: DirectorTurn, message: DirectorMessage,
-        retry_source: DirectorTurn | None,
-    ) -> None:
-        previous = retry_source or await session.scalar(
-            select(DirectorTurn).where(
-                DirectorTurn.project_id == turn.project_id,
-                DirectorTurn.workspace_id == turn.workspace_id,
-                DirectorTurn.actor_id == turn.actor_id,
-                DirectorTurn.thread_id == turn.thread_id,
-                DirectorTurn.turn_kind == "agent", DirectorTurn.id != turn.id,
-                DirectorTurn.created_at <= turn.created_at,
-            ).order_by(DirectorTurn.created_at.desc(), DirectorTurn.id.desc()).limit(1)
-        )
-        root = None
-        if previous is not None and previous.task_root_message_id is not None:
-            root = await session.scalar(select(DirectorMessage).where(
-                DirectorMessage.id == previous.task_root_message_id,
-                DirectorMessage.project_id == turn.project_id,
-                DirectorMessage.thread_id == turn.thread_id,
-                DirectorMessage.created_by == turn.actor_id,
-                DirectorMessage.role == "user", DirectorMessage.ordinal == 0,
-            ))
-            if root is not None and previous.intent_snapshot.get("task_root") != {
-                "message_id": str(root.id), "content_hash": fingerprint(root.content),
-            }:
-                root = None
-        if root is None or (retry_source is None and starts_replacement_task(
-            root.content, message.content,
-        )):
-            root = message
-        turn.task_root_message_id = root.id
-        turn.intent_snapshot = {**turn.intent_snapshot, "task_root": {
-            "message_id": str(root.id), "content_hash": fingerprint(root.content),
-        }}
-        turn.context_hash = fingerprint(turn.intent_snapshot)
 
     async def retry_failed(
         self,

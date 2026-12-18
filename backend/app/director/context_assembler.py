@@ -33,9 +33,7 @@ from app.director.agent_facts import (
     project_intent_fact,
     read_director_ledger,
 )
-from app.director.agent_harness import (
-    AgentHalt,
-)
+from app.director.agent_harness import AgentHalt
 from app.director.agent_history import (
     AgentHistory,
     AgentHistoryInvalid,
@@ -60,13 +58,9 @@ from app.director.agent_sources import (
     read_source_basis,
     require_source_basis,
 )
-from app.director.agent_tools import (
-    FORMAL_STORY_READ_TOOLS,
-    ToolContext,
-    ToolRegistry,
-)
+from app.director.agent_tools import FORMAL_STORY_READ_TOOLS, ToolContext, ToolRegistry
 from app.director.asset_sources import ASSET_READ_TOOLS
-from app.director.assistant_models import DirectorMessage, DirectorThread, DirectorToolCall
+from app.director.assistant_models import DirectorThread, DirectorToolCall
 from app.director.context_calibration import sample_context_calibration
 from app.director.creative_capabilities.agent_skills import build_agent_skill_context
 from app.director.creative_capabilities.contracts import ContentStage
@@ -87,6 +81,7 @@ from app.director.personal_skill import (
     require_turn_skill_version,
 )
 from app.director.runtime.control import database_time
+from app.director.task_root import read_task_root
 from app.director.text_transport import (
     ResolvedAgentTextModel,
     agent_binding_supports_images,
@@ -97,9 +92,7 @@ from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.providers.contracts.text import TextContextContract
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
-from app.shared.vision import (
-    ArtifactVisionInput,
-)
+from app.shared.vision import ArtifactVisionInput
 
 if TYPE_CHECKING:
     from app.director.proposal_bridge import FilmPlanBridge
@@ -537,51 +530,16 @@ class ContextAssembler:
         self, session: AsyncSession, *, turn: DirectorTurn, project: Project,
         memory: MemorySelection,
     ) -> tuple[dict[str, object] | None, AgentSourceBasis]:
-        """Revalidate the original user quote independently of the history window."""
-        empty = AgentSourceBasis()
-        identity = turn.intent_snapshot.get("task_root")
-        if (turn.thread_id is None or turn.task_root_message_id is None
-                or not isinstance(identity, dict)):
-            return None, empty
-        root = await session.scalar(select(DirectorMessage).where(
-            DirectorMessage.id == turn.task_root_message_id,
-            DirectorMessage.project_id == project.id,
-            DirectorMessage.thread_id == turn.thread_id,
-            DirectorMessage.created_by == turn.actor_id,
-            DirectorMessage.role == "user", DirectorMessage.ordinal == 0,
-        ))
-        if root is None or identity != {
-            "message_id": str(root.id), "content_hash": fingerprint(root.content),
-        } or root.id in memory.suppressed_message_ids:
-            return None, empty
-        basis = empty
-        if root.turn_id != turn.id:
-            origin = await session.get(DirectorTurn, root.turn_id)
-            if (
-                origin is None or origin.status != "completed" or origin.turn_kind != "agent"
-                or origin.project_id != turn.project_id or origin.workspace_id != turn.workspace_id
-                or origin.actor_id != turn.actor_id or origin.thread_id != turn.thread_id
-                or origin.scope_type != turn.scope_type
-                or origin.scope_entity_id != turn.scope_entity_id
-                or not memory.allows_task_root(origin)
-            ):
-                return None, empty
-            try:
-                basis = read_source_basis(origin.response_summary.get("source_basis"))
-                await require_source_basis(
-                    session, basis=basis, project=project, actor_id=turn.actor_id,
-                    thread_id=turn.thread_id, model_resolution=dict(turn.model_resolution),
-                )
-                # Reuse the complete history authorization including question, personal
-                # skill and original tool evidence checks, even outside the scan window.
-                await self.model_history(
-                    session, project=project, thread_id=turn.thread_id,
-                    model_resolution=dict(turn.model_resolution), max_turn_groups=0,
-                    memory=memory, question_turn=origin,
-                )
-            except AppError:
-                return None, empty
-        return {"message_id": str(root.id), "content": root.content[:200]}, basis
+        async def check_history(thread_id: UUID, origin: DirectorTurn) -> None:
+            # Reuse the complete authorization even outside the history window.
+            await self.model_history(
+                session, project=project, thread_id=thread_id, max_turn_groups=0,
+                model_resolution=dict(turn.model_resolution), memory=memory, question_turn=origin,
+            )
+
+        return await read_task_root(
+            session, turn=turn, project=project, memory=memory, check_history=check_history,
+        )
 
     async def execution_inputs(
         self,

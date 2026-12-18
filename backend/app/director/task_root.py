@@ -1,9 +1,22 @@
-"""Deterministic task-root replacement detection for Director conversations."""
+"""Bind and revalidate original user messages as Director task roots."""
 
 from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Awaitable, Callable
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.access.models import Project
+from app.director.agent_contracts import fingerprint
+from app.director.agent_sources import AgentSourceBasis, read_source_basis, require_source_basis
+from app.director.assistant_models import DirectorMessage
+from app.director.memory_records import MemorySelection
+from app.director.turn_models import DirectorTurn
+from app.shared.errors import AppError
 
 _DELIVERABLES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("trailer", ("预告片", "预告短片", "trailer")),
@@ -75,3 +88,88 @@ def starts_replacement_task(previous_root: str, current_message: str) -> bool:
         for _, start, end in new_outputs
     )
     return old_negated or explicit_replace
+
+
+def _identity(root: DirectorMessage) -> dict[str, str]:
+    return {"message_id": str(root.id), "content_hash": fingerprint(root.content)}
+
+
+async def _find_root(
+    session: AsyncSession, *, turn: DirectorTurn, root_id: UUID, project_id: UUID,
+) -> DirectorMessage | None:
+    return await session.scalar(select(DirectorMessage).where(
+        DirectorMessage.id == root_id,
+        DirectorMessage.project_id == project_id,
+        DirectorMessage.thread_id == turn.thread_id,
+        DirectorMessage.created_by == turn.actor_id,
+        DirectorMessage.role == "user", DirectorMessage.ordinal == 0,
+    ))
+
+
+async def bind_task_root(
+    session: AsyncSession, *, turn: DirectorTurn, message: DirectorMessage,
+    retry_source: DirectorTurn | None,
+) -> None:
+    previous = retry_source or await session.scalar(
+        select(DirectorTurn).where(
+            DirectorTurn.project_id == turn.project_id,
+            DirectorTurn.workspace_id == turn.workspace_id,
+            DirectorTurn.actor_id == turn.actor_id,
+            DirectorTurn.thread_id == turn.thread_id,
+            DirectorTurn.turn_kind == "agent", DirectorTurn.id != turn.id,
+            DirectorTurn.created_at <= turn.created_at,
+        ).order_by(DirectorTurn.created_at.desc(), DirectorTurn.id.desc()).limit(1)
+    )
+    root = None
+    if previous is not None and previous.task_root_message_id is not None:
+        root = await _find_root(
+            session, turn=turn, root_id=previous.task_root_message_id, project_id=turn.project_id,
+        )
+        if root is not None and previous.intent_snapshot.get("task_root") != _identity(root):
+            root = None
+    if root is None or (
+        retry_source is None and starts_replacement_task(root.content, message.content)
+    ):
+        root = message
+    turn.task_root_message_id = root.id
+    turn.intent_snapshot = {**turn.intent_snapshot, "task_root": _identity(root)}
+    turn.context_hash = fingerprint(turn.intent_snapshot)
+
+
+async def read_task_root(
+    session: AsyncSession, *, turn: DirectorTurn, project: Project, memory: MemorySelection,
+    check_history: Callable[[UUID, DirectorTurn], Awaitable[None]],
+) -> tuple[dict[str, object] | None, AgentSourceBasis]:
+    """Revalidate the original user quote independently of the history window."""
+    empty = AgentSourceBasis()
+    identity = turn.intent_snapshot.get("task_root")
+    if (turn.thread_id is None or turn.task_root_message_id is None
+            or not isinstance(identity, dict)):
+        return None, empty
+    root = await _find_root(
+        session, turn=turn, root_id=turn.task_root_message_id, project_id=project.id,
+    )
+    if root is None or identity != _identity(root) or root.id in memory.suppressed_message_ids:
+        return None, empty
+    basis = empty
+    if root.turn_id != turn.id:
+        origin = await session.get(DirectorTurn, root.turn_id)
+        if (
+            origin is None or origin.status != "completed" or origin.turn_kind != "agent"
+            or origin.project_id != turn.project_id or origin.workspace_id != turn.workspace_id
+            or origin.actor_id != turn.actor_id or origin.thread_id != turn.thread_id
+            or origin.scope_type != turn.scope_type
+            or origin.scope_entity_id != turn.scope_entity_id
+            or not memory.allows_task_root(origin)
+        ):
+            return None, empty
+        try:
+            basis = read_source_basis(origin.response_summary.get("source_basis"))
+            await require_source_basis(
+                session, basis=basis, project=project, actor_id=turn.actor_id,
+                thread_id=turn.thread_id, model_resolution=dict(turn.model_resolution),
+            )
+            await check_history(turn.thread_id, origin)
+        except AppError:
+            return None, empty
+    return {"message_id": str(root.id), "content": root.content[:200]}, basis
