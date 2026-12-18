@@ -97,17 +97,6 @@ export function ResearchPanel({
   const [sourceRevisionId, setSourceRevisionId] = useState<string | null>(source?.revision ?? null);
   const [expectedExtraction, setExpectedExtraction] = useState(source?.extraction);
   const [acceptedFlow, setAcceptedFlow] = useState<{ id: string; revisionId: string } | null>(null);
-  const flowId = acceptedFlow?.revisionId === sourceRevisionId ? acceptedFlow.id : null;
-  const analysisFlow = useQuery({
-    queryKey: ["business-flow", projectId, flowId],
-    queryFn: ({ signal }) => readBusinessFlow(projectId, flowId!, signal),
-    enabled: Boolean(flowId),
-    refetchInterval: (query) => {
-      const status = query.state.data?.status;
-      return status && ["succeeded", "failed", "cancelled"].includes(status) ? false : 1500;
-    },
-    retry: false,
-  });
 
   const results = useQuery({
     queryKey: queryKeys.research.results(projectId, kind, ""),
@@ -124,6 +113,24 @@ export function ResearchPanel({
     enabled: Boolean(selected?.current_revision_id),
     retry: false,
   });
+
+  // A reopened result still knows the file it cites, so the analysis card can
+  // start from that citation instead of asking the owner to pick the file again.
+  const citationRevision =
+    source?.revision ?? currentRevision.data?.citations[0]?.file_revision_id ?? null;
+  const effectiveRevisionId = sourceRevisionId ?? citationRevision;
+  const flowId = acceptedFlow?.revisionId === effectiveRevisionId ? acceptedFlow.id : null;
+  const analysisFlow = useQuery({
+    queryKey: ["business-flow", projectId, flowId],
+    queryFn: ({ signal }) => readBusinessFlow(projectId, flowId!, signal),
+    enabled: Boolean(flowId),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return status && ["succeeded", "failed", "cancelled"].includes(status) ? false : 1500;
+    },
+    retry: false,
+  });
+
   const attachToDirector = useContext(AttachToProjectDirector);
   function attachForDiscussion(prompt: string) {
     const rev = currentRevision.data;
@@ -163,9 +170,9 @@ export function ResearchPanel({
     retry: false,
   });
   const analyses = useQuery({
-    queryKey: queryKeys.research.analyses(projectId, sourceRevisionId),
-    queryFn: () => listAnalyses(projectId, sourceRevisionId!),
-    enabled: Boolean(sourceRevisionId),
+    queryKey: queryKeys.research.analyses(projectId, effectiveRevisionId),
+    queryFn: () => listAnalyses(projectId, effectiveRevisionId!),
+    enabled: Boolean(effectiveRevisionId),
     retry: false,
   });
   const analysisDetail = useQuery({
@@ -187,11 +194,6 @@ export function ResearchPanel({
     () => (files.data ?? []).filter((item) => item.status === "parsed" && item.source_available),
     [files.data],
   );
-  // A reopened result still knows the file it cites, so the analysis card can
-  // start from that citation instead of asking the owner to pick the file again.
-  const citationRevision =
-    source?.revision ?? currentRevision.data?.citations[0]?.file_revision_id ?? null;
-  const effectiveRevisionId = sourceRevisionId ?? citationRevision;
   const effectiveExtraction =
     expectedExtraction ??
     parsedFiles.find((item) => item.revision_id === citationRevision)?.current_extraction_id;
@@ -373,7 +375,7 @@ export function ResearchPanel({
       if (acceptance.flow_instance_id && decision) {
         setAcceptedFlow({ id: acceptance.flow_instance_id, revisionId: decision.revisionId });
       }
-      setNotice(`已受理分析（Turn ${acceptance.turn_id.slice(0, 8)}），执行结果稍后可见。`);
+      setNotice(`已受理分析（Turn ${acceptance.turn_id.slice(0, 8)}）。`);
       setDecision(null);
       refresh();
     },
