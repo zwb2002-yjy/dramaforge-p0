@@ -68,6 +68,7 @@ Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动
 | 数据模型 | [DATA_MODEL.md](DATA_MODEL.md) |
 | API | [API.md](API.md) |
 | 前端工作台 | [FRONTEND_WORKBENCH.md](FRONTEND_WORKBENCH.md) |
+| 信息架构（路由、导航、用户门位置与界面术语） | [INFORMATION_ARCHITECTURE.md](INFORMATION_ARCHITECTURE.md) |
 | 当前 V1 / 发布状态 | [V1_STATUS.md](V1_STATUS.md) |
 | 开发与测试 | [DEVELOPMENT.md](DEVELOPMENT.md) |
 | 部署 | [DEPLOYMENT.md](DEPLOYMENT.md) |
@@ -86,6 +87,7 @@ Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动
 | 主链、两个 Runtime、创意语义合同与唯一生产事实链 | CANONICAL_ARCHITECTURE | 架构 Review + 对应行为测试；不能靠名称/字符串扫描证明全部符合 |
 | 模块依赖与真实债务 | MODULE_BOUNDARIES（规则）、ARCHITECTURE_MAPPING（差距） | `arch_import_scan.py --check` 与 `scripts/architecture-baseline.json`；仅检查已覆盖依赖、新增债务和过期豁免 |
 | 共享领域术语 | DOMAIN_VOCABULARY | 类型/公共合同与 Review；不检查普通变量或逐字文案 |
+| 路由、导航、用户门位置与界面术语 | [INFORMATION_ARCHITECTURE](INFORMATION_ARCHITECTURE.md) | 路由树、生产路由检查与组件行为测试；术语一致性由受影响测试和 Review 核对，不新增独立字符串扫描 |
 | 用户门、执行身份、幂等、恢复、RLS | CURRENT 表中对应领域权威 | 现有 Unit、PG Integration、关键 E2E；静态 import 门不能替代行为验证 |
 | 退役表面、目录与敏感文件、Provider 权威 | ARCHITECTURE 退役边界、目录策略、MODEL_PROVIDER | `check_canonical_surface.py` 检查代码标识符及精确合同字符串，忽略普通说明；目录与凭据由 `repo_guardrails.py` 检查，Provider 由 `check_provider_authority.py` 检查。静态引用检查不替代动态注册与实际行为验证 |
 | Agent 范围、授权与报告 | [AGENTS.md](../AGENTS.md#git-and-ownership) | 按当前任务中的明确授权和目标分支判断。已启用的本地 pre-push 拒绝直推 main。`repo_guardrails.py` 检查 Git 索引中的目录和凭据，不判断任务授权或审批 |

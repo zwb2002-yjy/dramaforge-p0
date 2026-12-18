@@ -174,7 +174,7 @@ export function ShotPreflightDrawer({
       {!isLoading && plan && (
         <div>
           <p className="df-shot-hint" data-testid="preflight-plan-boundary">
-            本次发送使用实际 Provider Compiler 编译的脱敏请求结构和确认指纹；
+            本次发送使用服务端按当前模型合同编译的脱敏请求结构和确认指纹；
             真实媒体字节、临时传输值及账号可用性将在执行阶段进一步校验。
           </p>
           {!compilerConfirmed && (
@@ -211,7 +211,7 @@ export function ShotPreflightDrawer({
                   )}
                 </Descriptions.Item>
               )}
-              <Descriptions.Item label="参考资产">
+              <Descriptions.Item label="参考素材">
                 {references.length === 0 ? (
                   <Text type="secondary">无外部参考</Text>
                 ) : (
@@ -423,7 +423,7 @@ export function ShotPreflightDrawer({
             )}
 
             <Descriptions bordered size="small" column={1}>
-              <Descriptions.Item label="执行计划指纹 (SHA-256)">
+              <Descriptions.Item label="确认指纹 (SHA-256)">
                 <Text copyable code>
                   {plan.plan_fingerprint}
                 </Text>

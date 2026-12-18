@@ -412,7 +412,7 @@ export function ShotContinuityCompare({
                       rows={3}
                       value={issueNote}
                       onChange={(e) => setIssueNote(e.target.value)}
-                      placeholder="例如：第二镜角色服装由蓝色变成了红色，与参考资产及前镜末帧不符..."
+                      placeholder="例如：第二镜角色服装由蓝色变成了红色，与参考素材及前镜末帧不符..."
                       data-testid="continuity-issue-note-input"
                     />
                   </Field>

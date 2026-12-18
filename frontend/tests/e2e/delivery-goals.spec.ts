@@ -868,7 +868,7 @@ test("宣传片从一句要求到播放和下载，查看原因、恢复、审�
   );
   await expect(conversation.getByRole("button", { name: "通过并设为正式" })).toHaveCount(0);
   await conversation.getByRole("textbox", { name: "视频审片判断理由" }).fill("已核对当前镜头");
-  await conversation.getByRole("button", { name: "人工通过此素材" }).click();
+  await conversation.getByRole("button", { name: "通过此素材" }).click();
   await expect(conversation.getByText("当前状态 · 等待已受理的制作任务")).toBeVisible();
 
   await conversation.getByRole("button", { name: "暂停目标" }).click();

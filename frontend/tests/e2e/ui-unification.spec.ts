@@ -131,7 +131,7 @@ test("real creation, model and script forms use one control recipe across lazy r
   await page.getByRole("tab", { name: "导演手法", exact: true }).click();
   const advanced = page.getByTestId("creative-capabilities-panel").filter({ visible: true });
   expect(await controlStyle(advanced.getByLabel("风格", { exact: true }))).toEqual(expected);
-  await advanced.getByText("镜头语言、质量与创作手法", { exact: true }).click();
+  await advanced.getByText("镜头语言、质量与导演手法", { exact: true }).click();
   const checkbox = advanced.getByRole("checkbox", { name: "角色一致性", exact: true });
   await expect(checkbox).toHaveClass(/ant-checkbox-input/);
   const checkboxBox = (await checkbox.boundingBox())!;
@@ -179,7 +179,7 @@ test("page headings use shared typography and keyboard tab navigation retains dr
     ["/", "项目大厅"],
     ["/?create=true", "新建项目"],
     [`/projects/${PROJECT_ID}?tool=script`, "故事剧本"],
-    [`/projects/${PROJECT_ID}?tool=assets`, "项目资产"],
+    [`/projects/${PROJECT_ID}?tool=assets`, "项目素材"],
     [`/projects/${PROJECT_ID}`, "项目工作台"],
     [`/projects/${PROJECT_ID}?tool=production`, "制作进度"],
     [`/projects/${PROJECT_ID}?tool=review`, "审片确认"],
@@ -225,7 +225,7 @@ test("page headings use shared typography and keyboard tab navigation retains dr
   await methods.click();
   await expect(methods).toHaveAttribute("aria-selected", "true");
   const advanced = page.getByTestId("creative-capabilities-panel").filter({ visible: true });
-  await advanced.getByText("镜头语言、质量与创作手法", { exact: true }).click();
+  await advanced.getByText("镜头语言、质量与导演手法", { exact: true }).click();
   const draft = advanced.getByRole("checkbox", { name: "角色一致性", exact: true });
   await draft.locator("xpath=ancestor::label[1]").click();
   await expect(draft).toBeChecked();

@@ -396,7 +396,7 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
           ) : null}
 
           <section className="review-decisions">
-            <SectionHeader title="人工判断" />
+            <SectionHeader title="审片结论" />
             {shot && keyframeId ? (
               <HumanReviewDecisionPanel
                 projectId={projectId}

@@ -135,17 +135,17 @@ test("a generated result is adopted into the existing asset and registered in on
   await expect(confirmProduction).toBeEnabled();
   expect(productionSubmissions).toHaveLength(0);
   await confirmProduction.click();
-  await asset.getByRole("button", { name: "采纳为素材" }).click();
+  await asset.getByRole("button", { name: "加入素材" }).click();
   expect(productionSubmissions).toEqual([
     {
       stage: productionInput.stage,
       request: { ...productionInput.request, plan_fingerprint: productionPlan.plan_fingerprint },
     },
   ]);
-  const dialog = page.getByRole("dialog", { name: "将生成结果加入资产" });
+  const dialog = page.getByRole("dialog", { name: "将生成结果加入素材" });
   await expect(dialog.getByRole("radio", { name: "保存为当前素材的新版本" })).toBeChecked();
   await expect(dialog.getByTestId("asset-adoption-target")).toContainText(privateAsset.name);
-  await expect(dialog.getByLabel("资产名称")).toHaveCount(0);
+  await expect(dialog.getByLabel("素材名称")).toHaveCount(0);
   await expect(dialog.getByRole("list", { name: "本次登记的生成素材" })).toHaveText("图片 · 可用");
   await expect(dialog).toContainText("同一账号的各个工作区");
   await expect(dialog.getByLabel("库中显示名称")).toHaveValue("");
@@ -243,7 +243,7 @@ test("a version keeps its confirmed restricted registration and idempotency afte
   };
 
   await page.goto(assetPath);
-  await (await openVersions()).getByRole("button", { name: "提升为正式" }).click();
+  await (await openVersions()).getByRole("button", { name: "设为正式版本" }).click();
   const dialog = page.getByRole("dialog", { name: "采用素材版本" });
   await expect(dialog.getByRole("list", { name: "本次登记的生成素材" })).toHaveText(
     "图片 · 空间布局 · 受限",
@@ -344,7 +344,7 @@ test("a changed member set needs a fresh preview and a new explicit adoption dec
   const row = page.getByTestId("asset-card");
   await row.getByRole("button", { name: "管理素材" }).click();
   await row.getByRole("button", { name: "版本", exact: true }).click();
-  await row.getByRole("button", { name: "提升为正式" }).click();
+  await row.getByRole("button", { name: "设为正式版本" }).click();
   const dialog = page.getByRole("dialog", { name: "采用素材版本" });
   const members = dialog.getByRole("list", { name: "本次登记的生成素材" }).getByRole("listitem");
   await expect(members).toHaveCount(1);

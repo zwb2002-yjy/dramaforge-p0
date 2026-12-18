@@ -136,7 +136,7 @@ function setup(
   );
   return { bindings, writes, ready };
 }
-const input = () => screen.getByRole("textbox", { name: "提示词（@ 引用资产）" });
+const input = () => screen.getByRole("textbox", { name: "提示词（@ 引用素材）" });
 afterEach(() => vi.restoreAllMocks());
 
 describe("persisted Asset mentions", () => {

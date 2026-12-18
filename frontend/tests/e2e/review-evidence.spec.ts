@@ -125,7 +125,7 @@ async function installMock(
         decision: null,
         decision_reason: null,
         applies: false,
-        blocked_reason: "尚未记录人工决定。",
+        blocked_reason: "尚未记录审片结论。",
         allowed_actions: hasEvidence ? ["approve", "reject"] : [],
         shot_version: 3,
       });

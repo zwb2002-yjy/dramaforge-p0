@@ -49,22 +49,20 @@ Updated: 2026-10-08；迁移状态统一见 [DATA_MODEL.md](DATA_MODEL.md)。
 
 ### 界面入口与导航
 
-界面入口与制作导航使用下列显示名称，不改变产品实体或业务路由：
+界面入口与项目工具使用下列显示名称，不改变产品实体或业务路由；完整路由、导航、用户门位置与术语规则见 [INFORMATION_ARCHITECTURE](INFORMATION_ARCHITECTURE.md)。
 
 | 显示名称 | 含义 / 既有地址 | 前端代码锚点 |
 |---|---|---|
-| 我的项目 | 全局唯一项目列表 `/`；创建、查找、切换当前空间项目 | `routes/index.tsx` |
-| 进入工作台 | 卡片主动作进入 `/projects/:id`，从项目概览可继续已保存的位置 | `routes/projects.$projectId.tsx` |
-| 项目导航 | 项目顶栏的侧栏或抽屉开关 | `components/workstation/WorkstationShell.tsx` |
-| 项目概览 | `/projects/:id` 的作品预览、待确认事项和最近成果 | `features/project/StudioOverview.tsx` |
-| 制作进度 | `/projects/:id/production` 的生产监视和执行记录 | `components/workstation/projectNavigation.ts` |
-| 故事剧本 | `/projects/:id/script` | 同上 |
-| 角色与素材 | `/projects/:id/assets` | 同上 |
-| 分镜制作 | `/projects/:id/scenes` 及具体场景；生成关键帧/视频仍是独立业务操作 | 同上 |
-| 审片确认 | `/projects/:id/review` | 同上 |
-| 剪辑成片 | `/projects/:id/edit` | 同上 |
+| 项目大厅 | 全局唯一项目入口 `/`；登录、创建、查找、切换当前空间项目 | `routes/index.tsx`、`features/project/ProjectLobbyStudio.tsx` |
+| 进入工作台 | 项目卡片主动作进入 `/projects/:id` | `features/project/ProjectCard.tsx` |
+| 文化知识库 | 独立全局知识入口 `/knowledge`；从项目进入时携带 `project` 上下文 | `routes/knowledge.tsx`、`components/workstation/WorkstationShell.tsx` |
+| 项目工作台 | `/projects/:id` 根页面：项目导演对话、作品预览与镜头时间轴 | `features/director/ProjectWorkbench.tsx` |
+| 项目工具 | 项目工作台内的六类非模态工具：剧本精修、项目资料、素材、审片、字幕与剪辑、制作进度 | `features/director/ProjectWorkbench.tsx`（`tools`） |
+| 设置 | 全局设置抽屉；分类为账号、工作空间、模型、系统运维；项目模型在“模型”下切换 | `components/workstation/WorkstationShell.tsx`、`features/settings/SettingsDrawerContent.tsx` |
+| 公共资产 | 跨项目发布、引用与共享的公共素材入口；在资料/知识库的 LibraryWorkspace 中以机构素材条目展示 | `features/knowledge/LibraryWorkspace.tsx`、`features/assets/PublicAssetLibrary.tsx` |
 | 最近打开 | 当前空间中匹配单个记忆项目 ID 的筛选；不是多条历史记录 | `lib/navigationPreferences.ts` |
 
+项目对象、工具抽屉和设置抽屉通过 `lib/workspaceRoutes.ts` 校验的 search 参数定位，不新增项目子路由。
 本地项目路径、服务器 `workspace_state.last_view` 均为导航偏好；Project `stage` 是业务事实，
 不得拼接成导航地址。模型就绪提示复用目录与工作空间默认绑定，不声明实际生成成功。
 
@@ -183,7 +181,7 @@ explicit user value > accepted proposal > project override > pack default
 | `GenerationTask`、`RenderTask`、`WorkflowTask`、`MediaJob`、`VideoJob`、`GenerationRun`、`GenerationService`（作为新概念） | **NodeRun** |
 | `ProviderCall`、`ModelCall`、`ApiCall`（作为重复生产事实实体） | **ProviderOperation**；Director文本调用仍用其既有Invocation，不因此创建NodeRun/Operation副本 |
 | `DirectorGraph`、`CreativeGraph`、`SkillGraph`、`EditingGraph`、`UIWorkflowGraph` | **Director Runtime Flow**（控制流）或 **ProductionGraph**（执行计划） |
-| `ProductionWorkbench`、`CreativeWorkspace`、`SceneWorkbench`、`ShotWorkbench`、`DirectorBoard`（作为并列产品入口） | 机构版按N08/N10统一项目/资料/研究/内容/素材/交付及三栏；独立文化知识和平台设置是明确全局能力。技术组件名不得变成第二套工作台/Runtime |
+| `ProductionWorkbench`、`CreativeWorkspace`、`SceneWorkbench`、`ShotWorkbench`、`DirectorBoard`（作为并列产品入口） | 机构版按当前信息架构统一项目工作台、六类项目工具与全局设置抽屉；独立文化知识和全局设置是明确全局能力。技术组件名不得变成第二套工作台/Runtime |
 | `CreativeRuntime`、`SkillRuntime`、`StyleRuntime`、`EditingRuntime` | 禁止存在；Creative Layer 是能力集合，Editing 属于成片领域 |
 | `Character`、`CharacterReference`（兼容层） | **AssetVersionReference** |
 | `Quick Creation`、`V1 Workbench`、`Professional`（作为并列产品） | 只有一个产品主链 |

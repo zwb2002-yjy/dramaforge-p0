@@ -159,7 +159,7 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
   return (
     <div data-testid="asset-cards-panel" className="qc-project-page df-asset-library">
       <PageHeader
-        title={ASSET_VIEW_TITLES[initialKind ?? ""] ?? "项目资产"}
+        title={ASSET_VIEW_TITLES[initialKind ?? ""] ?? "项目素材"}
         actions={
           <Button tone="primary" onClick={() => setNewSetting(true)}>
             新建素材设定
@@ -182,11 +182,11 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
           }}
         />
       )}
-      <section className="qc-asset-filters" aria-label="筛选资产">
+      <section className="qc-asset-filters" aria-label="筛选素材">
         <Field>
           名称
           <Input
-            aria-label="资产名称过滤"
+            aria-label="素材名称过滤"
             placeholder="搜索素材名称"
             value={nameFilter}
             onChange={(event) => setNameFilter(event.target.value)}
@@ -195,7 +195,7 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
         <Field>
           类型
           <Select
-            aria-label="资产类型过滤"
+            aria-label="素材类型过滤"
             value={kindFilter}
             onChange={(event) => setKindFilter(event)}
           >
@@ -210,7 +210,7 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
         <Field>
           状态
           <Select
-            aria-label="资产状态过滤"
+            aria-label="素材状态过滤"
             value={statusFilter}
             onChange={(event) => setStatusFilter(event)}
           >
@@ -225,7 +225,7 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
         <Field>
           标签
           <Input
-            aria-label="资产标签过滤"
+            aria-label="素材标签过滤"
             value={tagFilter}
             onChange={(event) => setTagFilter(event.target.value)}
             placeholder="主角,雨夜"
@@ -241,7 +241,7 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
           role="note"
           type="error"
           showIcon
-          description={<>无法读取资产：{String(assets.error)}</>}
+          description={<>无法读取素材：{String(assets.error)}</>}
         />
       )}
 
@@ -315,7 +315,7 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
                         onClick={() => {
                           if (
                             !window.confirm(
-                              `回收「${asset.name}」？回收后资产不再出现在正式选择中，可在本页“恢复”。`,
+                              `回收「${asset.name}」？回收后素材不再出现在正式选择中，可在本页“恢复”。`,
                             )
                           ) {
                             return;
@@ -368,7 +368,7 @@ export function AssetCardsPanel({ projectId, initialKind }: AssetCardsPanelProps
             description={
               kindFilter || statusFilter || nameFilter || tagFilter
                 ? "试试其他名称或筛选条件。"
-                : "把生成结果“加入资产”后，就能在这里整理和复用。"
+                : "把生成结果“加入素材”后，就能在这里整理和复用。"
             }
           >
             {(kindFilter || statusFilter || nameFilter || tagFilter) && (
@@ -447,7 +447,7 @@ function TagEditor({
       <Input
         aria-describedby={state === "error" ? `${listId}-error` : undefined}
         aria-invalid={state === "error" || undefined}
-        aria-label="资产标签"
+        aria-label="素材标签"
         list={listId}
         disabled={state === "saving"}
         value={value}
@@ -578,7 +578,7 @@ function VersionControls({
                         setAdoption({ id: version.id, name: version.name, revision: asset.version })
                       }
                     >
-                      {pending ? "核对采用结果" : "提升为正式"}
+                      {pending ? "核对采用结果" : "设为正式版本"}
                     </Button>
                   )}
                   {version.status === "candidate" && !pending && (

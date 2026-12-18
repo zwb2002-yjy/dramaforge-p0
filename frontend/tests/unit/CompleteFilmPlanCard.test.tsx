@@ -230,7 +230,7 @@ describe("Complete film plan in the project conversation", () => {
       fireEvent.change(screen.getByRole("textbox", { name: "视频审片判断理由" }), {
         target: { value: "画面不符" },
       });
-      const reject = screen.getByRole("button", { name: "人工拒绝此素材" });
+      const reject = screen.getByRole("button", { name: "拒绝此素材" });
       if (evidence === "replaced") {
         expect(await screen.findByText("审片证据已变化，请重新读取当前制作目标。")).toBeVisible();
         expect(reject).toBeDisabled();

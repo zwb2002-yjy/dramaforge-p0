@@ -412,7 +412,7 @@ CI 调用同一 `-Stage Full`。远端运行与生效规则以实际远端结果
   admin只建fixture和核对不可见事实，受测调用不能借admin session绕过权限。
 - processor/media：固定合成PDF/DOCX/TXT/扫描图/音视频/CSV/XLSX，实际运行锁定处理器/FFmpeg并核验定位/hash/时长，
   不能把stub OCR/ASR返回字符串称全格式通过。离线模型/二进制缺失是未通过，正式门不可skip。
-- 浏览器：固定 API fixture 验证交互边界。连接真实隔离 API、PG、对象存储和 Workers 的机构旅程验证产品三栏流程与持久行为，
+- 浏览器：固定 API fixture 验证交互边界。连接真实隔离 API、PG、对象存储和 Workers 的机构旅程验证产品项目工作台流程与持久行为，
   两种证据分别命名，不能用professional-mocks代替真实受理/持久恢复。
 - 上游：默认所有quality新调用都去受限计数Mock服务，拒绝路径断言0，未知提交断言Create累计仍1；
   真实Provider与真实机构资料均有独立Owner授权及明确操作上限，没有授权不执行，也不以mock填通过。

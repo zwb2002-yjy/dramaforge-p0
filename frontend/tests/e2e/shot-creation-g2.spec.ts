@@ -180,7 +180,7 @@ async function reviewCandidate(
   await expect(page.getByTestId(`shot-candidate-preview-${artifact}`)).toBeVisible();
   expect(productionWrites(state)).toHaveLength(before);
   await expect(candidate.getByTestId(`shot-candidate-confirm-${artifact}`)).toHaveCount(0);
-  await candidate.getByRole("button", { name: "就地审查", exact: true }).click();
+  await candidate.getByRole("button", { name: "审片", exact: true }).click();
   await expect(page.getByTestId("shot-inline-review")).toBeVisible();
   await expect(page).toHaveURL(
     (url) =>
@@ -365,7 +365,7 @@ test("approval survives a refused Formal selection and recovery never regenerate
   await generateAfterWireConfirmation(page, state, "generate-keyframe");
   await page
     .getByTestId("shot-candidate-journey-1-image_keyframe")
-    .getByRole("link", { name: "审查", exact: true })
+    .getByRole("link", { name: "审片", exact: true })
     .click();
   await page.getByTestId("review-request-evidence-identity").click();
   await page.getByLabel("关键帧身份审查判断理由").fill("确认此候选身份正确");

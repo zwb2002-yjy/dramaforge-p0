@@ -598,7 +598,7 @@ describe("SceneWorkspace", () => {
         "image_keyframe:artifact-2",
       );
     });
-    // A reviewable candidate makes "检查候选" the primary next step.
+    // A reviewable candidate makes "审片" the primary next step.
     fireEvent.click(await screen.findByTestId("shot-primary-review"));
     expect(await screen.findByTestId("shot-candidate-artifact-2")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "设为正式" }));

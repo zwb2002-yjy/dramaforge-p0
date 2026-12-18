@@ -14,7 +14,7 @@ test("project tools remain reachable from the same workbench without changing th
   for (const [name, tool, ready] of [
     ["项目资料", "materials", () => page.getByRole("region", { name: "资料目录" })],
     ["剧本精修", "script", () => page.getByRole("heading", { name: "故事剧本", exact: true })],
-    ["素材", "assets", () => page.getByLabel("资产名称过滤")],
+    ["素材", "assets", () => page.getByLabel("素材名称过滤")],
     ["审片", "review", () => page.getByRole("combobox", { name: "当前镜头" })],
     ["字幕与剪辑", "editing", () => page.getByTestId("create-edit-session")],
     ["制作进度", "production", () => page.getByRole("region", { name: "作品进度摘要" })],
@@ -109,11 +109,11 @@ test("asset gallery keeps edits explicit, retains failed drafts and separates pe
   await expect(cards).toHaveCount(2);
   await expect(cards.first().getByLabel("视频素材类型封面")).toBeVisible();
   await expect(cards.first().getByText("视频 · 第 1 版")).toBeVisible();
-  await expect(cards.first().getByLabel("资产标签", { exact: true })).toBeHidden();
+  await expect(cards.first().getByLabel("素材标签", { exact: true })).toBeHidden();
   expect(saves).toBe(0);
   for (const card of await cards.all()) await card.getByText("管理素材", { exact: true }).click();
-  const first = cards.first().getByLabel("资产标签", { exact: true });
-  const second = cards.nth(1).getByLabel("资产标签", { exact: true });
+  const first = cards.first().getByLabel("素材标签", { exact: true });
+  const second = cards.nth(1).getByLabel("素材标签", { exact: true });
   expect(await first.getAttribute("list")).not.toBe(await second.getAttribute("list"));
   await first.fill("重逢");
   await cards.first().getByRole("button", { name: "保存", exact: true }).click();
@@ -141,15 +141,15 @@ test("asset empty and failure states do not misrepresent loading or missing resu
   await installProfessionalMock(page);
   await page.goto(`/projects/${PROJECT_ID}?tool=assets`);
   await expect(page.getByRole("heading", { name: "故事的素材，从这里积累" })).toBeVisible();
-  await page.getByLabel("资产名称过滤").fill("不存在");
+  await page.getByLabel("素材名称过滤").fill("不存在");
   await expect(page.getByRole("heading", { name: "没有找到匹配的素材" })).toBeVisible();
   await page.getByRole("button", { name: "清除筛选" }).click();
-  await expect(page.getByLabel("资产名称过滤")).toHaveValue("");
+  await expect(page.getByLabel("素材名称过滤")).toHaveValue("");
   await page.route("**/api/v1/projects/" + PROJECT_ID + "/assets", (route) =>
     route.fulfill({ status: 403, json: { detail: "forbidden" } }),
   );
   await page.reload();
-  await expect(page.getByText(/无法读取资产/)).toBeVisible();
+  await expect(page.getByText(/无法读取素材/)).toBeVisible();
   await expect(page.locator(".df-empty-state")).toHaveCount(0);
 });
 

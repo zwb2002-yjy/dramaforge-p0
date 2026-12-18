@@ -143,7 +143,7 @@ export function AddArtifactToAssetDialog({
 
   const bindMut = useMutation({
     mutationFn: async ({ receipt, decision }: NonNullable<typeof created>) => {
-      if (!shotId) throw new Error("请先选择镜头，再绑定资产版本。");
+      if (!shotId) throw new Error("请先选择镜头，再绑定素材版本。");
       // Bind the exact Artifact this dialog turned into the asset ("direct
       // artifact"). AssetRead does not carry the current version id, and the
       // browser must not invent one; choosing "current formal" stays a separate
@@ -178,7 +178,7 @@ export function AddArtifactToAssetDialog({
     <Dialog
       open={open}
       afterClose={onClosed}
-      title="将生成结果加入资产"
+      title="将生成结果加入素材"
       kicker="显式动作"
       testId="add-artifact-to-asset-dialog"
       onClose={onClose}
@@ -192,7 +192,7 @@ export function AddArtifactToAssetDialog({
           <p>
             {created.decision.local.target_asset_id
               ? `已保存「${created.decision.local.name}」的新正式版本。`
-              : `已创建资产「${created.decision.local.name}」并采用该版本（revision ${created.receipt.accepted_asset_revision}）。`}
+              : `已创建素材「${created.decision.local.name}」并设为正式版本（第 ${created.receipt.accepted_asset_revision} 版）。`}
           </p>
           {created.receipt.publication_id && (
             <p>
@@ -239,18 +239,18 @@ export function AddArtifactToAssetDialog({
           ) : (
             <>
               <Field>
-                资产名称
+                素材名称
                 <Input
-                  aria-label="资产名称"
+                  aria-label="素材名称"
                   value={localName}
                   onChange={(event) => setName(event.target.value)}
                   disabled={locked}
                 />
               </Field>
               <Field>
-                资产类型
+                素材类型
                 <Select
-                  aria-label="资产类型"
+                  aria-label="素材类型"
                   value={localKind}
                   onChange={(next) => {
                     setKind(next);
@@ -285,7 +285,7 @@ export function AddArtifactToAssetDialog({
           <Field>
             说明
             <Input
-              aria-label="资产说明"
+              aria-label="素材说明"
               value={pending?.local.description ?? description}
               onChange={(event) => setDescription(event.target.value)}
               disabled={locked}
@@ -352,7 +352,7 @@ export function AddArtifactToAssetDialog({
                   ? "采用并登记到公共资产库"
                   : adoptingVersion
                     ? "保存为项目正式版本"
-                    : "创建资产并将此版本设为正式"}
+                    : "创建素材并将此版本设为正式"}
             </Button>
           </div>
         </>
