@@ -1712,6 +1712,7 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
         data = master_plan_payload(
             run, flows=flows, dependencies=dependencies,
             completion=fixture.plan.plan_data["completion"],
+            source_basis=fixture.plan.plan_data["source_basis"],
             input_versions=await read_complete_film_inputs(
                 session, project_id=project.id, project_version=project.version,
             ),
