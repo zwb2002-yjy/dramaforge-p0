@@ -248,26 +248,6 @@
       "reason": "ARCHITECTURE_MAPPING 搂4.4: Workflow planning/read models consume capability and manifest types, not media execution. Remove after neutral contracts and explicit input conversion preserve serialization, capacity limits and approximation consent."
     },
     {
-      "from": "app.director.workflows.reference_capability",
-      "to": "app.providers.capabilities",
-      "reason": "ARCHITECTURE_MAPPING 搂4.4: Workflow planning/read models consume capability and manifest types, not media execution. Remove after neutral contracts and explicit input conversion preserve serialization, capacity limits and approximation consent."
-    },
-    {
-      "from": "app.director.workflows.reference_capability",
-      "to": "app.providers.manifest",
-      "reason": "ARCHITECTURE_MAPPING 搂4.4: Workflow planning/read models consume capability and manifest types, not media execution. Remove after neutral contracts and explicit input conversion preserve serialization, capacity limits and approximation consent."
-    },
-    {
-      "from": "app.director.workflows.workflow_read_models",
-      "to": "app.providers.capabilities",
-      "reason": "ARCHITECTURE_MAPPING 搂4.4: Workflow planning/read models consume capability and manifest types, not media execution. Remove after neutral contracts and explicit input conversion preserve serialization, capacity limits and approximation consent."
-    },
-    {
-      "from": "app.director.workflows.workflow_read_models",
-      "to": "app.providers.manifest",
-      "reason": "ARCHITECTURE_MAPPING 搂4.4: Workflow planning/read models consume capability and manifest types, not media execution. Remove after neutral contracts and explicit input conversion preserve serialization, capacity limits and approximation consent."
-    },
-    {
       "from": "app.editing.timeline_builder",
       "to": "app.execution.models",
       "reason": "ARCHITECTURE_MAPPING 搂4.13: Timeline construction validates selected Formal Artifacts without rewriting production truth. Remove through a typed formal-media read boundary preserving availability, project identity and Editing ownership."

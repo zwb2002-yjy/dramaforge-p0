@@ -53,7 +53,6 @@ from app.director.workflows.quality_report import (
 )
 from app.director.workflows.reference_capability import (
     assess_multi_character_capability,
-    max_subject_references,
     required_subject_references,
 )
 from app.director.workflows.registry import WorkflowTemplateRegistry, build_registry
@@ -122,7 +121,6 @@ __all__ = [
     "get_default_registry",
     "is_scene_failure_isolated",
     "load_continuity_context",
-    "max_subject_references",
     "participation_director_state",
     "persist_continuity_context",
     "scene_production_status",

@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from app.assets.models import Shot
 from app.director.workflows.workflow_read_models import build_shot_production_workflow
-from tests.unit.test_workflow_planning_freeze import _one_ref_manifest
+from tests.unit.test_workflow_planning_freeze import _read_one_reference_limit
 
 
 @pytest.mark.parametrize(
@@ -50,7 +50,7 @@ def test_invalid_participation_is_explicitly_unsupported(invalid):
     )
     before = deepcopy(shot.director_state)
     state = build_shot_production_workflow(
-        shot=shot, episode_id=uuid4(), assessment_manifest=_one_ref_manifest()
+        shot=shot, episode_id=uuid4(), read_subject_reference_limit=_read_one_reference_limit
     )
     assert state.capability_assessment is not None
     assert state.capability_assessment.status == "UNSUPPORTED"
@@ -81,6 +81,20 @@ def test_institution_projection_reads_historical_participation_without_claiming_
         state.participations[0].asset_id
         == shot.director_state["workflow_participations"][0]["asset_id"]
     )
+
+
+def test_no_participation_does_not_read_the_model_mode():
+    def unused_limit() -> int:
+        raise AssertionError("a shot without participation does not need a mode")
+
+    shot = Shot(
+        id=uuid4(), scene_id=uuid4(), project_id=uuid4(), shot_number=1,
+        status="draft", director_state={},
+    )
+    state = build_shot_production_workflow(
+        shot=shot, episode_id=uuid4(), read_subject_reference_limit=unused_limit
+    )
+    assert state.capability_assessment is None
 
 
 def test_only_institution_production_projections_are_registered():

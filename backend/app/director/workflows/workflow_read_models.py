@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.assets.models import Episode, Scene, Shot
 from app.contracts.reference_capability import (
     REGISTERED_STAGED_STRATEGIES,
+    SubjectReferenceLimitRead,
     production_participations,
 )
 from app.director.workflows.contracts import (
@@ -33,7 +34,6 @@ from app.director.workflows.scene_orchestration import (
     SceneProductionStatus,
     scene_production_status,
 )
-from app.providers.manifest import ModelManifest
 
 
 class ParticipationEntry(BaseModel):
@@ -157,14 +157,14 @@ def build_shot_production_workflow(
     *,
     shot: Shot,
     episode_id: UUID,
-    assessment_manifest: ModelManifest | None = None,
+    read_subject_reference_limit: SubjectReferenceLimitRead | None = None,
     registry: WorkflowTemplateRegistry | None = None,
 ) -> ShotProductionWorkflowState:
     """Build the wire-visible workflow state for one shot.
 
-    ``assessment_manifest`` is an optional V3 ``ModelManifest`` of the resolved
-    keyframe model; when present (and the shot has a participation plan) the
-    multi-subject capability assessment is recomputed deterministically.
+    ``read_subject_reference_limit`` supplies only the selected keyframe
+    contract's subject capacity. Without a selected contract the assessment
+    stays unavailable; this projection never selects a model.
     """
     state = dict(shot.director_state or {})
     template_key_raw = state.get("production_template_key")
@@ -201,21 +201,17 @@ def build_shot_production_workflow(
         plan = ShotParticipationPlan(participations=[])
 
     assessment: CapabilityAssessmentSummary | None = None
-    if assessment_manifest is None and (visible_count > 0 or invalid_participations):
+    if read_subject_reference_limit is None and (visible_count > 0 or invalid_participations):
         assessment = CapabilityAssessmentSummary(
             status="assessment_unavailable",
             required_subject_references=visible_count,
             max_subject_references=None,
             reason="当前模型能力资料不可用，无法核对人物参考数量。",
         )
-    if assessment_manifest is not None and (visible_count > 0 or invalid_participations):
-        from app.providers.capabilities import Capability
-
+    if read_subject_reference_limit is not None and (visible_count > 0 or invalid_participations):
         result = assess_multi_character_capability(
-            manifest=assessment_manifest,
-            capability=Capability.IMAGE_GENERATE,
-            mode_id=None,
             plan=plan,
+            maximum=read_subject_reference_limit(),
         )
         assessment = CapabilityAssessmentSummary(
             status="UNSUPPORTED" if invalid_participations else result.status.value,
@@ -308,7 +304,7 @@ def build_project_production_overview(
     project_id: UUID,
     scenes: list[tuple[Episode, Scene]],
     shots_by_scene: dict[UUID, list[Shot]],
-    manifests_by_scene: dict[UUID, ModelManifest] | None = None,
+    subject_limit_reads_by_scene: dict[UUID, SubjectReferenceLimitRead] | None = None,
     registry: WorkflowTemplateRegistry | None = None,
 ) -> ProductionWorkflowOverview:
     """Aggregate episode → scene → shot workflow views (pure read)."""
@@ -325,12 +321,12 @@ def build_project_production_overview(
     ):
         shots = sorted(shots_by_scene.get(scene.id, []), key=lambda s: s.shot_number)
         status = scene_production_status(scene, shots)
-        manifest = (manifests_by_scene or {}).get(scene.id)
+        read_subject_reference_limit = (subject_limit_reads_by_scene or {}).get(scene.id)
         shot_states = [
             build_shot_production_workflow(
                 shot=shot,
                 episode_id=episode.id,
-                assessment_manifest=manifest,
+                read_subject_reference_limit=read_subject_reference_limit,
                 registry=reg,
             )
             for shot in shots

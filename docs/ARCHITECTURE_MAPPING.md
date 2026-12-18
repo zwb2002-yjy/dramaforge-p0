@@ -78,8 +78,10 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
    窗口合同、计数回执和预检错误码由 TextBinding 共享事实定义，Director 普通上下文预算及历史
    选择不再依赖 Provider 的请求层；协议格式化、请求哈希及实际预检仍归 Provider。
    其余 Provider 共用请求/响应 DTO、指标协议渲染、ModelSlot 和 Resolver/目的地依赖仍待收敛。
-4. **workflows 跨 creative/production 职责**：执行模板、参与计划与引用能力跨域；
-   是否拆分物理路径需结合实际调用，不先大搬文件。
+4. **workflows 跨 creative/production 职责（部分收敛）**：镜头和项目工作流只读视图
+   经 API 消费 Production 从精确项目关键帧合同提取的人物参考容量，不再读取 Provider
+   Manifest 或模式结构。缺解析、无该槽、无上限仍为不同事实，不把展示当制作授权。
+   执行模板及其能力标签仍跨域；不先搬目录或另建执行图。
 5. **（已解决，编号保留）Workflow 规划与执行图分离**：Workflow registry 只保留版本化
    规划元数据、资格判断及只读展示；无运行时消费者的图构造器及其强制注册要求已移除。
    模板 key/version/contract hash 不变，真实 Shot 图仍由 `execution/shot_pipeline.py`
