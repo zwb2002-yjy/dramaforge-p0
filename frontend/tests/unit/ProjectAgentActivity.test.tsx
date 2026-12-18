@@ -58,9 +58,7 @@ describe("ProjectAgentActivity", () => {
     renderActivity();
     const items = await screen.findAllByRole("listitem");
     expect(items).toHaveLength(2);
-    expect(items[0]).toHaveTextContent(
-      "查看镜头 · 已完成 · 412 ms · 2 个对象版本 · 回执 abcdef01",
-    );
+    expect(items[0]).toHaveTextContent("查看镜头 · 已完成 · 412 ms · 2 个对象版本 · 回执 abcdef01");
     expect(items[1]).toHaveTextContent(
       "读取镜头 · 操作未完成 · 4980 ms · ToolPermissionDenied · 1 个对象版本 · 回执 12345678",
     );
