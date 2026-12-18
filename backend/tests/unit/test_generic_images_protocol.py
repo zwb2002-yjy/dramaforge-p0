@@ -267,6 +267,14 @@ def test_admin_api_registers_two_models_without_catalog_or_code_changes(api, mon
         )
         assert probed.status_code == 200, probed.text
         assert probed.json()["status"] == "passed"
+        probed_bindings = client.get(root + f"/{row['id']}/model-bindings")
+        assert probed_bindings.status_code == 200, probed_bindings.text
+        [probed_binding] = probed_bindings.json()
+        assert probed_binding["id"] == manual.json()["id"] and probed_binding["account_verified"]
+        assert probed_binding["generation_evidence"] == {
+            "connection_revision_id": row["connection_revision_id"],
+            "verified": False,
+        }
         profile_url = f"/api/v1/projects/{project}/model-profile"
         profile = client.get(profile_url).json()
         selected = client.put(
@@ -282,6 +290,7 @@ def test_admin_api_registers_two_models_without_catalog_or_code_changes(api, mon
         bound.append(manual.json()["id"])
     assert len(set(bound)) == 2
     assert before == list(ModelCatalogLoader().load())
+    assert len(observed) == 2  # Only the explicitly requested catalog probes can send.
     assert {url for url, _ in observed} == {
         "https://alpha.test/v1/models",
         "https://beta.test/v1/models",
@@ -304,6 +313,7 @@ async def test_two_configured_models_produce_separate_artifacts_through_the_cano
     from app.assets.models import Shot
     from app.execution.models import Artifact, ProviderOperation
     from app.execution.product_path import execute_media_node_run
+    from app.production.application.provider_generation_facts import ProviderGenerationFacts
     from app.production.workbench_execution import WorkbenchExecutionService
     from app.providers.catalog_loader import hash_manifest
     from app.providers.catalog_models import ModelCatalogEntry
@@ -472,7 +482,9 @@ async def test_two_configured_models_produce_separate_artifacts_through_the_cano
         )
         await execute_media_node_run(session, node_run_id=run.id, store=store)
         revision_id, generation_ids = await service.generation_verified_bindings(
-            workspace_id=project.workspace_id, connection_id=connection.id
+            workspace_id=project.workspace_id,
+            connection_id=connection.id,
+            evidence_reader=ProviderGenerationFacts(session),
         )
         assert revision_id == plan.connection_revision_id and generation_ids == {binding.id}
         # Durable synchronous receipts need no invented remote token, while
@@ -493,7 +505,9 @@ async def test_two_configured_models_produce_separate_artifacts_through_the_cano
         assert audit.as_dict()["provider_calls"] == 0
         assert not session.new and not session.dirty and not session.deleted
         _, generation_ids = await service.generation_verified_bindings(
-            workspace_id=project.workspace_id, connection_id=connection.id
+            workspace_id=project.workspace_id,
+            connection_id=connection.id,
+            evidence_reader=ProviderGenerationFacts(session),
         )
         assert not generation_ids
         # A successful old operation is retained, but cannot certify a newly
@@ -508,7 +522,9 @@ async def test_two_configured_models_produce_separate_artifacts_through_the_cano
             base_url=f"https://new-{label}.test/v1",
         )
         changed_revision, generation_ids = await service.generation_verified_bindings(
-            workspace_id=project.workspace_id, connection_id=connection.id
+            workspace_id=project.workspace_id,
+            connection_id=connection.id,
+            evidence_reader=ProviderGenerationFacts(session),
         )
         assert changed_revision != revision_id and not generation_ids
         artifacts.append(artifact)
@@ -568,6 +584,7 @@ async def test_frozen_bearer_connection_overrides_process_no_auth(session, monke
 
 
 async def test_historical_binding_list_does_not_invent_a_missing_revision(session):
+    from app.production.application.provider_generation_facts import ProviderGenerationFacts
     from app.providers.connection_service import ProviderConnectionService
     from app.providers.models import ProviderConnectionRevision
     from sqlalchemy import select
@@ -580,7 +597,9 @@ async def test_historical_binding_list_does_not_invent_a_missing_revision(sessio
     await session.flush()
     service = ProviderConnectionService(session)
     revision_id, verified = await service.generation_verified_bindings(
-        workspace_id=project.workspace_id, connection_id=binding.connection_id
+        workspace_id=project.workspace_id,
+        connection_id=binding.connection_id,
+        evidence_reader=ProviderGenerationFacts(session),
     )
     assert revision_id is None and not verified
     rows = await service.list_model_bindings(

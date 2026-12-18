@@ -90,8 +90,10 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
    `PURPOSE_TO_ROLE` 与 `compile_references` 实现，不再重新导出该类型；
    `production/workbench_execution.py` 与全部测试直接引用 contracts，不再保留旧入口等价性断言。
    编号保留以维持其他文档的交叉引用，它不再计入未解决债务或 Owner 收敛顺序。
-8. **Provider 对 execution/models 的事实依赖**：与对 production/runtime 业务的
-   依赖应分别判断；在修改 MODULE_BOUNDARIES 规则前，不把现状自动宣告合规。
+8. **Provider 对 execution/models 的事实依赖**：模型绑定列表的生成证据已由 API 在同一
+   请求会话中向连接服务注入 Production 事实读取；连接服务仍核准工作空间及当前连接修订，
+   由 Production 查询确切操作、模型绑定和可用产物。质量签收、探测引用校验及公开引用投递
+   仍有直接执行模型依赖。本项未闭合，不放宽 MODULE_BOUNDARIES。
 9. **shared 组合根（ORM 注册边已收敛）**：`shared/db` 只提供引擎/会话，
    归属发现由 `access/work_scopes.py` 持有；有效 Owner / Workspace / Project 及相关 actor 条件由
    应用授权与领域查询核对。ORM 注册仅在 `app/model_registry.py` 装配根；扫描器精确限制四个启动入口

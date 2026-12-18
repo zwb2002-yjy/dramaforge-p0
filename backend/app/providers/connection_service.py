@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import cast
+from typing import Protocol, cast
 from uuid import UUID
 
 import httpx
@@ -85,6 +85,21 @@ def _resolve_plugin(provider_type: str, protocol_profile: str) -> ProviderPlugin
             details={"code": "PROVIDER_PLUGIN_NOT_IMPLEMENTED"},
         )
     return plugin
+
+
+class GenerationEvidenceReader(Protocol):
+    """Read materialized generation facts for a scoped, exact connection revision."""
+
+    async def verified_binding_ids(
+        self,
+        *,
+        workspace_id: UUID,
+        connection_id: UUID,
+        revision_id: UUID,
+        credential_revision_id: UUID | None,
+        provider_type: str,
+        protocol_profile: str,
+    ) -> set[UUID]: ...
 
 
 class ProviderConnectionService:
@@ -1196,7 +1211,11 @@ class ProviderConnectionService:
         return binding
 
     async def generation_verified_bindings(
-        self, *, workspace_id: UUID, connection_id: UUID
+        self,
+        *,
+        workspace_id: UUID,
+        connection_id: UUID,
+        evidence_reader: GenerationEvidenceReader,
     ) -> tuple[UUID | None, set[UUID]]:
         """Read successful, materialized results on this exact current revision.
 
@@ -1216,40 +1235,15 @@ class ProviderConnectionService:
             # Historical configuration remains readable; do not manufacture a
             # revision or certify its generation identity while listing it.
             return None, set()
-        statement = (
-            select(ProviderModelBinding.id)
-            .join(ProviderOperation, ProviderOperation.model_binding_id == ProviderModelBinding.id)
-            .join(NodeRun, NodeRun.id == ProviderOperation.node_run_id)
-            .join(Project, Project.id == NodeRun.project_id)
-            .join(Artifact, Artifact.id == NodeRun.result_artifact_id)
-            .where(
-                ProviderModelBinding.workspace_id == workspace_id,
-                ProviderModelBinding.connection_id == connection_id,
-                Project.workspace_id == workspace_id,
-                Artifact.project_id == Project.id,
-                Project.deleted_at.is_(None),
-                Artifact.produced_by_run_id == NodeRun.id,
-                Artifact.storage_state == "available",
-                Artifact.deleted_at.is_(None),
-                Artifact.byte_size > 0,
-                NodeRun.status.in_({"completed", "completed_after_cancel"}),
-                ProviderOperation.status == "succeeded",
-                ProviderOperation.execution_path_version == "unified-v1",
-                ProviderOperation.connection_id == connection_id,
-                ProviderOperation.provider_connection_revision_id == revision.id,
-                ProviderOperation.credential_revision_id.is_not_distinct_from(
-                    revision.credential_revision_id
-                ),
-                ProviderOperation.actual_provider == revision.provider_type,
-                ProviderOperation.protocol_profile == revision.protocol_profile,
-                ProviderOperation.actual_model == ProviderModelBinding.invoke_model_value,
-                ProviderOperation.catalog_entry_id == ProviderModelBinding.catalog_entry_id,
-                ProviderOperation.capability_manifest_hash
-                == ProviderModelBinding.capability_manifest_hash,
-            )
-            .distinct()
+        verified_ids = await evidence_reader.verified_binding_ids(
+            workspace_id=workspace_id,
+            connection_id=connection.id,
+            revision_id=revision.id,
+            credential_revision_id=revision.credential_revision_id,
+            provider_type=revision.provider_type,
+            protocol_profile=revision.protocol_profile,
         )
-        return revision.id, set(await self._session.scalars(statement))
+        return revision.id, verified_ids
 
     async def list_capability_evidence(
         self,

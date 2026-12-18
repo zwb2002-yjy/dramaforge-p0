@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from app.access.guard import current_access_scope, select_access_scope
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
+from app.production.application.provider_generation_facts import ProviderGenerationFacts
 from app.production.models import GraphVersion, ProductionGraph, definition_hash
 from app.providers.connection_service import ProviderConnectionService
 from app.providers.models import ProviderConnection
@@ -100,13 +101,15 @@ async def test_generation_projection_preserves_workspace_request_scope():
             await db.commit()
         async with async_sessionmaker(app, expire_on_commit=False)() as db:
             await select_access_scope(db, user_id=user.id, workspace_id=project.workspace_id)
+            access_scope = current_access_scope(db)
+            assert access_scope is not None and access_scope.project_id is None
             revision_id, ids = await ProviderConnectionService(db).generation_verified_bindings(
-                workspace_id=project.workspace_id, connection_id=connection.id
+                workspace_id=project.workspace_id,
+                connection_id=connection.id,
+                evidence_reader=ProviderGenerationFacts(db),
             )
             assert revision_id == revision.id and ids == {binding.id}
-            assert (
-                current_access_scope(db).project_id is None
-            )
+            assert current_access_scope(db) == access_scope
             assert not db.new and not db.dirty and not db.deleted
     finally:
         await app.dispose()

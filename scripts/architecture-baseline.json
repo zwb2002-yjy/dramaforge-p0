@@ -310,7 +310,7 @@
     {
       "from": "app.providers.connection_service",
       "to": "app.execution.models",
-      "reason": "ARCHITECTURE_MAPPING 搂4.8: Connection/evidence management validates Artifact and exact NodeRun/ProviderOperation producer lineage. Remove when a typed execution-facts boundary preserves project, binding and operation checks."
+      "reason": "ARCHITECTURE_MAPPING §4.8: Quality evidence and probe reference validation still directly read execution models. Connection generation evidence now uses an injected Production facts read."
     },
     {
       "from": "app.providers.reference_delivery",
