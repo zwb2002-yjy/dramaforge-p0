@@ -375,7 +375,7 @@ async def test_selected_direction_uses_fixed_source_and_real_story_apply_receipt
         })
 
     service = StoryGenerationService(
-        session, text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        session, text_transport=text_adapter(session, registry=_registry(handler)),
     )
     proposed = await service.generate_proposal(
         project=project, actor=actor, request=_request(key="story-turn:expression"),
