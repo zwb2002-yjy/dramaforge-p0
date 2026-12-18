@@ -1679,6 +1679,103 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
     )
     assert await _generation_records(session) == before
 
+    async def read_confirmed_motion(episode, slot_facts, *, historical=None):
+        # Restore a confirmed snapshot, as already produced above by the real
+        # compiler. This fixture does not call the generation/approval path.
+        from app.contracts.delivered_film import DELIVERED_FILM_INPUT, DeliveredFilmEvidence
+        from app.director.complete_film_inputs import read_complete_film_inputs
+        from app.director.complete_film_plan import (
+            complete_film_workflows,
+            film_media_key,
+            freeze_timeline,
+            read_story_receipt,
+        )
+        from app.director.proposal_models import DirectorProposalItem
+        from tests.fixtures.director_master_runs import (
+            master_plan_payload,
+            seed_master_run_plan_proposal,
+            seed_master_run_turn,
+        )
+
+        project, actor = fixture.project, fixture.actor
+        scope = MasterRunService(session, actor=actor, project=project)
+        thread = await session.get(DirectorThread, fixture.run.source_thread_id)
+        assert thread is not None
+        turn = await seed_master_run_turn(session, project, actor, thread)
+        run = await scope.create_for_origin_turn(turn_id=turn.id, goal="复核首帧状态")
+        film = CompleteFilmPlanInput(title=episode.title, episodes=[episode])
+        flows, dependencies = complete_film_workflows(project.id, film)
+        current_story = {"episodes": {"1": await read_story_receipt(
+            session, project_id=project.id, episode_id=UUID(str(story["episode_id"])),
+            script_id=UUID(str(story["script_document_id"])), lock=False,
+        )}}
+        data = master_plan_payload(
+            run, flows=flows, dependencies=dependencies,
+            completion=fixture.plan.plan_data["completion"],
+            input_versions=await read_complete_film_inputs(
+                session, project_id=project.id, project_version=project.version,
+            ),
+            limits={**cast(dict, fixture.plan.plan_data["limits"]),
+                    "max_provider_calls": len(slot_facts)},
+            provider_reservations=0, new_provider_calls=len(slot_facts),
+            complete_film=film.model_dump(mode="json"),
+            timelines={"1": await freeze_timeline(
+                session, project_id=project.id, actor=actor, film=episode,
+            )},
+            carried_receipts={STORY_FLOW_KEY: {"apply_story": current_story}},
+            generation_facts={
+                film_media_key(1, key): facts.model_dump(mode="json")
+                for key, facts in slot_facts.items()
+            },
+        )
+        if historical is not None:
+            evidence = DeliveredFilmEvidence(
+                base={"master_run_id": fixture.run.id, "plan_id": fixture.plan.id,
+                      "plan_revision": fixture.plan.revision, "plan_hash": fixture.plan.plan_hash},
+                run_revision=fixture.run.revision, story=current_story,
+                episodes=(historical.original,), first_frames=(historical,),
+            ).model_dump(mode="json")
+            turn.intent_snapshot = {DELIVERED_FILM_INPUT: evidence}
+            data[DELIVERED_FILM_INPUT] = evidence
+        proposal = await seed_master_run_plan_proposal(session, project, actor, thread)
+        plan = await scope.append_plan(
+            run_id=run.id, proposal_id=proposal.id, plan_data=data, created_by_turn_id=turn.id,
+            schema_version=fixture.plan.schema_version,
+        )
+        decision = await session.get(DirectorProposalItem, plan.decision_ref)
+        assert decision is not None
+        decision.status, run.current_plan_id, run.status = "accepted", plan.id, "waiting"
+        await session.flush()
+        await scope._flows().create_from_plan(run=run, plan=plan)
+        confirmed = await scope.confirmed_complete_film(run)
+        assert confirmed is not None and confirmed.id == plan.id
+        return await scope.complete_film_preview(confirmed)
+
+    same_plan = await read_confirmed_motion(episode, {"still": still_facts, "motion": facts})
+    assert same_plan is not None and same_plan.input_stale_reasons == []
+    [pred] = [step for step in same_plan.episodes[0].steps
+              if step.generation_key == "still" and step.key == "adopt_media"]
+    assert pred.status == "pending"
+    [current_step] = [step for step in same_plan.episodes[0].steps
+                      if step.generation_key == "motion" and step.key == "generate_media"]
+    assert (current_step.status, current_step.wait_reason) == (
+        "pending", "COMPLETE_FILM_FIRST_FRAME_NOT_READY",
+    )
+
+    historical_plan = await read_confirmed_motion(
+        historical_episode, {"motion": delivered_facts}, historical=delivered,
+    )
+    assert historical_plan is not None and historical_plan.input_stale_reasons == []
+    historical_preview = historical_plan.episodes[0]
+    assert {step.generation_key for step in historical_preview.steps} == {"motion", None}
+    assert historical_preview.generation_facts["motion"].reference_scope == approved_scope
+    [historical_step] = [step for step in historical_preview.steps
+                         if step.generation_key == "motion" and step.key == "generate_media"]
+    assert (historical_step.status, historical_step.wait_reason, historical_step.retryable) == (
+        "pending", None, False,
+    )
+    assert await _generation_records(session) == before
+
     await DestinationService(session, actor=fixture.actor, workspace=workspace).declare(
         binding_ref=str(video.id), expected_revision=target.revision,
         expected_configuration_hash=destination_configuration_hash(video, connection),

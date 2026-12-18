@@ -591,7 +591,8 @@ class MasterRunPlanCatalog:
                 facts = generation_facts.get(spec.flow_key)
                 if (step and step.status == "pending" and action.step_key == "generate_media"
                         and number is not None and isinstance(facts, dict)
-                        and isinstance(reference := facts.get("reference_scope"), dict)):
+                        and isinstance(reference := facts.get("reference_scope"), dict)
+                        and reference.get("source") != "delivered_plan_formal_keyframe"):
                     predecessor = film_media_key(number, str(reference["generation_key"]))
                     source = recorded.get((predecessor, "adopt_media"))
                     if source is None or source[1].status != "succeeded":
