@@ -174,6 +174,7 @@ async def reconcile_waiting_director_turns(ctx: dict[str, Any]) -> dict[str, int
     from app.access.work_scopes import list_reconcilable_director_turn_scopes
     from app.director.runtime.reconcile import DirectorRuntimeFactReconciler
     from app.director.turn_service import ACTIVE_TURN_STATUSES, DirectorTurnService
+    from app.production.application.facts import ProductionFacts
     from app.shared.errors import ConflictError
 
     factory = get_session_factory()
@@ -225,7 +226,9 @@ async def reconcile_waiting_director_turns(ctx: dict[str, Any]) -> dict[str, int
                         unchanged += 1
                     await session.commit()
                     continue
-                wakeup = await DirectorRuntimeFactReconciler(session).reconcile(turn)
+                wakeup = await DirectorRuntimeFactReconciler(
+                    session, read_tracking=ProductionFacts(session).tracking,
+                ).reconcile(turn)
                 if wakeup is None:
                     unchanged += 1
                 else:

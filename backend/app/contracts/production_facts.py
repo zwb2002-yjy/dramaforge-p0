@@ -282,5 +282,13 @@ class ProductionRunPort(Protocol):
     async def request_stop(self, scope: RunProductionScope) -> RunProductionStop: ...
 
 
+class ExecutionTrackingReader(Protocol):
+    """Read one committed run in the caller's existing project scope."""
+
+    async def __call__(
+        self, *, project_id: UUID, run_id: UUID,
+    ) -> ExecutionTrackingFact: ...
+
+
 FlowExecutionReader = Callable[[UUID, UUID], Awaitable[FlowExecutionObservation | None]]
 AssetFlowGrantWriter = Callable[[], Awaitable[FlowProductionGrant]]
