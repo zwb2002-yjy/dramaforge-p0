@@ -1,6 +1,7 @@
-"""Reverse read of adopted character editions, using only actual selected film media."""
+"""Reverse read of adopted reference editions, using only actual selected film media."""
 
 from dataclasses import dataclass
+from typing import Literal
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -11,6 +12,7 @@ from app.access.models import Project, User
 from app.assets.models import Asset, AssetVersion, AssetVersionReference, Episode
 from app.contracts.delivered_film import DeliveredEpisodeEvidence, DeliveredFilmEvidence
 from app.contracts.film_character_impact import (
+    FilmAssetVersionImpact,
     FilmCharacterEpisodeUse,
     FilmCharacterVersionImpact,
     FilmCharacterWorkImpact,
@@ -61,23 +63,23 @@ class _Work:
 
     def impact(
         self, asset_id: UUID, version_id: UUID | None, edited: set[int],
-        *, clothing: FilmClothingReferenceChange | None = None,
+        *, purpose: str, previous_member_id: UUID | None = None,
     ) -> FilmCharacterWorkImpact:
         proven: dict[int, list[int]] = {}
         checked: dict[int, int] = {}
         for clip in self.selected:
             checked[clip.episode] = checked.get(clip.episode, 0) + 1
             if any(
-                pin.source.purpose == ("clothing" if clothing is not None else "identity")
+                pin.source.purpose == purpose
                 and pin.source.asset_id == asset_id
                 and pin.source.asset_version_id == version_id
-                and (clothing is None
-                     or pin.source.asset_version_reference_id == clothing.previous_member_id)
+                and (purpose != "clothing"
+                     or pin.source.asset_version_reference_id == previous_member_id)
                 for pin in clip.pins
             ):
                 proven.setdefault(clip.episode, []).append(clip.ordinal)
-        # A different verified reference does not establish that a character never
-        # appears. Legacy, manual and unselected material stays on the review list.
+        # Other verified references don't rule out visual use of this asset elsewhere.
+        # Legacy, manual and unselected material stays on the review list.
         review = [
             number for number, count in self.clip_counts.items()
             if number not in proven or checked.get(number, 0) != count
@@ -100,13 +102,14 @@ class _Change:
     previous_member_id: UUID | None
 
 
-def _character_refs(generation: object) -> tuple[CompleteFilmImageReference, ...]:
-    if not isinstance(generation, CompleteFilmDraftGeneration):
-        return ()
-    return tuple(
-        ref for ref in (generation.image_references or ())
-        if ref.purpose in {"identity", "clothing"}
-    )
+def _image_refs(generation: object) -> tuple[CompleteFilmImageReference, ...]:
+    return (generation.image_references or ()) if isinstance(
+        generation, CompleteFilmDraftGeneration,
+    ) else ()
+
+
+def _asset_kind(purpose: str) -> Literal["character", "scene"]:
+    return "scene" if purpose == "generic_reference" else "character"
 
 
 def _reference_relation(ref: CompleteFilmImageReference) -> tuple[UUID, UUID | None]:
@@ -134,30 +137,33 @@ def _explicit_changes(
                 (item for item in original.generations if item.key == operation.generation_key),
                 None,
             )
-            old_refs = _character_refs(old)
+            old_refs = _image_refs(old)
             replacement = next(
                 (item for item in revised.generations if item.key == operation.generation_key),
                 None,
             )
-            new_refs = _character_refs(replacement)
+            new_refs = _image_refs(replacement)
         elif isinstance(operation, ReplaceClip) and isinstance(
             operation.clip.source, GeneratedFilmSource,
         ):
             new_key = operation.clip.source.generation_key
             generation = next((item for item in revised.generations if item.key == new_key), None)
-            new_refs = _character_refs(generation)
+            new_refs = _image_refs(generation)
             ordinal = operation.clip_ordinal + 1
-            old_refs = tuple(
-                pin.source for pin in clips.get((number, ordinal), ())
-                if pin.source.purpose in {"identity", "clothing"}
-            )
+            old_refs = tuple(pin.source for pin in clips.get((number, ordinal), ()))
             old_source = original.clips[operation.clip_ordinal].source
-            if not old_refs and isinstance(old_source, GeneratedFilmSource):
-                old_refs = _character_refs(next(
+            if isinstance(old_source, GeneratedFilmSource):
+                proved_kinds = {_asset_kind(ref.purpose) for ref in old_refs}
+                planned_refs = _image_refs(next(
                     (item for item in original.generations
                      if item.key == old_source.generation_key),
                     None,
                 ))
+                # A planned fallback for an unobserved kind identifies the old choice only;
+                # the matching set of proved episodes always comes from selected receipts.
+                old_refs += tuple(
+                    ref for ref in planned_refs if _asset_kind(ref.purpose) not in proved_kinds
+                )
         else:
             continue
         for source in new_refs:
@@ -167,9 +173,9 @@ def _explicit_changes(
             }
             if _reference_relation(source) in prior:
                 continue
-            # A different character is not a version change. Missing clothing records
-            # stay unknown; a matched identity alone is not evidence of a costume.
-            if not prior and previous:
+            # An added scene or a different asset (even with the same display name)
+            # is not a same-asset version change. Missing clothing stays unknown.
+            if not prior and (previous or source.purpose == "generic_reference"):
                 continue
             versions: tuple[tuple[UUID | None, UUID | None], ...] = (
                 tuple(sorted(prior, key=lambda item: (str(item[0]), str(item[1]))))
@@ -180,7 +186,7 @@ def _explicit_changes(
     return edits
 
 
-class FilmCharacterImpactReader:
+class FilmReferenceImpactReader:
     """Resolve the movie's selected receipts, never a prompt or a current formal pointer."""
 
     def __init__(
@@ -379,13 +385,22 @@ class FilmCharacterImpactReader:
         self, plan: DirectorMasterRunPlan, *, revision: FilmRevisionInput,
         before: CompleteFilmPlanInput, after: CompleteFilmPlanInput,
         delivered: DeliveredFilmEvidence | None,
-    ) -> tuple[FilmCharacterVersionImpact, ...]:
+    ) -> tuple[FilmAssetVersionImpact, ...]:
         chosen = {
             (episode.episode_number, item.key)
-            for episode in after.episodes for item in episode.generations if _character_refs(item)
+            for episode in after.episodes for item in episode.generations if _image_refs(item)
+        }
+        prior_refs = {
+            (episode.episode_number, item.key): _image_refs(item)
+            for episode in before.episodes for item in episode.generations
         }
         if not any(
-            isinstance(change, ReplaceGeneration) and _character_refs(change.generation)
+            (
+                isinstance(change, ReplaceGeneration) and _image_refs(change.generation)
+                and _image_refs(change.generation) != prior_refs.get(
+                    (change.episode_number, change.generation_key), (),
+                )
+            )
             or (
                 isinstance(change, ReplaceClip)
                 and isinstance(change.clip.source, GeneratedFilmSource)
@@ -398,21 +413,23 @@ class FilmCharacterImpactReader:
             plan, before, delivered=delivered, accepted=revision.base.kind != "pending",
         )
         changes = _explicit_changes(revision=revision, before=before, after=after, observed=work)
-        grouped: dict[tuple[UUID, UUID | None, UUID, UUID | None, UUID | None], set[int]] = {}
+        grouped: dict[tuple[UUID, str, UUID | None, UUID, UUID | None, UUID | None], set[int]] = {}
         for change, edited in changes.items():
             next_id, member_id = _reference_relation(change.source)
             identity = (
-                change.source.asset_id, change.previous_version_id, next_id,
-                change.previous_member_id, member_id,
+                change.source.asset_id, change.source.purpose, change.previous_version_id,
+                next_id, change.previous_member_id, member_id,
             )
             grouped.setdefault(identity, set()).update(edited)
-        impacts = []
-        for (asset_id, previous, next_id, prior_member, next_member), edited in grouped.items():
+        impacts: list[FilmAssetVersionImpact] = []
+        for key, edited in grouped.items():
+            asset_id, purpose, previous, next_id, prior_member, next_member = key
+            kind = _asset_kind(purpose)
             target = (await self.session.execute(
                 select(Asset.name, AssetVersion.version_number)
                 .join(AssetVersion, AssetVersion.asset_id == Asset.id)
                 .where(
-                    Asset.id == asset_id, Asset.kind == "character",
+                    Asset.id == asset_id, Asset.kind == kind,
                     Asset.project_id == self.project.id, AssetVersion.project_id == self.project.id,
                     AssetVersion.id == next_id,
                 )
@@ -447,28 +464,33 @@ class FilmCharacterImpactReader:
                     ),
                     next_member_id=next_member, next_member_label=labels[next_id, next_member],
                 )
-            impacts.append(FilmCharacterVersionImpact(
+            summary = FilmAssetVersionImpact(
                 asset_id=asset_id, display_name=target.name,
                 previous_version_id=previous, previous_version_number=old_number,
                 next_version_id=next_id, next_version_number=target.version_number,
-                works=(work.impact(asset_id, previous, edited, clothing=clothing),),
-                clothing_change=clothing,
+                works=(work.impact(
+                    asset_id, previous, edited, purpose=purpose, previous_member_id=prior_member,
+                ),),
+            )
+            impacts.append(summary if kind == "scene" else FilmCharacterVersionImpact(
+                **summary.model_dump(), clothing_change=clothing,
             ))
         return tuple(impacts)
 
-    async def adoption(self, version_id: UUID) -> FilmCharacterVersionImpact | None:
+    async def adoption(self, version_id: UUID) -> FilmAssetVersionImpact | None:
         target = (await self.session.execute(
             select(Asset, AssetVersion)
             .join(AssetVersion, AssetVersion.asset_id == Asset.id)
             .where(
                 Asset.project_id == self.project.id, AssetVersion.project_id == self.project.id,
-                Asset.kind == "character", Asset.status != "recycled",
+                Asset.kind.in_(("character", "scene")), Asset.status != "recycled",
                 AssetVersion.id == version_id, AssetVersion.status == "candidate",
             )
         )).one_or_none()
         if target is None:
             return None
         asset, candidate = target
+        purpose = "generic_reference" if asset.kind == "scene" else "identity"
         previous = await self.session.scalar(select(AssetVersion).where(
             AssetVersion.id == asset.current_version_id, AssetVersion.asset_id == asset.id,
             AssetVersion.project_id == self.project.id, AssetVersion.status == "formal",
@@ -499,17 +521,20 @@ class FilmCharacterImpactReader:
                 continue
             work = await self._work(plan, film)
             observed.update(work.clip_counts)
-            works.append(work.impact(asset.id, previous.id, set()))
+            works.append(work.impact(asset.id, previous.id, set(), purpose=purpose))
         unscoped = set(await self.session.scalars(
             select(Episode.episode_number).where(Episode.project_id == self.project.id),
         )) - observed
         if unscoped:
             works.append(_Work(self.project.name, dict.fromkeys(unscoped, 0), ()).impact(
-                asset.id, previous.id, set(),
+                asset.id, previous.id, set(), purpose=purpose,
             ))
-        return FilmCharacterVersionImpact(
+        summary = FilmAssetVersionImpact(
             asset_id=asset.id, display_name=asset.name,
             previous_version_id=previous.id, previous_version_number=previous.version_number,
             next_version_id=candidate.id, next_version_number=candidate.version_number,
             works=tuple(works),
+        )
+        return summary if asset.kind == "scene" else FilmCharacterVersionImpact(
+            **summary.model_dump(),
         )

@@ -1603,8 +1603,9 @@ async def read_asset_adoption_eligibility(
     preview = AssetAdoptionEligibilityRead.model_validate(eligibility)
     if asset_version_id is None:
         return preview
+    from app.contracts.film_character_impact import FilmCharacterVersionImpact
     from app.director.business_flows import BusinessFlowService
-    from app.director.film_character_impact import FilmCharacterImpactReader
+    from app.director.film_character_impact import FilmReferenceImpactReader
     from app.director.master_run_plan_catalog import MasterRunPlanCatalog
     from app.production.film_port import FilmProduction
 
@@ -1614,10 +1615,14 @@ async def read_asset_adoption_eligibility(
     catalog = MasterRunPlanCatalog(
         session, project=project, actor=user, flows=flows, film_production=production,
     )
-    impact = await FilmCharacterImpactReader(
+    impact = await FilmReferenceImpactReader(
         session, project=project, actor=user, catalog=catalog, flows=flows, production=production,
     ).adoption(asset_version_id)
-    return preview.model_copy(update={"character_version_impact": impact})
+    if impact is None:
+        return preview
+    if isinstance(impact, FilmCharacterVersionImpact):
+        return preview.model_copy(update={"character_version_impact": impact})
+    return preview.model_copy(update={"scene_version_impact": impact})
 
 
 @router.get("/projects/{project_id}/assets/{asset_id}/card", response_model=AssetCardRead)

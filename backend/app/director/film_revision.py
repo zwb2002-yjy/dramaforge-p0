@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.assets.script_import import parse_script_markdown, script_scope_range
 from app.contracts.delivered_film import DeliveredFirstFrameChoice
-from app.contracts.film_character_impact import FilmCharacterVersionImpact
+from app.contracts.film_character_impact import FilmAssetVersionImpact, FilmCharacterVersionImpact
 from app.contracts.film_story_additions import (
     FilmSceneAddition,
     FilmStoryAddition,
@@ -389,6 +389,9 @@ class FilmRevisionDiff(_Frozen):
     model_choice_flow_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
     episode_impacts: list[FilmRevisionEpisodeImpact] | None = None
     character_version_impacts: tuple[FilmCharacterVersionImpact, ...] | None = Field(
+        default=None, exclude_if=lambda value: not value,
+    )
+    scene_version_impacts: tuple[FilmAssetVersionImpact, ...] | None = Field(
         default=None, exclude_if=lambda value: not value,
     )
 

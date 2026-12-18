@@ -645,6 +645,59 @@ describe("Complete film plan in the project conversation", () => {
     },
   );
 
+  it("shows a scene-version change and its separate cross-episode findings in the plan revision", () => {
+    const revision: components["schemas"]["FilmRevisionDiff"] = {
+      base: {
+        kind: "accepted",
+        plan_id: "confirmed-plan",
+        plan_revision: 2,
+        plan_hash: "a".repeat(64),
+        run_revision: 4,
+      },
+      changes: [
+        {
+          kind: "replace_generation",
+          episode_number: 1,
+          generation_key: "bridge",
+          before: { hash: "b".repeat(64), summary: "旧版场景参考", truncated: false },
+          after: { hash: "c".repeat(64), summary: "新版场景参考", truncated: false },
+        },
+      ],
+      affected_generation_keys: { "1": ["bridge"] },
+      preserved_episode_numbers: [2, 3],
+      provider_calls: { before_total: 2, after_total: 3, before_new: 0, after_new: 1 },
+      scene_version_impacts: [
+        {
+          asset_id: "bridge-scene",
+          display_name: "古桥",
+          previous_version_number: 2,
+          next_version_id: "v3",
+          next_version_number: 3,
+          works: [
+            {
+              title: "入夜以后",
+              changed_episode_numbers: [1],
+              proven_uses: [{ episode_number: 2, clip_ordinals: [1] }],
+              review_episode_numbers: [3],
+            },
+          ],
+        },
+      ],
+    };
+    render(
+      <UiProvider>
+        <QueryClientProvider client={new QueryClient()}>
+          <FilmPlanRevision projectId="project-1" runId="run" revision={revision} />
+        </QueryClientProvider>
+      </UiProvider>,
+    );
+    expect(screen.getByText(/古桥：版本 2.*版本 3/)).toBeVisible();
+    expect(screen.getByText("本次只在以下各集更换这个场景版本：第 1 集。")).toBeVisible();
+    expect(screen.getByText("第 2 集已使用旧版场景图（片段 1）。")).toBeVisible();
+    expect(screen.getByText("仍需核对：第 3 集。")).toBeVisible();
+    expect(screen.getByText(/未改动：第 2 集、第 3 集/)).toBeVisible();
+  });
+
   it("shows the approved per-episode scope and keeps unfinished work out of deliverables", () => {
     render(
       <UiProvider>

@@ -1,4 +1,4 @@
-"""Read-only, receipt-backed character version impact for film and asset previews."""
+"""Read-only, receipt-backed reference version impact for film and asset previews."""
 
 from uuid import UUID
 
@@ -30,7 +30,7 @@ class FilmClothingReferenceChange(_Read):
     next_member_label: str
 
 
-class FilmCharacterVersionImpact(_Read):
+class FilmAssetVersionImpact(_Read):
     asset_id: UUID
     display_name: str
     previous_version_id: UUID | None = None
@@ -38,6 +38,9 @@ class FilmCharacterVersionImpact(_Read):
     next_version_id: UUID
     next_version_number: int | None = None
     works: tuple[FilmCharacterWorkImpact, ...]
+
+
+class FilmCharacterVersionImpact(FilmAssetVersionImpact):
     clothing_change: FilmClothingReferenceChange | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )

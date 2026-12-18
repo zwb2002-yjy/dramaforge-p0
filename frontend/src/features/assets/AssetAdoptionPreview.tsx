@@ -1,4 +1,4 @@
-import { FilmCharacterImpact } from "../../components/FilmCharacterImpact";
+import { FilmVersionImpact } from "../../components/FilmVersionImpact";
 import { Alert, Button, Field, Input, Textarea } from "../../components/ui";
 import { assetKindLabel } from "../../lib/assetLabels";
 import {
@@ -43,7 +43,10 @@ export function AssetAdoptionPreview({
       )}
       {eligibility?.status === "private" && !pendingDisplay && <p>此版本只保存在当前项目。</p>}
       {eligibility?.character_version_impact && (
-        <FilmCharacterImpact impacts={[eligibility.character_version_impact]} adoption />
+        <FilmVersionImpact impacts={[eligibility.character_version_impact]} adoption />
+      )}
+      {eligibility?.scene_version_impact && (
+        <FilmVersionImpact impacts={[eligibility.scene_version_impact]} kind="scene" adoption />
       )}
       {registration && (
         <>

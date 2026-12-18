@@ -17,6 +17,7 @@ from app.contracts.delivered_film import (
     DeliveredMediaSource,
     DeliveredRenderMedia,
 )
+from app.contracts.film_character_impact import FilmCharacterVersionImpact
 from app.contracts.production_film import (
     ProductionFilmPort,
 )
@@ -67,7 +68,7 @@ from app.director.delivered_film import (
     delivered_film_stale,
     retained_film_deliveries,
 )
-from app.director.film_character_impact import FilmCharacterImpactReader
+from app.director.film_character_impact import FilmReferenceImpactReader
 from app.director.film_expressions import freeze_film_expressions, require_film_expression_sources
 from app.director.film_model_choice import (
     FilmModelChoice,
@@ -269,17 +270,23 @@ class MasterRunFilmCandidate:
             await require_unstarted_model_choice(self._session, run=run, affected=affected)
         limit = cast(dict[str, int], base.plan_data["limits"])["max_provider_calls"]
         prior_new_calls = cast(int, base.plan_data["new_provider_calls"])
-        character_impacts = (
-            await FilmCharacterImpactReader(
+        reference_impacts = (
+            await FilmReferenceImpactReader(
                 self._session, project=self._project, actor=self._actor, catalog=self._catalog,
                 flows=self._flows, production=self._film_production,
             ).revision(base, revision=revision, before=original, after=film, delivered=delivered)
-            if self._film_production is not None else None
+            if self._film_production is not None else ()
         )
         diff = FilmRevisionDiff(
             base=revision.base, changes=changes, affected_generation_keys=affected,
             model_choice_flow_key=model_choice_flow_key,
-            character_version_impacts=character_impacts,
+            character_version_impacts=tuple(
+                item for item in reference_impacts if isinstance(item, FilmCharacterVersionImpact)
+            ),
+            scene_version_impacts=tuple(
+                item for item in reference_impacts
+                if not isinstance(item, FilmCharacterVersionImpact)
+            ),
             preserved_episode_numbers=preserved, provider_calls=FilmRevisionProviderCalls(
                 before_total=limit, before_new=prior_new_calls, after_total=0, after_new=0,
             ),

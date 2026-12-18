@@ -1312,6 +1312,8 @@ unresolved_external_count,reason}`。
 成功无变化命令仍按D3保留回执与revision增量。终态没有新的恢复或重启操作。
 
 `PlanRead` 返回真实计划身份、原提案项状态、完整制作预览和可选局部修改投影，精确结构由生成 OpenAPI 定义。
+局部改稿显式更换同一场景素材的正式版本时，`film_revision.scene_version_impacts` 可列出经确认计划、实际生成及片段选用回执证实使用旧版图的片段与待核对集。
+只按精确素材和版本身份核对；同名、提示词或缺失回执不证明依赖，也不触发其他集重做。原角色版本字段不变。
 flows是服务注册定义的业务步骤投影；definition_key/version与输入hash只读，UI按业务任务名称呈现。
 limits仅模型/工具/步骤/时间/并发/生产次数，不新增金额预算。
 新计划通过既有 `POST …/director/proposals/{proposal}/apply` 决定。`PartialApplyInput` 提供 `decisions` 和默认 `false` 的布尔值 `continue_after_apply`。
@@ -1395,7 +1397,7 @@ API-D06：legacy/new控制路由按冻结state版本、所有旧入口消费者�
 
 | 路径 | 目标请求 | 回执/行为 |
 |---|---|---|
-| GET /projects/{p}/assets/adoption-eligibility | `artifact_id` 与 `asset_version_id` 二选一 | 返回生成成员的媒体类型、引用角色、可用性及资格指纹 |
+| GET /projects/{p}/assets/adoption-eligibility | `artifact_id` 与 `asset_version_id` 二选一 | 返回生成成员的媒体类型、引用角色、可用性及资格指纹。场景候选已有正式版本时可返回 `scene_version_impact`；这只读当前项目的已证/待核对使用，不改变采用资格、资格指纹或影片 |
 | POST /projects/{p}/assets/from-artifact | 原 Asset body 加 `public_display?`、`eligibility_fingerprint?` 与成对可选的 `target_asset_id`、`expected_asset_version`，Idempotency-Key 必填 1 至 160 字符 | 201／重放 200 AssetAdoptionReceipt。新建素材或在既有素材上新建版本，采用及符合条件的公共登记同事务 |
 | POST /projects/{p}/assets/{a}/versions/{v}/promote | `{request_key,expected_asset_version:int>=1,public_display?,eligibility_fingerprint?}` | AssetAdoptionReceipt。先读原采用回执，再核对候选状态与 CAS |
 | POST /projects/{p}/assets/{a}/versions | 原候选body+`{request_key,expected_asset_version,base_public_asset_link_id?:UUID}` | CandidateReceipt；生成本地版本，不自动采用/公共发布 |

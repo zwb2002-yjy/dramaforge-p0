@@ -1,5 +1,7 @@
-"""Character impact obeys selected, completed media facts, not draft mentions."""
+"""Reference impact obeys selected, completed media facts, not draft mentions."""
 
+import json
+from base64 import b64encode
 from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
@@ -8,15 +10,19 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from app.access.models import Project, User
+from app.access.projects import ProjectService
 from app.api.v1.storyboard import read_asset_adoption_eligibility
 from app.assets.models import Asset, AssetVersion, AssetVersionReference
+from app.assets.public_assets import PublicAssetService
 from app.assets.source_use import SourceUseService
+from app.assets.version_service import AssetVersionService
 from app.contracts.delivered_film import (
     DeliveredEpisodeEvidence,
     DeliveredEpisodeSnapshot,
     DeliveredFilmBase,
     DeliveredFilmEvidence,
 )
+from app.contracts.film_character_impact import FilmCharacterVersionImpact
 from app.director.agent_sources import AgentSourceBasis
 from app.director.business_flow_worker import _advance_complete_film
 from app.director.business_flows import BusinessFlowService
@@ -27,7 +33,7 @@ from app.director.complete_film_plan import (
     film_media_key,
 )
 from app.director.delivered_film import delivered_film_draft
-from app.director.film_character_impact import FilmCharacterImpactReader
+from app.director.film_character_impact import FilmReferenceImpactReader
 from app.director.film_materials import (
     FilmMaterialsInput,
     read_film_materials,
@@ -51,7 +57,7 @@ from app.production.application.run_facts import ProductionRunFacts
 from app.production.film_port import FilmProduction
 from app.production.workbench_execution import WorkbenchExecutionPlan
 from app.providers.runtime import CompiledVideoRequest
-from app.shared.errors import ValidationAppError
+from app.shared.errors import NotFoundError, ValidationAppError
 from app.shared.production_source_evidence import (
     media_completion_grants,
     media_context_completion_evidence,
@@ -158,21 +164,27 @@ async def _finish_video(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("offline_approved_h3_contract")
-@pytest.mark.parametrize("clothing", [False, True], ids=["character", "outfit"])
+@pytest.mark.parametrize("subject", ["character", "outfit", "scene"])
 async def test_actual_revision_and_asset_preview_reverse_read_only_selected_versions(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, clothing: bool,
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, subject: str,
 ) -> None:
+    clothing, scenery = subject == "outfit", subject == "scene"
+    asset_kind = "scene" if scenery else "character"
     project, owner, thread = await seed_master_run_project(session, work_type="serial_comic")
     turn = await seed_master_run_turn(session, project, owner, thread)
     binding, _, _ = await _h3(session, project=project, actor=owner)
-    asset, image, character = await _image(
-        session, project=project, actor=owner, kind="character", name="Xiaolin", order=0,
+    asset, image, reference = await _image(
+        session, project=project, actor=owner, kind=asset_kind,
+        name="Riverside" if scenery else "Xiaolin", order=0,
     )
-    _, _, scene = await _image(
+    unrelated_bytes = b"A different riverside with the same asset name"
+    unrelated, unrelated_image, other_scene = await _image(
         session, project=project, actor=owner, kind="scene", name="Riverside", order=0,
+        data=unrelated_bytes,
     )
+    assert unrelated.id != asset.id
     source_data = [(image, asset.name.encode())]
-    initial_refs = [character]
+    initial_refs = [reference]
     revised_outfit = None
     outfit_variants: dict[str, dict[str, object]] = {}
     if clothing:
@@ -217,14 +229,21 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
         "app.providers.egress.guarded_provider_transport", lambda **_: httpx.MockTransport(stub),
     )
     starting = _film(binding, initial_refs).episodes[0].model_dump(mode="json")
+    episode_numbers = (1, 2, 3, 4) if scenery else (1, 2, 3)
+    review_episodes = (3, 4) if scenery else (3,)
     episodes = [
         {**starting, "episode_number": number,
          "story_markdown": str(starting["story_markdown"]).replace("# 第1集", f"# 第{number}集")}
-        for number in (1, 2, 3)
+        for number in episode_numbers
     ]
     episodes[2]["generations"] = []
-    episodes[2]["clips"] = [{"source": {k: v for k, v in scene.items() if k != "purpose"},
+    episodes[2]["clips"] = [{"source": {k: v for k, v in other_scene.items() if k != "purpose"},
                              "duration_seconds": 5}]
+    if scenery:
+        # A selected, worked-on different asset deliberately has the same name.
+        episodes[3]["generations"] = [
+            {**starting["generations"][0], "image_references": [other_scene]},
+        ]
     film = CompleteFilmPlanInput.model_validate({"title": "Riverside series", "episodes": episodes})
     production = FilmProduction(session)
     scope = MasterRunService(
@@ -258,9 +277,14 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
     store = InMemoryObjectStore()
     for source, data in source_data:
         await store.put_bytes(object_key=source.object_key, data=data, mime_type=source.mime_type)
+    if scenery:
+        await store.put_bytes(
+            object_key=unrelated_image.object_key, data=unrelated_bytes,
+            mime_type=unrelated_image.mime_type,
+        )
     nodes = []
     selections = {}
-    for number in (1, 2):
+    for number in ((1, 2, 4) if scenery else (1, 2)):
         key = film_media_key(number, "motion")
         await advance(key)
         receipts = await flows.complete_film_receipts(instances[key].id)
@@ -268,40 +292,56 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
         assert node is not None
         await _finish_video(
             session, project=project, node=node, store=store,
-            sources=tuple(source for source, _ in source_data),
+            sources=((unrelated_image,) if number == 4
+                     else tuple(source for source, _ in source_data)),
         )
         await advance(key)
         selected = (await flows.complete_film_receipts(instances[key].id))["adopt_media"]
         assert selected["node_run_id"] == str(node.id)
         selections[number] = selected["technical_selection"]
         nodes.append(node)
-    assert len(sent_requests) == 2
+    original_calls = 3 if scenery else 2
+    assert len(sent_requests) == original_calls
     second_media = await session.get(Artifact, nodes[1].result_artifact_id)
     assert second_media is not None
     preserved_file = (second_media.id, second_media.object_key, second_media.content_hash)
     preserved_bytes = await store.get_bytes(object_key=second_media.object_key)
     saved_edit = None
-    if clothing:
+    if clothing or scenery:
         second_episode = film_episode_key(2)
         await advance(second_episode)
         episode_receipts = await flows.complete_film_receipts(instances[second_episode].id)
         saved_edit = episode_receipts["save_edit"]
-        from base64 import b64encode
-
+    if clothing:
         assert all(b64encode(b"Travel coat") in body for body in sent_requests)
         assert all(b64encode(b"Ceremony coat") not in body for body in sent_requests)
 
     previous = await session.get(AssetVersion, asset.current_version_id)
     assert previous is not None
     replacement = AssetVersion(
-        project_id=project.id, asset_id=asset.id, version_number=2, kind="character",
+        project_id=project.id, asset_id=asset.id, version_number=2, kind=asset_kind,
         name=asset.name, status="candidate", created_by=owner.id,
     )
     session.add(replacement)
     await session.flush()
+    replacement_image = image
+    replacement_bytes = b"Riverside, approved new scene reference"
+    if scenery:
+        replacement_image = Artifact(
+            project_id=project.id, artifact_type="image", storage_state="available",
+            object_key=f"offline/scene/{uuid4()}.png", mime_type="image/png",
+            content_hash=sha256(replacement_bytes).hexdigest(), byte_size=len(replacement_bytes),
+        )
+        session.add(replacement_image)
+        await session.flush()
+        await SourceUseService(session, actor=owner, project=project).declare(
+            artifact_id=replacement_image.id,
+            allowed_uses=["creation", "external_processing", "export"],
+            statement="Synthetic scene image", request_key="offline-replacement-scene",
+        )
     member = AssetVersionReference(
-        project_id=project.id, asset_version_id=replacement.id, artifact_id=image.id,
-        reference_role="keyframe", label="Current portrait",
+        project_id=project.id, asset_version_id=replacement.id, artifact_id=replacement_image.id,
+        reference_role="keyframe", label="Current reference picture",
     )
     session.add(member)
     await session.flush()
@@ -315,14 +355,32 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
         preview = await read_asset_adoption_eligibility(
             project.id, owner, session, asset_version_id=replacement.id,
         )
-    impact = preview.character_version_impact
+    impact = preview.scene_version_impact if scenery else preview.character_version_impact
+    assert (preview.character_version_impact is None) is scenery
+    assert (preview.scene_version_impact is not None) is scenery
     assert impact is not None and impact.previous_version_id == previous.id
+    assert impact.next_version_id == replacement.id
+    if scenery:
+        previous_eligibility = await PublicAssetService(
+            session, actor=owner,
+        ).adoption_eligibility(project.id, asset_version_id=replacement.id)
+        assert preview.eligibility_fingerprint == previous_eligibility.eligibility_fingerprint
+        assert previous_eligibility.generated_member_count == preview.generated_member_count
+        foreign = await ProjectService(session).create_project(
+            workspace_id=project.workspace_id, actor=owner, name="Other owned project",
+            work_type="serial_comic", aspect_ratio="9:16",
+        )
+        with pytest.raises(NotFoundError, match="asset version not found"):
+            await read_asset_adoption_eligibility(
+                foreign.id, owner, session, asset_version_id=replacement.id,
+            )
     [work] = impact.works
     assert [(use.episode_number, use.clip_ordinals) for use in work.proven_uses] == [
         (1, (1,)), (2, (1,)),
     ]
-    assert work.review_episode_numbers == (3,)
+    assert work.review_episode_numbers == review_episodes
     assert asset.current_version_id == previous.id
+    assert len(sent_requests) == original_calls
 
     # A result ID from another NodeRun cannot replace the exact selection.
     original_result = nodes[1].result_artifact_id
@@ -331,15 +389,28 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
     ambiguous = await read_asset_adoption_eligibility(
         project.id, owner, session, asset_version_id=replacement.id,
     )
-    assert ambiguous.character_version_impact is not None
-    [changed] = ambiguous.character_version_impact.works
+    ambiguous_impact = (
+        ambiguous.scene_version_impact if scenery else ambiguous.character_version_impact
+    )
+    assert ambiguous_impact is not None
+    [changed] = ambiguous_impact.works
     assert [use.episode_number for use in changed.proven_uses] == [1]
-    assert changed.review_episode_numbers == (2, 3)
+    assert changed.review_episode_numbers == (2, *review_episodes)
     nodes[1].result_artifact_id = original_result
     await session.flush()
 
     # Make the specifically chosen edition current, then use the ordinary confirmed-plan revision.
-    if not clothing:
+    if scenery:
+        adoption = await AssetVersionService(session).promote_with_receipt(
+            project_id=project.id, asset_id=asset.id, version_id=replacement.id, actor=owner,
+            expected_asset_version=asset.version, request_key="adopt-offline-scene-v2",
+            eligibility_fingerprint=preview.eligibility_fingerprint,
+        )
+        assert adoption.created and adoption.publication_id is None
+        assert adoption.asset_version_id == asset.current_version_id == replacement.id
+        assert previous.status == "historical"
+        assert len(sent_requests) == original_calls
+    elif not clothing:
         previous.status = "historical"
         await session.flush()
         replacement.status = "formal"
@@ -360,11 +431,11 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
     }
     old_generation = film.episodes[0].generations[0].model_dump(mode="json")
     current_refs = (
-        [character, outfit_variants["Ceremony coat"]] if clothing else
-        [{**character, "asset_version_id": replacement.id, "asset_version_reference_id": member.id}]
+        [reference, outfit_variants["Ceremony coat"]] if clothing else
+        [{**reference, "asset_version_id": replacement.id, "asset_version_reference_id": member.id}]
     )
     revision = FilmRevisionInput.model_validate({
-        "base": base, "max_total_provider_calls": 3,
+        "base": base, "max_total_provider_calls": original_calls + 1,
         "changes": [{
             "kind": "replace_generation", "episode_number": 1, "generation_key": "motion",
             "expected_hash": old.page.items[0].item_hash,
@@ -375,7 +446,9 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
         revise_turn, revision=revision, max_provider_calls=1, source_basis=AgentSourceBasis(),
     )
     diff = revised.plan_data["film_revision"]
-    [found] = diff["character_version_impacts"]
+    assert ("scene_version_impacts" in diff) is scenery
+    assert ("character_version_impacts" in diff) is not scenery
+    [found] = diff["scene_version_impacts" if scenery else "character_version_impacts"]
     assert found["previous_version_number"] == 1
     assert found["next_version_number"] == (1 if clothing else 2)
     if clothing:
@@ -394,11 +467,19 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
         ] == [str(revised_outfit.id)]
     else:
         assert "clothing_change" not in found
+    if scenery:
+        new_pin = revised.plan_data["generation_facts"][film_media_key(1, "motion")][
+            "pinned_image_references"
+        ][0]
+        assert new_pin["artifact_id"] == str(replacement_image.id)
+        assert new_pin["source"]["purpose"] == "generic_reference"
+        assert new_pin["source"]["asset_version_reference_id"] == str(member.id)
     [scope_summary] = found["works"]
     assert scope_summary["changed_episode_numbers"] == [1]
     assert [row["episode_number"] for row in scope_summary["proven_uses"]] == [1, 2]
-    assert scope_summary["review_episode_numbers"] == [3]
+    assert scope_summary["review_episode_numbers"] == list(review_episodes)
     assert revised.plan_data["new_provider_calls"] == 1
+    assert len(sent_requests) == original_calls
     carried = revised.plan_data["carried_receipts"][film_media_key(2, "motion")]
     assert carried["generate_media"]["node_run_id"] == str(nodes[1].id)
     assert carried["adopt_media"]["technical_selection"] == selections[2]
@@ -414,7 +495,7 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
     # Only the immutable delivered-archive read is a fixture here. Selected origin
     # executions, accepted plan hashes, receipts and consumption are still real.
     snapshots = {}
-    for number in (1, 2, 3):
+    for number in episode_numbers:
         evidence = DeliveredEpisodeEvidence(
             episode_number=number, episode_id=uuid4(), edit_session_id=uuid4(),
             timeline_version=1, timeline_hash="a" * 64, export_id=uuid4(),
@@ -473,7 +554,7 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
     archive_catalog = MasterRunPlanCatalog(
         session, project=project, actor=owner, flows=archive_flows, film_production=production,
     )
-    reader = FilmCharacterImpactReader(
+    reader = FilmReferenceImpactReader(
         session, project=project, actor=owner, catalog=archive_catalog,
         flows=archive_flows, production=production,
     )
@@ -483,9 +564,12 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
     )
     [archived_work] = archived_impact.works
     assert archived_work.changed_episode_numbers == (1,)
-    assert bool(archived_impact.clothing_change) is clothing
+    assert (
+        isinstance(archived_impact, FilmCharacterVersionImpact)
+        and bool(archived_impact.clothing_change)
+    ) is clothing
     assert [item.episode_number for item in archived_work.proven_uses] == [1, 2]
-    assert archived_work.review_episode_numbers == (3,)
+    assert archived_work.review_episode_numbers == review_episodes
 
     # Equal selected artifact/hash is ambiguous when its actual selection identity differs.
     snapshots[2].technical_selections.append({
@@ -497,11 +581,9 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
     )
     [uncertain_work] = uncertain.works
     assert [item.episode_number for item in uncertain_work.proven_uses] == [1]
-    assert uncertain_work.review_episode_numbers == (2, 3)
+    assert uncertain_work.review_episode_numbers == (2, *review_episodes)
 
-    if clothing:
-        from base64 import b64encode
-
+    if clothing or scenery:
         next_decision = await ProposalService(
             session, actor=owner, film_production=production,
             run_production=ProductionRunFacts(session),
@@ -526,17 +608,27 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
         execution = first_media["generate_media"]
         new_video = await session.get(NodeRun, UUID(str(execution["node_run_id"])))
         assert new_video is not None and new_video.id != nodes[0].id
-        assert revised_outfit is not None
+        changed_image = replacement_image if scenery else revised_outfit
+        chosen_bytes = replacement_bytes if scenery else b"Ceremony coat"
+        assert changed_image is not None
         await store.put_bytes(
-            object_key=revised_outfit.object_key,
-            data=b"Ceremony coat", mime_type=revised_outfit.mime_type,
+            object_key=changed_image.object_key, data=chosen_bytes,
+            mime_type=changed_image.mime_type,
         )
         await _finish_video(
-            session, project=project, node=new_video, store=store, sources=(image, revised_outfit),
+            session, project=project, node=new_video, store=store,
+            sources=(changed_image,) if scenery else (image, changed_image),
         )
-        assert len(sent_requests) == 3
-        assert b64encode(b"Ceremony coat") in sent_requests[-1]
-        assert b64encode(b"Travel coat") not in sent_requests[-1]
+        assert len(sent_requests) == original_calls + 1
+        if scenery:
+            conditions = json.loads(sent_requests[-1])["conditions"]
+            assert conditions == [{
+                "type": "image", "role": "reference",
+                "uri": "data:image/png;base64," + b64encode(replacement_bytes).decode(),
+            }]
+        else:
+            assert b64encode(chosen_bytes) in sent_requests[-1]
+            assert b64encode(b"Travel coat") not in sent_requests[-1]
         # The one confirmed change did not stage or send a replacement for episode 2.
         await session.refresh(nodes[1])
         assert nodes[1].result_artifact_id == original_result
@@ -549,7 +641,7 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
         edit_session = await session.get(EditSession, UUID(str(saved_edit["edit_session_id"])))
         assert edit_session is not None
         assert timeline_hash(edit_session.timeline) == saved_edit["timeline_hash"]
-        assert await session.scalar(select(func.count(ProviderOperation.id))) == 3
+        assert await session.scalar(select(func.count(ProviderOperation.id))) == original_calls + 1
 
 
 @pytest.mark.asyncio
