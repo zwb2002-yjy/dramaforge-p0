@@ -21,6 +21,7 @@ from app.contracts.production_facts import ProductionRunPort
 from app.contracts.production_film import (
     CompleteFilmDraftGeneration,
     CompleteFilmGenerationFacts,
+    CompleteFilmNarrationGeneration,
     ProductionFilmPort,
 )
 from app.director.agent_sources import (
@@ -38,6 +39,7 @@ from app.director.complete_film_plan import (
     FilmStoryUpdatePreview,
     film_episode_key,
     film_media_key,
+    film_narration_approval,
     film_story_receipt_matches,
     freeze_generation,
     freeze_timeline,
@@ -139,6 +141,27 @@ class MasterRunFilmScope:
                             if change.before.shot_id is not None}
             identities = {}
             for generation in episode.generations:
+                if isinstance(generation, CompleteFilmNarrationGeneration):
+                    key = film_media_key(number, generation.key)
+                    prior = carried.get(key, {})
+                    if "generate_media" in prior:
+                        facts = CompleteFilmGenerationFacts.model_validate(retained_facts[key])
+                        if facts.narration_scope != film_narration_approval(episode, generation):
+                            raise state_conflict(
+                                "COMPLETE_FILM_PLAN_STALE", "旁白的批准区间已变化。",
+                            )
+                        if selection := prior.get("adopt_media"):
+                            await require_film_production(self._film_production).require_selection(
+                                cast(dict[str, object], selection["voice_selection"]),
+                            )
+                        gen_facts[key] = retained_facts[key]
+                    else:
+                        new_generations[key] = await freeze_generation(
+                            self._session, actor=self._actor, project=self._project, film=episode,
+                            generation=generation, story_receipt=observed,
+                            production=self._film_production,
+                        )
+                    continue
                 identity = (
                     slots.get(generation.draft_shot.slot, generation.draft_shot.slot)
                     if isinstance(generation, CompleteFilmDraftGeneration)
@@ -223,10 +246,21 @@ class MasterRunFilmScope:
                         "无法核对派生内容的媒体处理目的地和许可。",
                         details={"code": "MEDIA_CONTEXT_DESTINATION_UNAVAILABLE"},
                     )
-            grants = await freeze_media_context_sources(
-                self._session, basis=sources, project=self._project,
-                actor_id=self._actor.id, thread_id=run.source_thread_id,
-            )
+            try:
+                grants = await freeze_media_context_sources(
+                    self._session, basis=sources, project=self._project,
+                    actor_id=self._actor.id, thread_id=run.source_thread_id,
+                )
+            except ValidationAppError as exc:
+                if any(facts.narration_scope for facts in new_generations.values()) and (
+                    exc.details.get("code") in {"CONTEXT_STALE", "SOURCE_USE_BLOCKED"}
+                ):
+                    raise ValidationAppError(
+                        "旁白所用资料的版本或模型处理许可未通过核对。"
+                        "仅获准制作和导出的资料不会用于本次配音。",
+                        details=exc.details,
+                    ) from exc
+                raise
             if not grants:
                 raise ValidationAppError(
                     "无法核对派生内容的媒体来源和许可。",
@@ -351,6 +385,18 @@ def carry_film_receipts(
         broadly_changed = any(change.before.kind != "shot" for change in updates)
         changed_generations = set()
         for command in old_commands.values():
+            if isinstance(command, CompleteFilmNarrationGeneration):
+                candidate = next((
+                    item for item in episode.generations if item.key == command.key
+                ), None)
+                if (
+                    updates or added or prior is None
+                    or not isinstance(candidate, CompleteFilmNarrationGeneration)
+                    or film_narration_approval(prior, command)
+                    != film_narration_approval(episode, candidate)
+                ):
+                    changed_generations.add(command.key)
+                continue
             shot_id = (slots.get(command.draft_shot.slot)
                        if isinstance(command, CompleteFilmDraftGeneration)
                        else str(command.shot_id))

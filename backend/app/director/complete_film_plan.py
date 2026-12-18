@@ -29,6 +29,7 @@ from app.assets.script_import import (
     ParsedScript,
     ParsedShot,
     parse_script_markdown,
+    script_narration_for_episode,
     script_text_size_error,
 )
 from app.contracts.delivered_film import (
@@ -57,6 +58,8 @@ from app.contracts.production_film import (
     CompleteFilmGenerationFacts,
     CompleteFilmGenerationInput,
     CompleteFilmGenerationPreview,
+    CompleteFilmNarrationApproval,
+    CompleteFilmNarrationGeneration,
     FilmGenerationKey,
     FilmShotTarget,
     ProductionFilmPort,
@@ -150,9 +153,10 @@ class CompleteFilmEpisodeInput(BaseModel):
         keys = set(commands)
         targets = {
             (
-                str(generation.shot_id)
-                if isinstance(generation, CompleteFilmGeneration)
-                else generation.draft_shot.slot,
+                str(generation.shot_id) if isinstance(generation, CompleteFilmGeneration)
+                else generation.draft_shot.slot
+                if isinstance(generation, CompleteFilmDraftGeneration)
+                else f"narration:{generation.key}",
                 generation.execution.stage,
             )
             for generation in self.generations
@@ -168,6 +172,18 @@ class CompleteFilmEpisodeInput(BaseModel):
                 if audio and clip.subtitle and clip.subtitle != command.execution.prompt:
                     raise ValueError("配音片段的字幕须与已批准的对白一致。")
                 used.add(reference.generation_key)
+        narrations = [item for item in self.generations
+                      if isinstance(item, CompleteFilmNarrationGeneration)]
+        if narrations:
+            try:
+                draft = parse_script_markdown(self.story_markdown)
+            except ValidationAppError as exc:
+                raise ValueError("旁白须写入有效分集的正式剧本草稿。") from exc
+            passages = dict(draft.narration)
+            for narration in narrations:
+                if passages.get(narration.key) != narration.execution.prompt:
+                    raise ValueError("旁白文本须与本集剧本中同编号的旁白段完全一致。")
+                film_narration_approval(self, narration)
         for command in self.generations:
             if not isinstance(command, CompleteFilmDraftGeneration) or command.first_frame is None:
                 continue
@@ -209,6 +225,29 @@ class CompleteFilmEpisodeInput(BaseModel):
     @property
     def expects_subtitles(self) -> bool:
         return any(clip.subtitle.strip() for clip in self.clips)
+
+
+def film_narration_approval(
+    episode: CompleteFilmEpisodeInput, command: CompleteFilmNarrationGeneration,
+) -> CompleteFilmNarrationApproval:
+    matches = [
+        (index, clip) for index, clip in enumerate(episode.clips, 1)
+        if isinstance(clip.audio_source, GeneratedFilmSource)
+        and clip.audio_source.generation_key == command.key
+    ]
+    if len(matches) != 1:
+        raise ValueError("每条独立旁白须绑定本集唯一的成片片段。")
+    ordinal, clip = matches[0]
+    if clip.subtitle != command.execution.prompt:
+        raise ValueError("独立旁白的字幕须与批准的原文完全一致。")
+    if clip.source_in_seconds != 0 or clip.source_out_seconds is not None:
+        raise ValueError("独立旁白首版须从固定片段起点播放，不支持截取或移动。")
+    return CompleteFilmNarrationApproval(
+        episode_number=episode.episode_number, segment_key=command.key,
+        text_hash=sha256(command.execution.prompt.encode("utf-8")).hexdigest(),
+        language=command.execution.language, clip_ordinal=ordinal,
+        clip_duration_seconds=clip.duration_seconds,
+    )
 
 
 class CompleteFilmPlanInput(BaseModel):
@@ -470,7 +509,7 @@ async def freeze_timeline(
         if not isinstance(clip.audio_source, DeliveredMediaSource):
             continue
         binding = (delivered_media or {}).get(clip.audio_source.generation_key)
-        if binding is None or binding.source_kind != "shot_voice":
+        if binding is None or binding.source_kind not in {"shot_voice", "episode_narration"}:
             raise ValidationAppError("音轨没有绑定原作配音回执。")
         delivered_audio_media = await read_media_source(session, artifact_id=binding.artifact_id)
         if delivered_audio_media is None or delivered_audio_media.project_id != project_id or (
@@ -493,7 +532,7 @@ async def freeze_timeline(
             binding = (delivered_media or {}).get(source.generation_key)
             if binding is None:
                 raise ValidationAppError("成片片段没有绑定原作正式素材。")
-            if binding.source_kind == "shot_voice":
+            if binding.source_kind in {"shot_voice", "episode_narration"}:
                 raise ValidationAppError("画面不能使用原作配音来源。")
             source = ClipSource(
                 kind=binding.source_kind, shot_id=binding.shot_id, artifact_id=binding.artifact_id,
@@ -722,6 +761,8 @@ def _story_stale() -> ConflictError:
 def film_story_receipt_matches(
     expected: dict[str, object], actual: dict[str, object], *, ignore_shot_versions: bool = False,
 ) -> bool:
+    if expected.get("narration_segments") != actual.get("narration_segments"):
+        return False
     return all(
         expected.get(key) == value for key, value in actual.items()
         if not (ignore_shot_versions and key == "shot_versions")
@@ -857,7 +898,10 @@ def _added_draft_shot(shot: FilmNewShot) -> ParsedShot:
 
 
 def _render_film_episode(draft: ParsedScript) -> str:
-    lines = [f"# Episode {draft.episode_number} — {draft.title}", draft.synopsis]
+    lines = [
+        f"# Episode {draft.episode_number} — {draft.title}", draft.synopsis,
+        *(f"旁白[{key}]：{passage}" for key, passage in draft.narration),
+    ]
     for scene in draft.scenes:
         lines.extend([
             f"## Scene {scene.scene_number} — {scene.location_name} / {scene.time_of_day}",
@@ -995,7 +1039,11 @@ async def read_story_receipt(
     episode = members[0]
     scenes = [state.member for state in members if state.member.kind == "scene"]
     shots = [state for state in members if state.member.kind == "shot"]
+    narration = script_narration_for_episode(document.raw_text, episode.episode_number)
     return {
+        **({"narration_segments": {
+            key: sha256(passage.encode("utf-8")).hexdigest() for key, passage in narration.items()
+        }} if narration else {}),
         "script_document_id": str(document.id),
         "script_version": document.version,
         "story_hash": document.content_hash,
@@ -1122,6 +1170,16 @@ async def freeze_generation(
 ) -> CompleteFilmGenerationFacts:
     """Bind the stage to its declared storyboard before asking production to preview."""
     known_shot_id = None
+    if isinstance(generation, CompleteFilmNarrationGeneration):
+        approval = film_narration_approval(film, generation)
+        segments = story_receipt.get("narration_segments")
+        if story_receipt and (
+            not isinstance(segments, dict) or segments.get(generation.key) != approval.text_hash
+        ):
+            raise _story_stale()
+        return await require_film_production(production).preview_narration(
+            project_id=project.id, generation=generation, approval=approval,
+        )
     if isinstance(generation, CompleteFilmDraftGeneration) and isinstance(
         generation.execution, CompleteFilmDraftVoiceExecution,
     ):
@@ -1237,6 +1295,8 @@ async def materialize_film_generation(
     """The logical target can resolve only through the plan's committed Story receipt."""
     if isinstance(generation, CompleteFilmGeneration):
         return generation.shot_id, generation.execution
+    if isinstance(generation, CompleteFilmNarrationGeneration):
+        raise ValidationAppError("独立旁白必须从采用的故事段落执行。")
     slots = story_receipt.get("shot_slots")
     versions = story_receipt.get("shot_versions")
     raw_id = slots.get(generation.draft_shot.slot) if isinstance(slots, dict) else None

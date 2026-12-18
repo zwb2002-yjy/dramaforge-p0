@@ -87,9 +87,23 @@ def delivered_film_draft(
                 if audio_proof is None:
                     raise delivered_film_stale()
                 audio_key = clip.audio_source.generation_key
+                voice_target = audio_proof.get("narration_target")
+                origin = {"source_kind": "shot_voice", "shot_id": audio_proof.get("shot_id")}
+                if voice_target is not None:
+                    from app.contracts.production_film import FilmNarrationTarget
+
+                    target = FilmNarrationTarget.model_validate(voice_target)
+                    if (
+                        target.episode_id != snapshot.evidence.episode_id
+                        or target.approval.segment_key != audio_key
+                    ):
+                        raise delivered_film_stale()
+                    origin = {
+                        "source_kind": "episode_narration", "episode_id": str(target.episode_id),
+                        "segment_key": target.approval.segment_key,
+                    }
                 bindings[audio_key] = DeliveredMediaBinding.model_validate({
-                    "clip_id": clip_id, "source_kind": "shot_voice",
-                    "shot_id": audio_proof.get("shot_id"),
+                    **origin, "clip_id": clip_id,
                     "artifact_id": audio_proof.get("artifact_id"),
                     "artifact_hash": audio_proof.get("artifact_hash"),
                 })

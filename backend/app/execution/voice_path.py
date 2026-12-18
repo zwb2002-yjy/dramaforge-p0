@@ -117,8 +117,12 @@ async def execute_voice_node_run(
         ):
             raise ValidationAppError("配音缺少当前已批准方案的执行依据。")
         await proof.recheck()
-        identity = {"voice_execution": spec.model_dump(mode="json"), "prompt": prompt,
-                    "film_generation": snapshot.get("film_generation")}
+        identity = {
+            "voice_execution": spec.model_dump(mode="json"), "prompt": prompt,
+            "film_generation": snapshot.get("film_generation"),
+            **({"narration_target": snapshot["narration_target"]}
+               if "narration_target" in snapshot else {}),
+        }
         context = MediaContextSourceEvidence(
             plan_id=proof.scope.plan_id, plan_revision=proof.scope.plan_revision,
             plan_hash=proof.scope.plan_hash, episode_number=proof.episode_number,

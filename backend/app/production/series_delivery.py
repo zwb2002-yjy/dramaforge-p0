@@ -393,7 +393,8 @@ async def require_delivered_render_media(
     shots = {row.id: row for row in await session.scalars(
         select(Shot).where(
             Shot.project_id == project_id,
-            Shot.id.in_({binding.shot_id for binding in media.bindings.values()}),
+            Shot.id.in_({binding.shot_id for binding in media.bindings.values()
+                         if binding.shot_id is not None}),
         ).order_by(Shot.id).with_for_update(read=True).execution_options(populate_existing=True),
     )}
     result: dict[tuple[UUID, str], PlannedTechnicalSelection] = {}
@@ -402,15 +403,28 @@ async def require_delivered_render_media(
     ]
     for binding in media.bindings.values():
         saved = clips.get(binding.clip_id, {})
-        if binding.source_kind == "shot_voice":
-            from app.production.film_voice import PlannedVoiceSelection, require_film_voice
+        if binding.source_kind in {"shot_voice", "episode_narration"}:
+            from app.production.film_voice import (
+                PlannedNarrationSelection,
+                PlannedVoiceSelection,
+                read_film_voice_selection,
+                require_film_voice,
+            )
 
-            voice = next((PlannedVoiceSelection.model_validate(item)
+            voice = next((read_film_voice_selection(item)
                           for item in original.voice_selections
                           if item.get("artifact_id") == str(binding.artifact_id)), None)
-            if voice is None or (
+            identity_matches = (
+                isinstance(voice, PlannedVoiceSelection) and voice.shot_id == binding.shot_id
+                if binding.source_kind == "shot_voice" else
+                isinstance(voice, PlannedNarrationSelection)
+                and voice.narration_target.episode_id == binding.episode_id
+                and binding.episode_id == media.original.episode_id
+                and voice.narration_target.approval.segment_key == binding.segment_key
+            )
+            if voice is None or not identity_matches or (
                 saved.get("audio_id") != str(binding.artifact_id)
-                or voice.artifact_hash != binding.artifact_hash or voice.shot_id != binding.shot_id
+                or voice.artifact_hash != binding.artifact_hash
                 or voice.execution.project_id != project_id or voice.execution.actor_id != actor_id
             ):
                 raise ConflictError("原作配音凭证已变化。",
@@ -426,7 +440,7 @@ async def require_delivered_render_media(
         observation = saved.get("selection_snapshot", {})
         keyframe = binding.source_kind == "shot_formal_keyframe"
         stage = "image_keyframe" if keyframe else "video"
-        shot = shots.get(binding.shot_id)
+        shot = shots.get(binding.shot_id) if binding.shot_id is not None else None
         proof = next((item for item in proofs if (
             item.shot_id == binding.shot_id and item.stage == stage
             and item.artifact_id == binding.artifact_id

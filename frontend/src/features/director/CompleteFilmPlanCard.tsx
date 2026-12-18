@@ -234,6 +234,9 @@ export function CompleteFilmPlanCard({
         ),
       )
     : [];
+  const narrationCount = plan.episodes.flatMap((episode) =>
+    Object.values(episode.generation_facts).filter((facts) => facts.narration_scope),
+  ).length;
   return (
     <section className="complete-film-plan" aria-label="完整制作方案">
       <h3>{plan.title}</h3>
@@ -247,6 +250,7 @@ export function CompleteFilmPlanCard({
         共 {plan.episodes.length} 集。本次预计新增 {plan.new_provider_calls}{" "}
         次供应商操作，目标累计上限 {plan.max_provider_calls} 次。
       </p>
+      {narrationCount > 0 && <p>含 {narrationCount} 段中文旁白，不绑定角色。</p>}
       {showDeliveryFirst &&
         plan.episodes.map((episode) => (
           <FilmDelivery key={episode.episode_number} projectId={projectId} episode={episode} />
@@ -377,11 +381,19 @@ export function CompleteFilmPlanCard({
               >
                 {facts.voice_execution ? (
                   <>
-                    {"draft_shot" in generation && (
+                    {facts.narration_scope ? (
                       <p>
-                        第 {generation.draft_shot.scene_number} 场 · 第{" "}
-                        {generation.draft_shot.shot_number} 镜配音
+                        中文旁白 · 第 {facts.narration_scope.clip_ordinal} 段， 画面{" "}
+                        {facts.narration_scope.clip_duration_seconds} 秒。旁白不绑定角色，
+                        过长会先停下，不截断。
                       </p>
+                    ) : (
+                      "draft_shot" in generation && (
+                        <p>
+                          第 {generation.draft_shot.scene_number} 场 · 第{" "}
+                          {generation.draft_shot.shot_number} 镜配音
+                        </p>
+                      )
                     )}
                     <p>
                       音色 {facts.voice_execution.voice}，语速调整{" "}

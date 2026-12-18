@@ -20,6 +20,7 @@ from app.contracts.film_story_updates import FilmStoryUpdate, film_story_text_ha
 from app.contracts.production_film import (
     CompleteFilmDraftGeneration,
     CompleteFilmGenerationInput,
+    CompleteFilmNarrationGeneration,
     FilmGenerationKey,
 )
 from app.director.complete_film_plan import (
@@ -292,7 +293,7 @@ class InsertGeneration(_Frozen):
     kind: Literal["insert_generation"]
     episode_number: PositiveOrdinal
     expected_section_hash: Digest
-    generation: CompleteFilmDraftGeneration
+    generation: CompleteFilmDraftGeneration | CompleteFilmNarrationGeneration
 
 
 class UpdateFormalStory(_Frozen):
@@ -618,7 +619,10 @@ def _check_value(expected: str, before: FilmRevisionValue, after: FilmRevisionVa
 
 def _generation_identity(command: CompleteFilmGenerationInput) -> tuple[object, ...]:
     data = command.model_dump()
-    return (command.key, command.execution.stage, data.get("shot_id"), data.get("draft_shot"))
+    return (
+        command.key, command.execution.stage, data.get("shot_id"), data.get("draft_shot"),
+        isinstance(command, CompleteFilmNarrationGeneration),
+    )
 
 
 def _story_structure(story: str) -> tuple[int, tuple[tuple[int, tuple[int, ...]], ...]]:
@@ -736,8 +740,8 @@ def _edit_episode(
                 raise ConflictError("原生成范围已变化，请重新读取。")
             command = change.generation
             key = command.key
-            slot = command.draft_shot
-            if (slot.scene_number, slot.shot_number) not in available_slots:
+            slot = command.draft_shot if isinstance(command, CompleteFilmDraftGeneration) else None
+            if slot is not None and (slot.scene_number, slot.shot_number) not in available_slots:
                 raise ValidationAppError("新增生成必须引用本集已有或明确新增的逻辑镜头。")
             if key in generation_indices or key in inserted_generations:
                 raise ValidationAppError("新增生成项必须使用全新的生成名称。")
@@ -745,8 +749,8 @@ def _edit_episode(
             generations.append(command)
             diffs.append(FilmRevisionChange(
                 kind=change.kind, episode_number=episode.episode_number,
-                generation_key=key, story_scene_number=slot.scene_number,
-                story_shot_number=slot.shot_number,
+                generation_key=key, story_scene_number=slot.scene_number if slot else None,
+                story_shot_number=slot.shot_number if slot else None,
                 before=_value("null", "原方案没有这项生成"),
                 after=_value(_generation_content(command)),
             ))

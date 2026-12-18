@@ -2,10 +2,11 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Annotated, Literal, Protocol, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.contracts.delivered_film import (
     DeliveredEpisodeEvidence,
@@ -95,6 +96,54 @@ class CompleteFilmDraftVoiceExecution(BaseModel):
     speaker_asset_version_id: UUID
 
 
+class CompleteFilmNarrationExecution(BaseModel):
+    """Speech for a story segment, not dialogue attached to a role or a shot."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+    stage: Literal["voice"]
+    mode_id: Literal["narration"]
+    prompt: str = Field(min_length=1, max_length=20000)
+    language: Literal["zh-CN"]
+    requested_binding_id: UUID
+    voice_id: str = Field(min_length=1, max_length=120)
+    rate_percent: int = Field(default=0, ge=-30, le=30)
+
+    @field_validator("prompt")
+    @classmethod
+    def require_one_segment(cls, prompt: str) -> str:
+        if len(prompt.splitlines()) != 1:
+            raise ValueError("每条旁白必须是一段连续文本。")
+        return prompt
+
+
+class CompleteFilmNarrationGeneration(CompleteFilmGenerationScope):
+    execution: CompleteFilmNarrationExecution
+
+
+class CompleteFilmNarrationApproval(BaseModel):
+    """The original narration text, segment and clip interval approved together."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    episode_number: int = Field(strict=True, ge=1, le=2147483647)
+    segment_key: FilmGenerationKey
+    text_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    language: Literal["zh-CN"]
+    clip_ordinal: int = Field(strict=True, ge=1)
+    clip_duration_seconds: float = Field(gt=0, allow_inf_nan=False)
+    duration_policy: Literal["fit_fixed_clip"] = "fit_fixed_clip"
+
+
+class FilmNarrationTarget(BaseModel):
+    """An immutable episode/story-document identity for one adopted narration segment."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    episode_id: UUID
+    script_document_id: UUID
+    script_version: int = Field(strict=True, ge=1)
+    story_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approval: CompleteFilmNarrationApproval
+
+
 class CompleteFilmFirstFrame(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     generation_key: FilmGenerationKey
@@ -120,7 +169,9 @@ class CompleteFilmDraftGeneration(CompleteFilmGenerationScope):
         return self
 
 
-CompleteFilmGenerationInput = CompleteFilmGeneration | CompleteFilmDraftGeneration
+CompleteFilmGenerationInput = (
+    CompleteFilmGeneration | CompleteFilmDraftGeneration | CompleteFilmNarrationGeneration
+)
 
 
 class CompleteFilmFirstFrameApproval(CompleteFilmFirstFrame):
@@ -152,11 +203,20 @@ class CompleteFilmGenerationPreview(BaseModel):
     voice_execution: VoiceExecutionSpec | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    narration_scope: CompleteFilmNarrationApproval | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def validate_compiler_evidence(self) -> Self:
         if (self.reference_scope is None) != (self.wire_fingerprint is not None):
             raise ValueError("未来首帧须在物化时编译，不得预填执行指纹。")
+        if self.narration_scope is not None and (
+            self.voice_execution is None or self.egress.purpose != "voice_generation"
+            or self.narration_scope.text_hash != sha256(self.effective_prompt.encode()).hexdigest()
+            or self.reference_scope is not None
+        ):
+            raise ValueError("旁白的文本、配音身份与用途须和冻结段落一致。")
         return self
 
 
@@ -216,6 +276,11 @@ class ProductionFilmPort(Protocol):
         actor_id: UUID,
         generation: CompleteFilmGenerationInput,
         known_shot_id: UUID | None,
+    ) -> CompleteFilmGenerationFacts: ...
+
+    async def preview_narration(
+        self, *, project_id: UUID, generation: CompleteFilmNarrationGeneration,
+        approval: CompleteFilmNarrationApproval,
     ) -> CompleteFilmGenerationFacts: ...
 
     async def materialize_generation(

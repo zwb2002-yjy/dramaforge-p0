@@ -16,6 +16,7 @@ from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_film import (
     CompleteFilmDraftGeneration,
     CompleteFilmGenerationFacts,
+    CompleteFilmNarrationGeneration,
     PlannedMediaSourceProof,
 )
 from app.director.agent_sources import freeze_media_context_sources, read_source_basis
@@ -313,13 +314,13 @@ async def require_planned_node_run(
         await require_planned_render_sources(
             session, run, scope=scope, plan=plan, episode_number=episode_number,
         )
-        from app.production.film_voice import PlannedVoiceSelection, require_film_voice
+        from app.production.film_voice import read_film_voice_selection, require_film_voice
 
         raw_voices = snapshot.get("voice_selections", [])
         if not isinstance(raw_voices, list):
             raise planned_execution_expired()
         for raw_voice in raw_voices:
-            voice = PlannedVoiceSelection.model_validate(raw_voice)
+            voice = read_film_voice_selection(raw_voice)
             receipt = await session.scalar(select(
                 DirectorBusinessFlowStepAttempt.receipt_ref,
             ).where(
@@ -343,7 +344,10 @@ async def require_planned_node_run(
         if snapshot.get("node_key") == "voice":
             from app.contracts.production_film import CompleteFilmDraftGeneration
             from app.director.complete_film_plan import CompleteFilmPlanInput, film_media_key
-            from app.production.film_voice import preview_film_voice
+            from app.production.film_voice import (
+                preview_film_voice,
+                require_film_narration_dispatch,
+            )
 
             film = CompleteFilmPlanInput.model_validate(plan.plan_data.get("complete_film"))
             number = attempt.input_snapshot.get("episode_number")
@@ -351,11 +355,27 @@ async def require_planned_node_run(
             generation = next((command for episode in film.episodes
                                if episode.episode_number == number
                                for command in episode.generations if command.key == key), None)
+            project = await session.get(Project, scope.project_id)
+            if isinstance(generation, CompleteFilmNarrationGeneration):
+                receipt = attempt.receipt_ref
+                if project is None or not isinstance(receipt, dict):
+                    raise planned_execution_expired()
+                proof = await _planned_media_source_proof(
+                    session, run=run, scope=scope, plan=plan, attempt=attempt,
+                )
+                await require_film_narration_dispatch(
+                    session, project=project, run=run, generation=generation,
+                    facts=proof.generation, story=story, receipt=receipt,
+                )
+                await proof.recheck()
+                return proof
+            raw_shot = snapshot.get("shot_id")
+            if not isinstance(raw_shot, str) or "narration_target" in snapshot:
+                raise planned_execution_expired()
             shot = await session.scalar(select(Shot).where(
                 Shot.project_id == scope.project_id,
-                Shot.id == UUID(str(snapshot.get("shot_id"))),
+                Shot.id == UUID(raw_shot),
             ).with_for_update(read=True))
-            project = await session.get(Project, scope.project_id)
             if (
                 not isinstance(generation, CompleteFilmDraftGeneration)
                 or generation.execution.stage != "voice" or shot is None or project is None

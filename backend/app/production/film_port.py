@@ -30,6 +30,8 @@ from app.contracts.production_film import (
     CompleteFilmGeneration,
     CompleteFilmGenerationFacts,
     CompleteFilmGenerationInput,
+    CompleteFilmNarrationApproval,
+    CompleteFilmNarrationGeneration,
     FilmMediaDisplay,
     FilmShotTarget,
 )
@@ -785,11 +787,24 @@ class FilmProduction:
                 generation=generation,
                 known_shot_id=known_shot_id,
             )
+        if isinstance(generation, CompleteFilmNarrationGeneration):
+            raise ValidationAppError("独立旁白必须有明确段落和成片区间。")
         return await _preview_existing_generation(
             self._session,
             project=project,
             actor_id=actor_id,
             generation=generation,
+        )
+
+    async def preview_narration(
+        self, *, project_id: UUID, generation: CompleteFilmNarrationGeneration,
+        approval: CompleteFilmNarrationApproval,
+    ) -> CompleteFilmGenerationFacts:
+        from app.production.film_voice import preview_film_narration
+
+        return await preview_film_narration(
+            self._session, project=await self._project(project_id), generation=generation,
+            approval=approval,
         )
 
     async def materialize_generation(
@@ -818,9 +833,9 @@ class FilmProduction:
 
     async def require_selection(self, proof: dict[str, object]) -> None:
         if proof.get("stage") == "voice":
-            from app.production.film_voice import PlannedVoiceSelection, require_film_voice
+            from app.production.film_voice import read_film_voice_selection, require_film_voice
 
-            await require_film_voice(self._session, PlannedVoiceSelection.model_validate(proof))
+            await require_film_voice(self._session, read_film_voice_selection(proof))
             return
         await require_planned_selection(
             self._session, PlannedTechnicalSelection.model_validate(proof)
