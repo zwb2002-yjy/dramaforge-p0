@@ -500,7 +500,10 @@ def _pair_film(image, video, saved_tail, *, duration: int = 5):
 
 
 @pytest.mark.parametrize(
-    "change", [None, "binding_version", "source_revoked", "receiver", "order", "transport"],
+    "change", [
+        None, "binding_version", "source_revoked", "receiver", "order", "transport",
+        "public_resolution", "unknown_resolution", "binding_identity",
+    ],
 )
 async def test_saved_first_last_frames_through_approved_plan_to_wire(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
@@ -537,9 +540,9 @@ async def test_saved_first_last_frames_through_approved_plan_to_wire(
         sent.append(json.loads(request.content))
         return httpx.Response(200, json={"id": "offline-two-frames", "status": "queued"})
 
-    monkeypatch.setattr(provider_egress, "guarded_provider_transport", lambda **_: httpx.MockTransport(
-        receive,
-    ))
+    monkeypatch.setattr(
+        provider_egress, "guarded_provider_transport", lambda **_: httpx.MockTransport(receive),
+    )
     project, actor, thread = await seed_master_run_project(session, work_type="single_comic")
     turn = await seed_master_run_turn(session, project, actor, thread)
     await select_access_scope(
@@ -583,10 +586,11 @@ async def test_saved_first_last_frames_through_approved_plan_to_wire(
     )
     film = _pair_film(still, motion, reference)
     if change is None:
+        draft_motion = film.episodes[0].generations[1]
         # The same real saved binding is unavailable before this Shot is adopted.
         with pytest.raises(ValidationAppError) as missing_shot:
             await FilmProduction(session).preview_generation(
-                project_id=project.id, actor_id=actor.id, generation=film.episodes[0].generations[1],
+                project_id=project.id, actor_id=actor.id, generation=draft_motion,
                 known_shot_id=None,
             )
         assert missing_shot.value.details["code"] == "COMPLETE_FILM_LAST_FRAME_NOT_READY"
@@ -597,7 +601,7 @@ async def test_saved_first_last_frames_through_approved_plan_to_wire(
         )
         with pytest.raises(ValidationAppError) as ambiguous:
             await FilmProduction(session).preview_generation(
-                project_id=project.id, actor_id=actor.id, generation=film.episodes[0].generations[1],
+                project_id=project.id, actor_id=actor.id, generation=draft_motion,
                 known_shot_id=shot.id,
             )
         assert ambiguous.value.details["code"] == "COMPLETE_FILM_LAST_FRAME_NOT_READY"
@@ -616,7 +620,8 @@ async def test_saved_first_last_frames_through_approved_plan_to_wire(
     assert facts.reference_scope is not None and facts.wire_fingerprint is None
     assert facts.egress.payload_summary.reference_count == 2
     assert facts.egress.destination_revision_id == destination.id
-    assert facts.connection_revision_id == revision.id and facts.reference_scope.transport == "bytes"
+    assert facts.connection_revision_id == revision.id
+    assert facts.reference_scope.transport == "bytes"
     pinned = facts.reference_scope.last_frame
     assert pinned is not None
     assert (pinned.selection.binding_id, pinned.selection.binding_version, pinned.shot_id) == (
@@ -639,11 +644,19 @@ async def test_saved_first_last_frames_through_approved_plan_to_wire(
     assert not result.failed and result.accepted == [plan.decision_ref]
     flows = service._flows()
     instances = {item.flow_key: item for item in await flows.list_for_run(run.id)}
+    step_errors: list[tuple[str, dict[str, object]]] = []
+
+    async def execute_with_failure_context(db, **kwargs):
+        try:
+            return await execute_complete_film_step(db, **kwargs)
+        except AppError as exc:
+            step_errors.append((str(exc), dict(exc.details)))
+            raise
 
     async def advance(instance: DirectorBusinessFlowInstance):
         await _advance_complete_film(
             session, actor=actor, project=project, service=flows, instance=instance,
-            execute_step=execute_complete_film_step, film_production=FilmProduction(session),
+            execute_step=execute_with_failure_context, film_production=FilmProduction(session),
         )
         return await flows.complete_film_receipts(instance.id)
 
@@ -673,7 +686,14 @@ async def test_saved_first_last_frames_through_approved_plan_to_wire(
     adopted = (await advance(frame_flow))["adopt_media"]
     assert adopted["artifact_id"] == str(first.id)
     assert shot.formal_keyframe_artifact_id == first.id
-    receipt = (await advance(movie_flow))["generate_media"]
+    movie_receipts = await advance(movie_flow)
+    assert "generate_media" in movie_receipts, {
+        "flow": movie_flow.status,
+        "steps": [(step.step_key, step.status, step.wait_reason)
+                  for step in await flows.steps(movie_flow.id)],
+        "step_errors": step_errors,
+    }
+    receipt = movie_receipts["generate_media"]
     node = await session.get(NodeRun, UUID(str(receipt["node_run_id"])))
     assert node is not None and node.status == "queued"
     assert not sent
@@ -686,6 +706,9 @@ async def test_saved_first_last_frames_through_approved_plan_to_wire(
         ("last_frame", str(tail.id), tail.content_hash, str(reference.id)),
     ]
     assert frozen["expected_shot_version"] == shot.version == adopted["shot_version"]
+    # The canonical saved projection has no input-source alias; proof uses its
+    # private resolution and binding together with the separately approved pin.
+    assert "source" not in frozen["planned_references"][1]
 
     async def unexpected_grant(*_, **__):
         pytest.fail("a saved two-frame film plan must never sign a public link")
@@ -707,13 +730,26 @@ async def test_saved_first_last_frames_through_approved_plan_to_wire(
         connection = await session.get(ProviderConnection, motion.connection_id)
         workspace = await session.get(Workspace, project.workspace_id)
         assert connection is not None and workspace is not None
-        await DestinationService(session, actor=actor, workspace=workspace).declare(
+        updated_destination = await DestinationService(
+            session, actor=actor, workspace=workspace,
+        ).declare(
             binding_ref=str(motion.id), expected_revision=destination.revision,
             expected_configuration_hash=destination_configuration_hash(motion, connection),
             processing_location="local", purposes=["video_generation"],
         )
-    if change == "order":
-        frozen = {**frozen, "planned_references": list(reversed(frozen["planned_references"]))}
+        assert updated_destination.id != destination.id
+    if change in {"order", "public_resolution", "unknown_resolution", "binding_identity"}:
+        planned_frames = list(frozen["planned_references"])
+        if change == "order":
+            planned_frames.reverse()
+        else:
+            field, value = {
+                "public_resolution": ("resolution_mode", "public_link"),
+                "unknown_resolution": ("resolution_mode", "unrecognized"),
+                "binding_identity": ("binding_id", str(uuid4())),
+            }[change]
+            planned_frames[1] = {**planned_frames[1], field: value}
+        frozen = {**frozen, "planned_references": planned_frames}
         node.input_snapshot = {**node.input_snapshot, "workbench_plan": frozen}
     if change == "transport":
         monkeypatch.setattr(OpenAICompatibleVideoCompiler, "reference_transport", "public_url")

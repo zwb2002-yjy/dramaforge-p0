@@ -14,6 +14,7 @@ from app.contracts.production_film import (
 )
 from app.contracts.shot_reference import ShotReferenceIntent
 from app.execution.models import Artifact
+from app.production.execution_plan import read_planned_private_tail
 from app.production.media_egress import media_egress_preview
 from app.production.shot_reference_bindings import ShotReferenceService
 from app.shared.errors import ConflictError, ValidationAppError
@@ -138,20 +139,13 @@ async def require_frozen_film_last_frame(
 
 
 def matches_film_last_frame(workbench: object, expected: CompleteFilmSavedLastFrameProof) -> bool:
-    if not isinstance(workbench, dict) or workbench.get("ui_mode_id") != "first_last_frame":
-        return False
-    refs = workbench.get("planned_references")
-    if not isinstance(refs, list) or len(refs) != 2 or not isinstance(ref := refs[1], dict):
-        return False
+    ref = read_planned_private_tail(workbench)
     return (
-        ref.get("role") == ref.get("purpose") == "last_frame"
-        and ref.get("delivery") == "exact" and ref.get("source") == "private"
-        and ref.get("binding_id") == str(expected.selection.binding_id)
-        and ref.get("resolution_mode") == expected.resolution_mode
-        and ref.get("asset_version_id") == (
-            str(expected.asset_version_id) if expected.asset_version_id is not None else None
-        )
-        and ref.get("artifact_id") == str(expected.artifact_id)
-        and ref.get("fingerprint") == expected.fingerprint
-        and ref.get("mime_type") == expected.mime_type
+        ref is not None
+        and ref.binding_id == expected.selection.binding_id
+        and ref.resolution_mode == expected.resolution_mode
+        and ref.asset_version_id == expected.asset_version_id
+        and ref.artifact_id == expected.artifact_id
+        and ref.fingerprint == expected.fingerprint
+        and ref.mime_type == expected.mime_type
     )

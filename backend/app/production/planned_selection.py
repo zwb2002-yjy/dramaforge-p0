@@ -13,6 +13,7 @@ from app.delivery.models import HumanReviewDecision
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.execution.synchronous_results import has_resumable_media_operation
 from app.production.application.events import append_production_notice
+from app.production.execution_plan import read_planned_private_tail
 from app.production.review_gate import evaluate_artifact_admission, latest_review_decision
 from app.shared.errors import ConflictError, ValidationAppError
 
@@ -67,16 +68,13 @@ def matches_planned_first_frame(
         ref := refs[0], dict,
     ):
         return False
-    if pair and not (
-        isinstance(tail := refs[1], dict)
-        and tail.get("role") == tail.get("purpose") == "last_frame"
-        and tail.get("delivery") == "exact" and tail.get("source") == "private"
-        and isinstance(tail.get("binding_id"), str) and tail["binding_id"]
-        and isinstance(tail.get("artifact_id"), str) and tail["artifact_id"] != str(artifact_id)
-        and isinstance(tail.get("fingerprint"), str) and tail["fingerprint"] != artifact_hash
-        and isinstance(tail.get("mime_type"), str) and tail["mime_type"].startswith("image/")
-    ):
-        return False
+    if pair:
+        tail = read_planned_private_tail(workbench_plan)
+        if (
+            tail is None or tail.artifact_id == artifact_id or tail.fingerprint == artifact_hash
+            or ref.get("binding_id") is not None
+        ):
+            return False
     return (
         ref.get("artifact_id") == str(artifact_id)
         and ref.get("fingerprint") == artifact_hash
