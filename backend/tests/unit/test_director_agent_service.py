@@ -3613,7 +3613,11 @@ async def test_empty_project_story_cast_confirms_then_delivers_two_speakers_and_
     from app.storage import minio_store
     from app.workers.complete_film import execute_complete_film_step
     from app.workers.planned_dispatch import require_planned_node_run
-    from tests.fixtures.film_narration import SPEECH_ORIGIN, seed_local_narrator, seed_narration_still
+    from tests.fixtures.film_narration import (
+        SPEECH_ORIGIN,
+        seed_local_narrator,
+        seed_narration_still,
+    )
     from tests.unit.test_director_film_mixed_speech import (
         STORY,
         TAKES,
