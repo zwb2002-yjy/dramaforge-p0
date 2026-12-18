@@ -81,6 +81,7 @@ from app.director.creative_capabilities.agent_skills import (
     SkillProductTooLarge,
     compile_skill_product,
 )
+from app.director.dialogue_casting import SHOT_SPEAKER_TOOL, ShotSpeakerProposalInput
 from app.director.film_materials import FilmMaterialsInput, FilmMaterialsRead, read_film_materials
 from app.director.film_revision import FilmPlanSectionInput, FilmPlanSectionRead
 from app.director.history_pages import HistoryRangeInput, HistoryRangeRead, history_page
@@ -184,6 +185,7 @@ class ToolContext(_Strict):
     goal_revision: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     typed_result_limits: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     external_materials: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+    dialogue_casting: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
 
 
 class GoalFilmPlanInput(_Strict):
@@ -595,6 +597,17 @@ _STORY_CAST = _Definition(
     risk="PROPOSE",
 )
 
+_SPEAKER_PROPOSAL = _Definition(
+    SHOT_SPEAKER_TOOL,
+    "Prepare the user's explicitly selected existing shot speaker for confirmation. "
+    "Use no arguments; the user's selected shot and character are already bound. "
+    "Never claim it is saved or produce media before approval.",
+    ShotSpeakerProposalInput,
+    AgentProposalRead,
+    ("project", "scene", "shot"),
+    risk="PROPOSE",
+)
+
 _DELIVERY_PLAN = _Definition(
     "project_delivery_plan_propose",
     "Draft a plan for explicit confirmation. Choose complete_film (episodes, story, exact "
@@ -616,7 +629,7 @@ _DELIVERY_PLAN = _Definition(
     "For character dialogue, read each saved shot with shot_get. Copy the exact dialogue "
     "and saved_dialogue_speaker.asset_version_id into a speech generation on that shot; choose "
     "its voice and binding via voice_capabilities. When the saved speaker is missing or ambiguous, "
-    "ask who speaks and do not assign or guess a speaker. "
+    "ask the user to select an existing character for that saved shot and do not guess. "
     "For Chinese narration, add one "
     "'旁白[key]：exact text' line after the episode heading, before scenes. Bind its unique clip "
     "audio_source and exact subtitle to a generation with the same key, stage voice, mode_id "
@@ -727,6 +740,11 @@ class ToolRegistry:
         )
 
     def _available(self, context: ToolContext | None) -> tuple[_Definition, ...]:
+        if context is not None and context.dialogue_casting:
+            return (
+                *(item for item in self._definitions if item.name == "shot_get"),
+                _SPEAKER_PROPOSAL,
+            )
         if context is not None and context.goal_planning:
             revision = (_FILM_PLAN_SECTION, _EPISODE_GET) if context.goal_revision else ()
             batch = () if context.goal_revision else (_SHOT_BATCH, _STORY_CAST)

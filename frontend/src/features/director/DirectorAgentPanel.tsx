@@ -1,4 +1,5 @@
 import { DirectorMemoryOutcome } from "./DirectorMemory";
+import { ShotSpeakerProposalDetail, savedSpeakerChange } from "./ShotSpeakerProposalDetail";
 import { CitationLinks } from "../knowledge/SourceExcerptDrawer";
 import { useDirectorTurnStream } from "./useDirectorTurnStream";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -636,6 +637,10 @@ export function AgentProposalCard({
   const isSupported = (item: ProposalItem) => {
     const promptField = PROMPT_FIELDS.get(item.command);
     if (!COMMAND_LABELS.has(item.command)) return false;
+    if ("dialogue_speaker_change" in item.payload)
+      return (
+        item.payload.shot_id === shot.id && savedSpeakerChange(item.command, item.payload) !== null
+      );
     if (!promptField) return true;
     return item.payload.shot_id === shot.id && typeof item.payload[promptField] === "string";
   };
@@ -701,9 +706,12 @@ export function AgentProposalCard({
       <CitationLinks citations={value?.citations} projectId={projectId} />
       <RecordList>
         {pending.map((item) => {
-          const label = COMMAND_LABELS.get(item.command) ?? item.command;
+          const change = savedSpeakerChange(item.command, item.payload);
+          const label = change
+            ? "安排对白说话人"
+            : (COMMAND_LABELS.get(item.command) ?? item.command);
           const promptField = PROMPT_FIELDS.get(item.command);
-          const preview = promptField ? [] : payloadPreview(item.payload);
+          const preview = promptField || change ? [] : payloadPreview(item.payload);
           const impact = impactPreview(item);
           return (
             <RecordItem
@@ -714,7 +722,9 @@ export function AgentProposalCard({
             >
               <p data-testid="director-agent-rationale">{boundedText(item.rationale)}</p>
               {impact && <p data-testid="director-agent-impact">{impact}</p>}
-              {promptField ? (
+              {change ? (
+                <ShotSpeakerProposalDetail change={change} />
+              ) : promptField ? (
                 <>
                   <p>当前内容</p>
                   <p data-testid="director-agent-before" style={{ overflowWrap: "anywhere" }}>

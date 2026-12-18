@@ -86,6 +86,7 @@ from app.director.text_transport import (
     director_egress_decision,
     resolve_agent_text_model,
 )
+from app.director.tool_context import prepare_tool_context, restore_tool_context
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.providers.contracts.text import TextContextContract
@@ -145,22 +146,8 @@ class ContextAssembler:
             session, project=project, project_id=self._sessions.project_id,
             actor_id=self._sessions.actor_id, thread=thread, request=request,
         )
-        context = ToolContext.model_validate(
-            {
-                "actor_id": self._sessions.actor_id,
-                "workspace_id": self._sessions.workspace_id,
-                "project_id": self._sessions.project_id,
-                "turn_id": turn_id,
-                "thread_id": thread_id,
-                "scope_type": thread.scope_type,
-                "scope_entity_id": thread.scope_entity_id,
-                "expected_versions": request.expected_versions,
-                "goal_planning": request.intent in {"create_goal", "revise_goal"},
-                "goal_revision": request.intent == "revise_goal"
-                or request.delivered_film_base is not None,
-                "typed_result_limits": True,
-                "deadline": deadline,
-            }
+        context = prepare_tool_context(
+            self._sessions, thread, request, turn_id=turn_id, deadline=deadline, discussion=discussion,
         )
         reader = self._sessions.reader(session)
         if thread.scope_type == "scene":
@@ -388,25 +375,7 @@ class ContextAssembler:
         return model, snapshot, history
 
     def execution_context(self, turn: DirectorTurn) -> ToolContext:
-        assert turn.thread_id is not None
-        scope = turn.intent_snapshot.get("scope")
-        return ToolContext.model_validate(
-            {
-                "actor_id": self._sessions.actor_id,
-                "workspace_id": self._sessions.workspace_id,
-                "project_id": self._sessions.project_id,
-                "turn_id": turn.id,
-                "thread_id": turn.thread_id,
-                "scope_type": turn.scope_type,
-                "scope_entity_id": turn.scope_entity_id,
-                "expected_versions": dict(turn.input_versions),
-                "goal_planning": isinstance(scope, dict) and scope.get("goal_planning") is True,
-                "goal_revision": isinstance(scope, dict) and scope.get("goal_revision") is True,
-                "typed_result_limits": isinstance(scope, dict)
-                and scope.get("typed_result_limits") is True,
-                "deadline": utc(turn.deadline) if turn.deadline is not None else None,
-            }
-        )
+        return restore_tool_context(self._sessions, turn)
 
     async def model_history(
         self, session: AsyncSession, *, project: Project, thread_id: UUID,

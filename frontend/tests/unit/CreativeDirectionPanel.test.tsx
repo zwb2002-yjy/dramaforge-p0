@@ -5,9 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setSelectedWorkspaceId } from "../../src/lib/navigationPreferences";
 import { UiProvider } from "../../src/components/ui";
-import { StudioSelection } from "../../src/components/workstation/StudioSelection";
+import {
+  StudioSelection,
+  StudioSubjectContext,
+} from "../../src/components/workstation/StudioSelection";
 import { DirectorWorkTrace } from "../../src/features/director/DirectorWorkTrace";
 import { CreativeDirectionPanel } from "../../src/features/script/CreativeDirectionPanel";
+import type { ShotLite } from "../../src/features/shots/api";
 import { selectValue } from "./selectValue";
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
@@ -44,6 +48,120 @@ afterEach(() => {
 });
 
 describe("CreativeDirectionPanel", () => {
+  it("sends the exact chosen saved speaker through the single ordinary conversation", async () => {
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    const asset = "22222222-2222-4222-8222-222222222222";
+    const version = "33333333-3333-4333-8333-333333333333";
+    const shot: ShotLite = {
+      id: "44444444-4444-4444-8444-444444444444",
+      project_id: PROJECT,
+      scene_id: "scene-A",
+      shot_number: 1,
+      shot_type: "",
+      camera_move: "",
+      visual_description: "石桥",
+      dialogue: "灯已经挂好了。",
+      duration_seconds: "2",
+      status: "draft",
+      sort_order: 1,
+      version: 4,
+      director_state: {
+        production_participations: [
+          { asset_id: asset, asset_version_id: version, dialogue_role: "none" },
+        ],
+      },
+      image_prompt: "",
+      video_prompt: "",
+      formal_keyframe_artifact_id: null,
+      formal_video_artifact_id: null,
+      formal_composite_artifact_id: null,
+    };
+    const writes: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = new URL(String(input), "http://local.test").pathname;
+        if (path.endsWith("/auth/me")) return json({ id: "owner" });
+        if (path.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+        if (path.endsWith("/threads")) return json(thread);
+        if (path.endsWith(`/assets/${asset}/versions`))
+          return json([
+            {
+              id: "later-version",
+              asset_id: asset,
+              name: "不是已选版本",
+              kind: "character",
+              status: "formal",
+              version_number: 3,
+            },
+            {
+              id: version,
+              asset_id: asset,
+              name: "阿岚",
+              kind: "character",
+              status: "historical",
+              version_number: 2,
+            },
+          ]);
+        if (path.endsWith("/threads/thread/messages")) {
+          const body = JSON.parse(String(init?.body));
+          writes.push(body);
+          return json(
+            {
+              thread_id: thread.id,
+              turn_id: "casting-turn",
+              request_key: body.request_key,
+              accepted_revision: 1,
+              status: "queued",
+            },
+            202,
+          );
+        }
+        if (path.endsWith("/threads/thread"))
+          return json({ ...thread, offset: 0, limit: 20, total: 0, messages: [] });
+        return json(null);
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <UiProvider>
+        <QueryClientProvider client={client}>
+          <StudioSubjectContext.Provider
+            value={{
+              label: "已保存镜头",
+              context: { selected_refs: [{ kind: "shot", id: shot.id }] },
+              expectedVersions: { [`shot:${shot.id}`]: shot.version },
+              pending: false,
+            }}
+          >
+            <CreativeDirectionPanel
+              projectId={PROJECT}
+              shotScope={{ shot, dirty: false, onApplied: vi.fn() }}
+            />
+          </StudioSubjectContext.Provider>
+        </QueryClientProvider>
+      </UiProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "安排这句对白的说话人" }));
+    const choose = await screen.findByRole("button", { name: "阿岚（角色版本 2）" });
+    expect(writes).toHaveLength(0);
+    expect(screen.queryByText("不是已选版本")).not.toBeInTheDocument();
+    fireEvent.click(choose);
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toMatchObject({
+      intent: "conversation",
+      content: "为当前这句对白安排我选中的说话人。",
+      resume_policy: "manual",
+      ui_context: {
+        selected_refs: [
+          { kind: "shot", id: shot.id },
+          { kind: "asset", id: asset },
+        ],
+      },
+      expected_versions: { [`shot:${shot.id}`]: shot.version },
+    });
+  });
+
   it("sends reviewed frames only on message submit and links the result to the same positions", async () => {
     const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
     const parts = [250, 1250].map((frame_time_ms) => ({

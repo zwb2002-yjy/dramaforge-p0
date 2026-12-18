@@ -59,6 +59,12 @@ import { useDeliveryGoal, useProjectDirectorThread } from "../director/deliveryG
 import { AgentProposalCard, DirectorAgentPanel } from "../director/DirectorAgentPanel";
 import { discussionTarget, questionTarget, sameTarget } from "../director/discussionTarget";
 import {
+  SHOT_SPEAKER_REQUEST,
+  ShotSpeakerChooser,
+  savedSpeakerChoices,
+  type SavedSpeakerChoice,
+} from "../director/ShotSpeakerChooser";
+import {
   DirectorMemoryNotes,
   DirectorMemoryOutcome,
   DirectorMemoryScope,
@@ -1473,6 +1479,89 @@ function ProjectDiscussion({
     send.mutate({ input: frozenAnswer, reuseKey: pendingRequest });
   }
 
+  const canChooseSpeaker = Boolean(
+    shotScope &&
+    shotScope.shot.id === scopedShot &&
+    !shotScope.dirty &&
+    !currentGoal &&
+    !deliveredRevision &&
+    !selection &&
+    !attached &&
+    !preparedTarget &&
+    !question.trim() &&
+    !awaitingReply &&
+    !send.isPending &&
+    !pendingRequest &&
+    !scopePending &&
+    composerReady,
+  );
+
+  function submitSpeakerChoice(choice: SavedSpeakerChoice) {
+    if (!canChooseSpeaker || !shotScope || submitLock.current) return;
+    if (
+      !savedSpeakerChoices(shotScope.shot).some(
+        (saved) => saved.assetId === choice.assetId && saved.versionId === choice.versionId,
+      )
+    )
+      return;
+    const selected = discussionTarget(subject);
+    const refs = selected.ui_context?.selected_refs ?? [];
+    if (
+      !refs.some((ref) => ref.kind === "shot" && ref.id === shotScope.shot.id) ||
+      selected.expected_versions?.[`shot:${shotScope.shot.id}`] !== shotScope.shot.version
+    )
+      return;
+    submitLock.current = true;
+    followLatest.current = true;
+    setModelSetup(false);
+    setError(null);
+    setQuestion(SHOT_SPEAKER_REQUEST);
+    send.mutate({
+      input: {
+        ...selected,
+        ui_context: {
+          ...selected.ui_context,
+          selected_refs: [
+            ...refs.filter((ref) => ref.kind !== "asset"),
+            { kind: "asset", id: choice.assetId },
+          ],
+        },
+        content: SHOT_SPEAKER_REQUEST,
+        intent: "conversation",
+        resume_policy: "manual",
+        ...userClock(),
+      },
+    });
+  }
+
+  function sameSpeakerTarget(frozen: ConversationInput) {
+    const selections = frozen.ui_context?.selected_refs?.filter((ref) => ref.kind === "asset");
+    const chosen = selections?.[0];
+    if (
+      frozen.content !== SHOT_SPEAKER_REQUEST ||
+      selections?.length !== 1 ||
+      !chosen ||
+      !shotScope ||
+      shotScope.shot.id !== scopedShot ||
+      shotScope.dirty ||
+      currentGoal ||
+      deliveredRevision ||
+      selection ||
+      attached ||
+      !savedSpeakerChoices(shotScope.shot).some((choice) => choice.assetId === chosen.id) ||
+      frozen.expected_versions?.[`shot:${shotScope.shot.id}`] !== shotScope.shot.version
+    )
+      return false;
+    return sameTarget(
+      discussionTarget(subject),
+      {
+        ...frozen.ui_context,
+        selected_refs: frozen.ui_context?.selected_refs?.filter((ref) => ref.kind !== "asset"),
+      },
+      frozen.expected_versions ?? {},
+    );
+  }
+
   function submitMessage(reuseKey?: string, continuing = false, action?: "revise_goal") {
     const text = question.trim();
     if (movedReference || ((preparedTarget || selectedReview) && (continuing || action))) return;
@@ -1493,7 +1582,9 @@ function ProjectDiscussion({
           return;
         if (
           !frozen.delivered_film_base &&
-          !sameTarget(target, frozen.ui_context, frozen.expected_versions ?? {})
+          !(frozen.content === SHOT_SPEAKER_REQUEST
+            ? sameSpeakerTarget(frozen)
+            : sameTarget(target, frozen.ui_context, frozen.expected_versions ?? {}))
         ) {
           setError("讨论对象或版本已变化，请先核对原请求回执。");
           return;
@@ -2641,6 +2732,14 @@ function ProjectDiscussion({
             </Button>
           )}
         </div>
+        {composerReady && shotScope && shotScope.shot.id === scopedShot && !currentGoal && (
+          <ShotSpeakerChooser
+            projectId={projectId}
+            shot={shotScope.shot}
+            disabled={!canChooseSpeaker}
+            onChoose={submitSpeakerChoice}
+          />
+        )}
         {composerReady && (
           <div className="studio-chat-shortcuts" role="group" aria-label="快捷创作建议">
             {(preview ? MEDIA_PROMPTS : STORY_PROMPTS).map(({ label, text }) => (

@@ -32,6 +32,7 @@ const toolNames: Record<string, string> = {
   shot_prompt_propose: "提出镜头修改",
   project_delivery_plan_propose: "制定制作方案",
   project_story_cast_propose: "拟定人物和故事",
+  shot_dialogue_speaker_propose: "拟定对白说话人",
 };
 
 export function directorToolLabel(name: string): string {

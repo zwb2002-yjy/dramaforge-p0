@@ -592,6 +592,40 @@ describe("DirectorAgentPanel", () => {
     });
   });
 
+  it("shows exact before and after speakers without applying on read", async () => {
+    const world = setup({
+      restored: true,
+      items: [
+        {
+          id: "item-1",
+          command: "shot.update_director_state",
+          expected_target_version: 5,
+          payload: {
+            shot_id: "shot-1",
+            dialogue_speaker_change: {
+              before: [{ display_name: "小舟", version_number: 1 }],
+              after: { display_name: "阿岚", version_number: 2 },
+              dialogue: "灯已经挂好了。",
+            },
+          },
+        },
+      ],
+    });
+    render(world.view());
+    await screen.findByTestId("director-agent-proposal");
+    expect(screen.getByText("安排对白说话人")).toBeVisible();
+    expect(screen.getByText("现在：小舟（角色版本 1）")).toBeVisible();
+    expect(screen.getByText("建议改为：阿岚（角色版本 2）")).toBeVisible();
+    expect(world.calls.some((call) => call.method === "POST")).toBe(false);
+    fireEvent.click(screen.getByTestId("director-agent-apply"));
+    await waitFor(() =>
+      expect(world.calls.find((call) => call.path.endsWith("/apply"))?.body).toEqual({
+        decisions: [{ item_id: "item-1", decision: "accepted" }],
+        continue_after_apply: false,
+      }),
+    );
+  });
+
   it("keeps a stale shot-targeted item blocked until the shot is re-read", async () => {
     const world = setup({
       restored: true,

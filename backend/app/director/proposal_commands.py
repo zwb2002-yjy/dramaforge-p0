@@ -34,6 +34,11 @@ from app.contracts.film_story_updates import (
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_facts import ProductionRunPort
 from app.contracts.production_film import ProductionFilmPort
+from app.director.dialogue_casting import (
+    SPEAKER_CHANGE_FIELD,
+    ShotSpeakerChange,
+    plan_speaker_change,
+)
 from app.editing.models import EditSession
 from app.editing.proposal_plan import (
     EditingRepairProposalCommand,
@@ -778,7 +783,30 @@ async def _apply_shot_update(
         expected_target_version=expected_target_version,
     )
     if command == "shot.update_director_state":
-        edited = dict(payload.get("director_state") or {})
+        if SPEAKER_CHANGE_FIELD in payload:
+            if (
+                expected_target_version is None
+                or payload.keys() != {"shot_id", SPEAKER_CHANGE_FIELD}
+            ):
+                raise ProposalCommandError(
+                    "说话人提案缺少精确版本。", details={"code": "PROPOSAL_STALE"},
+                )
+            try:
+                frozen = ShotSpeakerChange.model_validate(payload[SPEAKER_CHANGE_FIELD])
+                observed, edited = await plan_speaker_change(
+                    session, project_id=project_id, shot=shot, asset_id=frozen.after.asset_id,
+                    asset_version_id=frozen.after.asset_version_id, lock=True,
+                )
+            except (AppError, ValidationError) as exc:
+                raise ProposalCommandError(
+                    "说话人或其版本已变化，请重新核对。", details={"code": "PROPOSAL_STALE"},
+                ) from exc
+            if frozen != observed:
+                raise ProposalCommandError(
+                    "说话人或其版本已变化，请重新核对。", details={"code": "PROPOSAL_STALE"},
+                )
+        else:
+            edited = dict(payload.get("director_state") or {})
         try:
             shot.director_state = save_shot_director_state(shot.director_state or {}, edited)
         except ValueError as exc:

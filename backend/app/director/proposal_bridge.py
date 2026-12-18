@@ -63,6 +63,7 @@ from app.director.delivered_film import (
     delivered_film_input,
     delivered_film_stale,
 )
+from app.director.dialogue_casting import SHOT_SPEAKER_TOOL
 from app.director.director_telemetry import observe_director_tool_denial
 from app.director.film_materials import require_film_materials_page
 from app.director.film_revision import (
@@ -291,6 +292,7 @@ class ProposalBridge:
                 ))
             if spec is not None and call.name in {
                 "shot_prompt_propose", "project_delivery_plan_propose", SHOT_BATCH_TOOL,
+                SHOT_SPEAKER_TOOL,
                 STORY_CAST_TOOL,
             }:
                 from app.director.agent_proposals import (
@@ -299,6 +301,7 @@ class ProposalBridge:
                     DeliveryPlanProposalRead,
                     StoryCastProposalRead,
                     create_agent_shot_proposal,
+                    create_agent_speaker_proposal,
                     create_agent_story_cast_proposal,
                 )
 
@@ -367,6 +370,11 @@ class ProposalBridge:
                             proposal = await create_agent_story_cast_proposal(
                                 session, turn=turn, context=context, arguments=dict(call.arguments),
                                 call_id=call.call_id, sources=sources,
+                            )
+                    elif call.name == SHOT_SPEAKER_TOOL:
+                        async with session.begin_nested():
+                            proposal = await create_agent_speaker_proposal(
+                                session, turn=turn, context=context, arguments=dict(call.arguments),
                             )
                     else:
                         proposal = await create_agent_shot_proposal(

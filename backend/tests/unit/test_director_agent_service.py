@@ -2549,6 +2549,184 @@ async def test_director_metrics_count_checkpoint_evidence_once(agent_world: Agen
     assert observed == [7, 1]
 
 
+@pytest.mark.parametrize("case", [
+    "normal", "plain-discussion", "discussion-purpose", "no-participation", "cross-project",
+    "role-hidden", "model-invents-target", "shot-stale", "role-revoked",
+])
+async def test_explicit_speaker_choice_uses_the_ordinary_durable_apply(agent_world, case) -> None:
+    import httpx
+    from fastapi import FastAPI
+
+    from app.access.guard import select_access_scope
+    from app.api.v1.director import router as director_router
+    from app.assets.models import Asset
+    from app.config import get_settings
+    from app.director.agent_contracts import AgentUIContext, SelectedReference
+    from app.director.dialogue_casting import SHOT_SPEAKER_TOOL, SPEAKER_REQUEST
+    from app.director.workflows.character_participation import (
+        DialogueRole,
+        ShotCharacterParticipation,
+        ShotParticipationPlan,
+        participation_director_state,
+    )
+    from app.shared.db import get_session
+    from app.shared.security import (
+        CSRF_COOKIE,
+        CSRF_HEADER,
+        SESSION_COOKIE,
+        issue_csrf_token,
+        issue_session_token,
+    )
+    from app.storage.minio_store import InMemoryObjectStore
+    from tests.fixtures.film_narration import seed_narration_still
+
+    world = agent_world
+    async with world.factory.begin() as session:
+        project = await session.get(Project, world.service.project_id)
+        actor = await session.get(User, world.service.actor_id)
+        shot = await session.get(Shot, world.shot_id)
+        assert project is not None and actor is not None and shot is not None
+        await select_access_scope(
+            session, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+        )
+        store = InMemoryObjectStore()
+        original = await seed_narration_still(
+            session, project, actor, store, key="old-speaker", name="小舟", kind="character",
+        )
+        requested = await seed_narration_still(
+            session, project, actor, store, key="new-speaker", name="阿岚", kind="character",
+        )
+        chosen = requested
+        shot.dialogue = "灯已经挂好了。"
+        roles = [
+            ShotCharacterParticipation(
+                asset_id=UUID(role["asset_id"]), asset_version_id=UUID(role["asset_version_id"]),
+                identity_reference_ids=[UUID(role["asset_version_reference_id"])],
+                dialogue_role=DialogueRole.SPEAKING if index == 0 else DialogueRole.LISTENING,
+                action="指向石桥" if index == 0 else "看着河水",
+            )
+            for index, role in enumerate((original, requested))
+            if case != "no-participation" or index == 0
+        ]
+        shot.director_state = participation_director_state(
+            ShotParticipationPlan(participations=roles),
+        )
+        original_version = shot.version
+        original_state = shot.director_state
+        if case == "role-hidden":
+            hidden = await session.get(Asset, UUID(requested["asset_id"]))
+            assert hidden is not None
+            hidden.allow_ai = False
+        if case == "cross-project":
+            other = await session.get(Project, world.other_project_id)
+            assert other is not None
+            await select_access_scope(
+                session, user_id=actor.id, workspace_id=other.workspace_id, project_id=other.id,
+            )
+            chosen = await seed_narration_still(
+                session, other, actor, store, key="outside-cast", name="别的项目", kind="character",
+            )
+
+    thread = await world.service.open_thread(AgentThreadCreate())
+    model = ScriptedModel(AgentModelResponse(tool_calls=[AgentToolCall(
+        call_id="choose-speaker", name=SHOT_SPEAKER_TOOL,
+        arguments={"asset_id": original["asset_id"]} if case == "model-invents-target" else {},
+    )]), AgentModelResponse(text="不能保存不在当前镜头中的角色。"))
+    request = AgentRequest(
+        content="谁说这句话？" if case == "plain-discussion" else SPEAKER_REQUEST,
+        request_key=f"speaker-{case}",
+        purpose="discussion" if case == "discussion-purpose" else None,
+        ui_context=AgentUIContext(selected_refs=[
+            SelectedReference(kind="shot", id=world.shot_id),
+            SelectedReference(kind="asset", id=UUID(chosen["asset_id"])),
+        ]),
+        expected_versions={f"shot:{world.shot_id}": original_version},
+    )
+    if case in {"cross-project", "role-hidden"}:
+        with pytest.raises(NotFoundError):
+            await accept_turn(world, thread.id, request, model=model)
+        assert not model.calls
+        async with world.factory() as session:
+            assert await session.scalar(select(func.count(DirectorProposal.id))) == 0
+            assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+        return
+    outcome = await submit(world, thread.id, request, model=model)
+    async with world.factory.begin() as session:
+        current = await session.get(Shot, world.shot_id)
+        assert current is not None and current.director_state == original_state
+        assert current.version == original_version
+        assert await session.scalar(select(func.count(NodeRun.id))) == 0
+        assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+        if case in {
+            "plain-discussion", "discussion-purpose", "no-participation", "model-invents-target",
+        }:
+            assert not outcome.proposal_ids
+            assert await session.scalar(select(func.count(DirectorProposal.id))) == 0
+            return
+        assert len(model.calls) == 1
+        [proposal_id] = outcome.proposal_ids
+        if case == "shot-stale":
+            current.version += 1
+        if case == "role-revoked":
+            role = await session.get(Asset, UUID(requested["asset_id"]))
+            assert role is not None
+            role.allow_ai = False
+
+    app = FastAPI()
+    app.include_router(director_router, prefix="/api/v1")
+
+    async def request_session():
+        async with world.factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = request_session
+    secret = get_settings().session_secret
+    csrf = issue_csrf_token(secret=secret)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://local-director.fixture",
+        headers={"X-Workspace-Id": str(world.service.workspace_id), CSRF_HEADER: csrf},
+        cookies={
+            SESSION_COOKIE: issue_session_token(user_id=world.service.actor_id, secret=secret),
+            CSRF_COOKIE: csrf,
+        },
+    ) as client:
+        url = f"/api/v1/projects/{world.service.project_id}/director/proposals/{proposal_id}"
+        visible = await client.get(url)
+        assert visible.status_code == 200, visible.text
+        [item] = visible.json()["items"]
+        assert item["status"] == "pending" and item["expected_target_version"] == original_version
+        change = item["payload"]["dialogue_speaker_change"]
+        assert change["before"][0]["asset_version_id"] == original["asset_version_id"]
+        assert change["after"]["asset_version_id"] == requested["asset_version_id"]
+        assert change["after"]["display_name"] == "阿岚" and change["dialogue"] == shot.dialogue
+        body = {"decisions": [{"item_id": item["id"], "decision": "accepted"}]}
+        applied = await client.post(url + "/apply", json=body)
+        assert applied.status_code == 200, applied.text
+        if case == "normal":
+            assert applied.json()["accepted"] == [item["id"]]
+            replayed = await client.post(url + "/apply", json=body)
+            assert replayed.status_code == 200 and replayed.json() == applied.json()
+        else:
+            assert not applied.json()["accepted"]
+            assert applied.json()["failed"][0]["code"] == "PROPOSAL_STALE"
+    async with world.factory() as session:
+        current = await session.get(Shot, world.shot_id)
+        assert current is not None
+        if case == "normal":
+            assert current.version == original_version + 1
+            for before, after, role in zip(
+                original_state["production_participations"],
+                current.director_state["production_participations"],
+                ("none", "speaking"),
+                strict=True,
+            ):
+                assert after == {**before, "dialogue_role": role}
+        else:
+            assert current.director_state == original_state
+        assert await session.scalar(select(func.count(NodeRun.id))) == 0
+        assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+
+
 async def test_model_receives_only_safe_proposal_field_diagnostics(agent_world: AgentWorld) -> None:
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())

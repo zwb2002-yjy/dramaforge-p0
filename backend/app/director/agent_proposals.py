@@ -15,6 +15,12 @@ from app.assets.agent_read_service import AgentReadService
 from app.director.agent_source_basis import AgentSourceBasis
 from app.director.assistant_models import DirectorThread
 from app.director.complete_film_plan import CompleteFilmPlanInput
+from app.director.dialogue_casting import (
+    SPEAKER_CHANGE_FIELD,
+    ShotSpeakerProposalInput,
+    explicit_speaker_instruction,
+    plan_speaker_change,
+)
 from app.director.film_revision import FilmRevisionInput
 from app.director.proposal_creation import ProposalItemDraft, create_proposal
 from app.director.story_cast_setup import NewStoryRole, StoryCastProposalInput
@@ -131,6 +137,66 @@ async def create_agent_story_cast_proposal(
     return StoryCastProposalRead(
         proposal_ids=[result.proposal.id], proposal_item_ids=[item.id for item in result.items],
         observed_versions={f"project:{project.id}": project.version},
+    )
+
+
+async def create_agent_speaker_proposal(
+    session: AsyncSession, *, turn: DirectorTurn, context: ToolContext,
+    arguments: dict[str, object],
+) -> AgentProposalRead:
+    """Called only by the existing durable proposal receipt transaction."""
+    ShotSpeakerProposalInput.model_validate(arguments)
+    raw = turn.request_summary.get("request")
+    request = explicit_speaker_instruction(raw) if isinstance(raw, dict) else None
+    if (
+        not context.dialogue_casting or request is None or turn.turn_kind != "agent"
+        or turn.id != context.turn_id or turn.thread_id != context.thread_id
+        or turn.project_id != context.project_id or turn.actor_id != context.actor_id
+    ):
+        raise ValidationAppError("未选择当前对白和角色。", details={"code": "ToolPermissionDenied"})
+    reader = AgentReadService(
+        session, actor_id=context.actor_id, workspace_id=context.workspace_id,
+        project_id=context.project_id,
+    )
+    project = await reader.project()
+    shot = await reader.shot(request.shot_id)
+    thread = await session.scalar(select(DirectorThread).where(
+        DirectorThread.id == context.thread_id, DirectorThread.project_id == project.id,
+        DirectorThread.created_by == context.actor_id,
+    ))
+    if (
+        thread is None or thread.scope_type not in {"project", "scene", "shot"}
+        or thread.scope_type != context.scope_type
+        or thread.scope_entity_id != context.scope_entity_id
+        or (thread.scope_type == "project" and thread.scope_entity_id != project.id)
+        or (thread.scope_type == "scene" and thread.scope_entity_id != shot.scene_id)
+        or (thread.scope_type == "shot" and thread.scope_entity_id != shot.id)
+        or not await reader.asset_is_visible(request.asset_id)
+    ):
+        raise NotFoundError("未找到此镜头可选的角色。")
+    if request.shot_version != shot.version:
+        raise ConflictError(
+            "镜头已变化，请重新选择说话人。", details={"code": "PROPOSAL_TARGET_CHANGED"},
+        )
+    change, _ = await plan_speaker_change(
+        session, project_id=project.id, shot=shot, asset_id=request.asset_id,
+    )
+    proposal, items = await create_proposal(
+        session, thread=thread, scope_type="shot", scope_entity_id=shot.id,
+        created_by=context.actor_id, items=[ProposalItemDraft(
+            command="shot.update_director_state", expected_target_version=shot.version,
+            payload={
+                "shot_id": str(shot.id), SPEAKER_CHANGE_FIELD: change.model_dump(mode="json"),
+            },
+            rationale="按你的选择调整这句对白的说话人，不改变画面或生成音频。",
+        )],
+    )
+    return AgentProposalRead(
+        proposal_ids=[proposal.id], proposal_item_ids=[item.id for item in items],
+        target_shot_id=shot.id,
+        observed_versions={
+            f"project:{project.id}": project.version, f"shot:{shot.id}": shot.version,
+        },
     )
 
 
