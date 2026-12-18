@@ -133,7 +133,7 @@ Graph 的 `definition` 是一个 JSON 文档（`GraphVersion.definition`），�
 无消费者的 `graph_factory` 字段、注册强制要求和图构造实现已移除；模板身份与
 合同 hash 保持不变。真实的 Shot 生产固定使用 `shot-p0-v1`。
 
-FinalFilm 的 Worker 入口统一负责事务、RLS、上传日志和失败恢复；媒体准备/渲染、
+FinalFilm 的 Worker 入口按持久化 NodeRun 核对应用归属，并负责事务、上传日志和失败恢复；媒体准备/渲染、
 交付媒体校验、Artifact/Export 事实写入分别由内部函数处理。媒体处理不打开数据库
 事务，事实写入不自行提交；上传前日志提交、交付成对提交与清理顺序保持一致。
 详见 [ARCHITECTURE_MAPPING.md](ARCHITECTURE_MAPPING.md) §4 问题 5。

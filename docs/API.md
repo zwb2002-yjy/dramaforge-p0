@@ -197,8 +197,9 @@ Scene workspace 与 Shot workbench 的每镜头 `trace` 共用查询：按 NodeR
   `connection_revision_id` and `verified` result. This proves a successful matching
   unified ProviderOperation/NodeRun and a retained available Artifact record, not
   browser playback or quality approval. Directory and probe flags cannot substitute it.
-  The workspace read traverses only request-visible projects under ordinary project RLS
-  and restores its original project context; it creates no execution or privileged reader.
+  The route authorizes the selected workspace. The evidence query selects non-deleted projects
+  and available result Artifacts in that workspace and matches the exact connection revision.
+  It does not switch project context, create execution, or open a privileged reader.
 - GET /models reports `available=false` and `availability_reason` for blocked bindings while
   preserving their connection/configuration facts; directory visibility does not qualify a contract.
 - GET /projects/{project_id}/model-capabilities: exactly one explicit model_id, current media
@@ -1335,7 +1336,7 @@ API-D06：legacy/new控制路由按冻结state版本、所有旧入口消费者�
 
 采用由 assets API、AssetVersionService 和 AssetFromArtifactService 经同一事务写入。
 引用令牌沿既有同项目生产链。网络目的地守卫和项目内容授权分别核验。
-目标须完整更新服务、RLS窄端口和所有引用消费者，不能仅加公共库页面或放宽project_id过滤。
+目标须完整更新领域读取/资格端口和所有引用消费者，不能仅加公共库页面或放宽 project_id 过滤。
 
 ### 采用与项目变体的唯一写入口
 
@@ -1388,7 +1389,7 @@ source_reference_id、原Artifact object_key、私有研究ID、Prompt或原件�
 | 方法/路径 | 请求 | 输出/权限 |
 |---|---|---|
 | GET /public-assets | q<=200、kind?、status?、limit/cursor | Page<PublicAssetRead摘要>；认证owner全部Workspace，仅安全卡片，不拉全部媒体 |
-| GET /public-assets/{pub} | 无 | PublicAssetRead；owner RLS，成员超过100单独分页，items_next_cursor显式返回 |
+| GET /public-assets/{pub} | 无 | PublicAssetRead；应用层 Owner 授权，成员超过100单独分页，items_next_cursor显式返回 |
 | GET /public-assets/{pub}/items | limit/cursor | Page<PublicItemSummary> |
 | GET/HEAD /public-assets/{pub}/items/{item}/content | 合法单Range可选 | owner预览窄读取；实时资格不满足统一404；不返回原存储/Provider URL |
 | GET /projects/{p}/public-asset-links | active=true、limit/cursor | Page<ProjectPublicLinkRead> |
@@ -1437,7 +1438,7 @@ public_asset_link_id`；`_hydrate_and_validate_references`对`resolution_mode=pu
 
 公共内容读取使用同一窄授权端口的两种受限输入：owner_preview（当前owner+固定publication/item），
 project_use（当前消费project/link/item/purpose）。owner_preview只允许可发现且可用于library_reference的安全媒体，
-不能返回私有源表记录；project_use还验证消费Workspace及项目用途。两者都不把GUC切成源项目绕读私有表。
+不能返回私有源表记录；project_use 还验证消费 Workspace 及项目用途。两者使用固定发布/成员的窄授权，不授予读取源项目私有表的权限。
 EV204 的两个浏览器内容入口共用 `app.public_item_content`。每次 GET/HEAD 读取同一数据库快照内的发布、固定成员、素材软删除标记及来源许可。
 直接或上游来源缺少当前 `library_reference` 许可时拒绝，消费项目还需匹配当前工作区及未解除的固定链接。资格拒绝发生在对象存储访问之前。
 
