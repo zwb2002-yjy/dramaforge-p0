@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
@@ -22,9 +24,6 @@ from app.access.models import (
 from app.access.project_intent import ProjectIntent, ProjectUpdateImpact, WorkType
 from app.assets.models import Episode, Scene, Shot
 from app.delivery.models import Export
-from app.director.creative_capabilities.creative_compiler import CreativeCapabilityCompiler
-from app.director.creative_capabilities.freeze import serialize_compiled_creative_intent
-from app.director.creative_capabilities.packs_library import GENRE_PROFILES, STYLE_PACKS
 from app.execution.models import Artifact
 from app.shared.enums import ProjectStage
 from app.shared.errors import (
@@ -70,6 +69,15 @@ def _validated_project_update(
     return name.strip(), desired, current
 
 
+@dataclass(frozen=True, slots=True)
+class InitialCreativeProfile:
+    """Validated choices plus the project's one deferred strategy snapshot."""
+
+    selected_genre: str | None
+    selected_style_ids: tuple[str, ...]
+    freeze_strategy: Callable[[], dict[str, object]]
+
+
 class ProjectService:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -89,8 +97,7 @@ class ProjectService:
         budget_limit: Decimal = Decimal("0"),
         budget_currency: str = "USD",
         target_platform: str = "general",
-        genre_key: str | None = None,
-        style_key: str | None = None,
+        prepare_creative: Callable[[], InitialCreativeProfile | None] | None = None,
     ) -> Project:
         if work_type is None:
             raise ValidationAppError("请选择作品类型", details={"code": "WORK_TYPE_REQUIRED"})
@@ -111,12 +118,8 @@ class ProjectService:
             raise ValidationAppError("aspect_ratio must be 9:16 or 16:9")
         if budget_limit < 0:
             raise ValidationAppError("budget_limit must be >= 0")
-        genre = next((item for item in GENRE_PROFILES if item.genre_key == genre_key), None)
-        style = next((item for item in STYLE_PACKS if item.style_key == style_key), None)
-        if genre_key is not None and genre is None:
-            raise ValidationAppError("不支持的创作类型")
-        if style_key is not None and style is None:
-            raise ValidationAppError("不支持的画面风格")
+        # Validate the application-supplied choices before writing any rows.
+        creative = prepare_creative() if prepare_creative is not None else None
         await ProjectAccessGuard(self._session).workspace(workspace_id, actor.id, action="write")
         existing_project_id = await self._session.scalar(
             select(Project.id).where(
@@ -164,18 +167,14 @@ class ProjectService:
         await self._session.flush()
         profile = ProjectCreativeProfile(
             project_id=project.id,
-            selected_genre=genre.genre_key if genre is not None else None,
-            selected_style_ids=[style.style_key] if style is not None else [],
+            selected_genre=creative.selected_genre if creative is not None else None,
+            selected_style_ids=list(creative.selected_style_ids) if creative is not None else [],
             asset_slot_requirements={"required": [], "optional": []},
             strategy_snapshot={},
             version=1,
         )
-        if genre is not None or style is not None:
-            profile.strategy_snapshot = {
-                "creative_capabilities": serialize_compiled_creative_intent(
-                    CreativeCapabilityCompiler().compile(genre=genre, style=style)
-                ),
-            }
+        if creative is not None:
+            profile.strategy_snapshot = creative.freeze_strategy()
         self._session.add(profile)
         await self._session.flush()
         await self._session.refresh(project)

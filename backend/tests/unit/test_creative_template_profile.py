@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+from functools import partial
 from uuid import uuid4
 
 import pytest
-from app.access.models import Project, ProjectCreativeProfile, User, Workspace
+from app.access.guard import current_access_scope
+from app.access.models import (
+    Project,
+    ProjectCreativeProfile,
+    User,
+    UserProjectPreference,
+    Workspace,
+)
 from app.access.project_intent import WorkType
 from app.access.projects import ProjectService
+from app.api.project_creation import prepare_project_creative_profile
 from app.api.v1.projects import _profile_read
+from app.director.creative_capabilities.creative_compiler import CreativeCapabilityCompiler
 from app.director.creative_capabilities.creative_templates import (
     CREATIVE_TEMPLATES,
     get_creative_template,
@@ -67,6 +78,7 @@ async def test_project_create_stores_uninitialized_profile_without_media_or_scen
     assert profile.template_contract_hash is None
     assert profile.asset_slot_requirements == {"required": [], "optional": []}
     assert profile.strategy_snapshot == {}
+    assert project.budget_limit == Decimal("0")
 
     from app.assets.models import Episode, Shot
     from app.execution.models import NodeRun
@@ -156,8 +168,10 @@ async def test_explicit_project_choices_compile_once_without_media(session: Asyn
         name="My creative choices",
         aspect_ratio="16:9",
         actor=user,
-        genre_key=genre.genre_key,
-        style_key=style.style_key,
+        budget_limit=Decimal("0"),
+        prepare_creative=partial(
+            prepare_project_creative_profile, genre_key=genre.genre_key, style_key=style.style_key,
+        ),
     )
     profile = await session.scalar(
         select(ProjectCreativeProfile).where(ProjectCreativeProfile.project_id == project.id)
@@ -165,6 +179,9 @@ async def test_explicit_project_choices_compile_once_without_media(session: Asyn
     assert profile is not None
     assert profile.selected_genre == genre.genre_key
     assert profile.selected_style_ids == [style.style_key]
+    assert project.budget_limit == Decimal("0")
+    assert profile.version == 1
+    assert await session.get(UserProjectPreference, (user.id, project.id)) is not None
     frozen = profile.strategy_snapshot["creative_capabilities"]
     assert frozen["genre"]["key"] == genre.genre_key
     assert frozen["style"]["key"] == style.style_key
@@ -194,6 +211,63 @@ async def test_invalid_creation_choices_do_not_create_project(
             name="Invalid",
             aspect_ratio="9:16",
             actor=user,
-            **selection,
+            prepare_creative=partial(
+                prepare_project_creative_profile,
+                genre_key=selection.get("genre_key"),
+                style_key=selection.get("style_key"),
+            ),
         )
     assert await session.scalar(select(func.count()).select_from(Project)) == before
+
+
+async def test_profile_freeze_failure_rolls_back_project_and_preference(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.director.creative_capabilities.packs_library import GENRE_PROFILES
+
+    original, user = await _seed(session)
+    workspace_id, original_id, user_id = original.workspace_id, original.id, user.id
+
+    async def counts() -> list[int | None]:
+        return [
+            await session.scalar(select(func.count()).select_from(model))
+            for model in (Project, UserProjectPreference, ProjectCreativeProfile)
+        ]
+
+    attempted_projects = []
+
+    def fail_freeze(_compiler, **_kwargs):
+        scope = current_access_scope(session)
+        assert scope is not None and scope.workspace_id == workspace_id and scope.user_id == user_id
+        assert scope.project_id is not None and scope.project_id != original_id
+        attempted_projects.append(scope.project_id)
+        assert session.in_transaction()
+        raise RuntimeError("synthetic creative freeze failure")
+
+    async def create() -> Project:
+        return await ProjectService(session).create_project(
+            work_type="serial_comic", workspace_id=workspace_id, actor=user,
+            name="Retry after failed freeze", aspect_ratio="16:9",
+            prepare_creative=partial(
+                prepare_project_creative_profile, genre_key=GENRE_PROFILES[0].genre_key,
+                style_key=None,
+            ),
+        )
+
+    before = await counts()
+    with monkeypatch.context() as patch:
+        patch.setattr(CreativeCapabilityCompiler, "compile", fail_freeze)
+        with pytest.raises(RuntimeError, match="synthetic creative freeze failure"):
+            async with session.begin_nested():
+                await create()
+    assert len(attempted_projects) == 1
+    assert await counts() == before
+    assert await session.get(Project, attempted_projects[0]) is None
+    assert await session.get(UserProjectPreference, (user_id, attempted_projects[0])) is None
+    assert await session.scalar(select(ProjectCreativeProfile).where(
+        ProjectCreativeProfile.project_id == attempted_projects[0],
+    )) is None
+
+    retry = await create()
+    assert retry.budget_limit == Decimal("0")
+    assert await counts() == [2, 2, 2]

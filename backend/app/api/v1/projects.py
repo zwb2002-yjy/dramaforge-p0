@@ -13,6 +13,7 @@ from app.access.models import Project, ProjectCreativeProfile
 from app.access.project_intent import ProjectIntent, ProjectUpdateImpact
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
+from app.api.project_creation import prepare_project_creative_profile
 from app.api.schemas.projects import (
     CreativeDirectionBody,
     CreativeDirectionRead,
@@ -157,8 +158,9 @@ async def create_project(
         planned_duration_seconds=body.planned_duration_seconds,
         planned_episode_count=body.planned_episode_count,
         target_platform=body.target_platform,
-        genre_key=body.genre_key,
-        style_key=body.style_key,
+        prepare_creative=lambda: prepare_project_creative_profile(
+            genre_key=body.genre_key, style_key=body.style_key,
+        ),
     )
     await session.commit()
     profile = await _profile_for_project(session, project.id)
