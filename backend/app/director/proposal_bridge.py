@@ -394,7 +394,11 @@ class ProposalBridge:
                     diagnostics: list[dict[str, str]] = []
                     if detail == "PROPOSAL_TARGET_CHANGED":
                         code = "ProposalTargetChanged"
-                    elif isinstance(exc, ConflictError) or detail == "SOURCE_USE_CONTEXT_CHANGED":
+                    elif isinstance(exc, ConflictError) or detail in (
+                        "CONTEXT_STALE", "ContextStale", "SOURCE_USE_CONTEXT_CHANGED",
+                    ):
+                        # A lost source proof must stop the turn instead of being
+                        # passed back to the model as a generic proposal failure.
                         code = "ContextStale"
                     elif isinstance(exc, NotFoundError) or (
                         isinstance(detail, str)
