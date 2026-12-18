@@ -251,6 +251,12 @@ if ($Scenario) {
             if (-not (Test-Path -LiteralPath $browserMount -PathType Container)) {
                 throw 'Browser bind source must be created by the caller before Docker runs.'
             }
+            if ($kind -eq 'institution' -and $IsLinux) {
+                $mode = [string](stat -c '%a' -- $browserMount)
+                if ($LASTEXITCODE -ne 0 -or $mode -cnotmatch '^[2367][0-7]{3}$') {
+                    throw 'Institution bind source must inherit the caller group before Docker runs.'
+                }
+            }
             if ($kind -eq 'frontend' -and -not (Test-Path -LiteralPath (Join-Path $env:QUALITY_CONTRACT_DIR 'openapi.json'))) {
                 throw 'Frontend browser check did not receive the exported OpenAPI contract.'
             }
