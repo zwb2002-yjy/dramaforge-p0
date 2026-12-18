@@ -231,6 +231,9 @@ services:
       DRAMAFORGE_API_URL: http://institution-api-quality:8000
     volumes:
       - ${QUALITY_CONTRACT_DIR:-./tmp/quality-contract}/playwright-results:/workspace/frontend/test-results
+    # The institution smoke replaces command. Keep the QA-only mask at the
+    # shared entrypoint and inherit the caller's group from the owned bind root.
+    entrypoint: ["sh", "-ec", 'umask 002; exec docker-entrypoint.sh "$@"', "institution-browser-quality"]
     command: ["npm", "run", "test:e2e", "--", "--config", "playwright.institution.config.ts"]
     depends_on:
       institution-api-quality:
