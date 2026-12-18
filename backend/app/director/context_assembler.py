@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -26,7 +25,6 @@ from app.director.agent_contracts import (
     AgentRequest,
     AgentUIContext,
     SelectedReference,
-    fingerprint,
 )
 from app.director.agent_creative_context import load_agent_creative_context
 from app.director.agent_facts import (
@@ -39,7 +37,6 @@ from app.director.agent_history import (
     AgentHistory,
     AgentHistoryInvalid,
     HistorySearchInput,
-    ancestor_search_threads,
     frozen_history_scan,
     history_scan_groups,
     load_agent_history,
@@ -67,6 +64,8 @@ from app.director.context_calibration import sample_context_calibration
 from app.director.creative_capabilities.agent_skills import build_agent_skill_context
 from app.director.creative_capabilities.contracts import ContentStage
 from app.director.creative_capabilities.skill_library import WORK_METHODS
+from app.director.history_ancestors import include_ancestor_hits
+from app.director.history_scope import admission_clock, with_question_sources
 from app.director.library_tools import LIBRARY_TOOLS
 from app.director.master_run_models import DirectorMasterRun
 from app.director.master_runs import (
@@ -98,28 +97,6 @@ from app.shared.vision import ArtifactVisionInput
 
 if TYPE_CHECKING:
     from app.director.proposal_bridge import FilmPlanBridge
-
-
-def _admission_clock(admitted_at: datetime, offset: int | None) -> dict[str, object]:
-    instant = utc(admitted_at).astimezone(UTC)
-    clock: dict[str, object] = {"now": instant.isoformat()}
-    if offset is not None:
-        clock["utc_offset_minutes"] = offset
-        clock["local_date"] = (instant + timedelta(minutes=offset)).date().isoformat()
-    return clock
-
-
-def _with_question_sources(turn: DirectorTurn, basis: AgentSourceBasis) -> AgentSourceBasis:
-    """Never reinterpret an unproven historical choice as independent user wording."""
-    snapshot = turn.intent_snapshot
-    request = turn.request_summary.get("request")
-    message_id = request.get("question_message_id") if isinstance(request, dict) else None
-    if message_id is None and "question_message_id" not in snapshot:
-        return basis
-    if (not message_id or snapshot.get("question_message_id") != message_id
-            or not snapshot.get("question_turn_id") or fingerprint(snapshot) != turn.context_hash):
-        raise stale_question()
-    return merge_source_bases(basis, read_source_basis(snapshot.get("question_source_basis")))
 
 
 class ContextAssembler:
@@ -302,7 +279,7 @@ class ContextAssembler:
             "intent": request.intent,
             "prompt_version": DIRECTOR_PROMPT_VERSION,
             "prompt": prompt_evidence(),
-            **_admission_clock(admitted_at, request.utc_offset_minutes),
+            **admission_clock(admitted_at, request.utc_offset_minutes),
             **({PERSONAL_SKILL_VERSION: skill.version}
                if skill and skill.status == "active" else {}),
             **({"context_input_limit": input_limit} if input_limit is not None else {}),
@@ -471,7 +448,7 @@ class ContextAssembler:
                 raise ConflictError("History outside current discussion scope")
             if source_free_only and basis.has_sources:
                 raise ConflictError("Sourced history stays in its own conversation")
-            if _with_question_sources(turn, basis) != basis:
+            if with_question_sources(turn, basis) != basis:
                 raise stale_question()
             if PERSONAL_SKILL_VERSION in turn.intent_snapshot:
                 if not personal_skill_checked:
@@ -521,53 +498,22 @@ class ContextAssembler:
         )
         if search is not None and include_ancestors:
             # Ancestor hits are additional evidence, never extra prompt history.
-            # Only source-free turns cross this boundary; each hit names its origin.
-            current = await session.get(DirectorThread, thread_id)
-            ancestor_hits = []
-            if current is not None and current.project_id == project.id:
-                for ancestor in await ancestor_search_threads(
-                    session, project_id=project.id, thread=current,
-                ):
-                    try:
-                        focus = await resolve_focus(
-                            self._sessions.reader(session), project_id=project.id,
-                            scope_type=ancestor.scope_type,
-                            scope_entity_id=ancestor.scope_entity_id,
-                        )
-                        ancestor_memory = await select_memory(
-                            session, project=project, actor_id=self._sessions.actor_id,
-                            thread_id=ancestor.id, scope_type=ancestor.scope_type,
-                            scope_entity_id=ancestor.scope_entity_id,
-                            model_resolution=model_resolution, focus=focus,
-                        )
-                    except AppError:
-                        continue
-                    if (ancestor_memory.history_closed
-                            or ancestor_memory.invalidated_reasons.get("record")):
-                        continue
-                    try:
-                        ancestor_history = await self.model_history(
-                            session, project=project, thread_id=ancestor.id,
-                            model_resolution=model_resolution, max_turn_groups=12,
-                            offset_groups=0, search=search,
-                            suppressed_messages=ancestor_memory.suppressed_message_ids,
-                            memory=ancestor_memory, include_ancestors=False,
-                            source_free_only=True,
-                        )
-                    except AgentHistoryInvalid:
-                        continue
-                    ancestor_hits.extend(ancestor_history.search_hits)
-            if ancestor_hits:
-                seen = {hit.message_id for hit in history.search_hits}
-                merged = list(history.search_hits)
-                for hit in sorted(ancestor_hits, key=lambda item: item.at, reverse=True):
-                    if len(merged) >= search.limit:
-                        break
-                    if hit.message_id in seen:
-                        continue
-                    merged.append(hit)
-                    seen.add(hit.message_id)
-                history = replace(history, search_hits=tuple(merged))
+            async def load_ancestor(
+                ancestor: DirectorThread, memory: MemorySelection,
+            ) -> AgentHistory:
+                return await self.model_history(
+                    session, project=project, thread_id=ancestor.id,
+                    model_resolution=model_resolution, max_turn_groups=12,
+                    offset_groups=0, search=search,
+                    suppressed_messages=memory.suppressed_message_ids, memory=memory,
+                    include_ancestors=False, source_free_only=True,
+                )
+
+            history = await include_ancestor_hits(
+                session, project=project, actor_id=self._sessions.actor_id,
+                current_thread_id=thread_id, search=search, history=history,
+                load_history=load_ancestor,
+            )
         # A mandatory choice retains its origin even when the prompt scans no history.
         # The same active notes and skill must also be selected for the new turn's guards.
         if question_turn is not None and question_turn.id not in history.selected_turn_ids:
@@ -697,7 +643,7 @@ class ContextAssembler:
             sources = merge_source_bases(
                 history.source_basis, plan_sources, memory.sources, root_sources,
             )
-            return messages, _with_question_sources(turn, sources)
+            return messages, with_question_sources(turn, sources)
         except AppError as exc:
             raise AgentHalt("context_stale") from exc
 
@@ -769,7 +715,7 @@ class ContextAssembler:
             read_source_basis(turn.response_summary["source_basis"])
             if "source_basis" in turn.response_summary else AgentSourceBasis()
         )
-        basis = _with_question_sources(turn, basis)
+        basis = with_question_sources(turn, basis)
         if not basis.has_sources:
             return
         admission = await director_egress_decision(

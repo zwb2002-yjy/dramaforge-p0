@@ -9,6 +9,7 @@ from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
 from app.director.assistant_models import DirectorMessage
 from app.director.turn_models import DirectorTurn
+from app.shared.errors import ValidationAppError
 from tests.unit.test_director_agent_service import (
     ScriptedModel,
     _memory_reply,
@@ -578,6 +579,76 @@ async def test_history_search_reads_parent_conversations_with_origin(agent_world
     assert [
         (hit["source_thread_id"], hit["scope_type"]) for hit in own_hits
     ] == [(str(child.id), "shot")]
+
+
+async def test_promote_scoped_note_to_project_and_withdraw(agent_world):
+    world = agent_world
+    project = await world.service.open_thread(AgentThreadCreate())
+    async with world.factory() as session:
+        shot = await session.get(Shot, world.shot_id)
+        assert shot is not None
+        scene_id = shot.scene_id
+    scene = await world.service.open_thread(AgentThreadCreate(
+        scope_type="scene", scope_entity_id=scene_id,
+    ))
+    child = await world.service.open_thread(AgentThreadCreate(
+        scope_type="shot", scope_entity_id=world.shot_id,
+    ))
+    quote = "本场只听脚步声"
+    assert (await _pin(world, scene, "scene-rule", quote)).memory_status == "updated"
+    [note] = (await world.service.read_thread(scene.id))["memory"].items
+    assert note.promotion_eligible and not note.promoted
+
+    promoted = await world.service.promote_thread_memory(scene.id, note.id)
+    assert [
+        (item.quotes, item.scope_type, item.promoted, item.promotion_eligible)
+        for item in promoted.items
+    ] == [([quote], "scene", True, False)]
+    repeated = await world.service.promote_thread_memory(scene.id, note.id)
+    assert [item.id for item in repeated.items] == [note.id]
+
+    project_memory = (await world.service.read_thread(project.id))["memory"]
+    assert [
+        (item.quotes, item.scope_type, item.promoted) for item in project_memory.items
+    ] == [([quote], "project", True)]
+    child_model = ScriptedModel(AgentModelResponse(text="继续讨论。"))
+    child_result = await submit(world, child.id, AgentRequest(
+        content="继续讨论本场", request_key="child-after-promote",
+    ), model=child_model)
+    assert child_result.status == "completed"
+    assert [
+        (item["quotes"], item["scope_type"]) for item in _visible_memory(child_model)["items"]
+    ] == [([quote], "project")]
+
+    withdrawn = await world.service.withdraw_thread_memory_promotion(scene.id, note.id)
+    assert withdrawn.items[0].promoted is False and withdrawn.items[0].promotion_eligible is True
+    assert (await world.service.read_thread(project.id))["memory"] is None
+    child_after = ScriptedModel(AgentModelResponse(text="继续讨论。"))
+    await submit(world, child.id, AgentRequest(
+        content="继续讨论本场", request_key="child-after-withdraw",
+    ), model=child_after)
+    assert [
+        (item["quotes"], item["scope_type"]) for item in _visible_memory(child_after)["items"]
+    ] == [([quote], "scene")]
+
+
+async def test_only_direct_user_rules_can_be_promoted(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate(
+        scope_type="shot", scope_entity_id=world.shot_id,
+    ))
+    answer = "建议本镜逆光。"
+    result = await submit(world, thread.id, AgentRequest(
+        content="给我一个建议", request_key="suggestion",
+    ), model=ScriptedModel(_memory_reply(answer, [
+        _note("suggestion", "current_answer", answer),
+    ])))
+    assert result.memory_status == "updated"
+    [note] = (await world.service.read_thread(thread.id))["memory"].items
+    assert note.quotes == [answer] and not note.promotion_eligible
+    with pytest.raises(ValidationAppError) as rejected:
+        await world.service.promote_thread_memory(thread.id, note.id)
+    assert rejected.value.details["code"] == "MEMORY_PROMOTION_UNAVAILABLE"
 
 
 async def test_corrupt_record_restarts_only_from_new_user_evidence(agent_world):

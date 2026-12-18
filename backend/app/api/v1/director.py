@@ -516,6 +516,38 @@ async def read_director_thread(
     )
 
 
+@router.post(
+    "/projects/{project_id}/director/threads/{thread_id}/memory/{item_id}/promote",
+    response_model=DirectorMemoryRead,
+)
+async def promote_director_thread_memory(
+    project_id: UUID,
+    thread_id: UUID,
+    item_id: str,
+    user: CurrentUser,
+    session: SessionDep,
+    _csrf: CsrfDep,
+) -> DirectorMemoryRead:
+    service = await _agent_service(project_id, user, session)
+    return await service.promote_thread_memory(thread_id, item_id)
+
+
+@router.delete(
+    "/projects/{project_id}/director/threads/{thread_id}/memory/{item_id}/promote",
+    response_model=DirectorMemoryRead,
+)
+async def withdraw_director_thread_memory_promotion(
+    project_id: UUID,
+    thread_id: UUID,
+    item_id: str,
+    user: CurrentUser,
+    session: SessionDep,
+    _csrf: CsrfDep,
+) -> DirectorMemoryRead:
+    service = await _agent_service(project_id, user, session)
+    return await service.withdraw_thread_memory_promotion(thread_id, item_id)
+
+
 @router.put(
     "/projects/{project_id}/director/personal-creative-skill",
     response_model=DirectorPersonalSkillRead,

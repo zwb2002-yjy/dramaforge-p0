@@ -23,6 +23,8 @@ export const DIRECTOR_ROUTE_TEMPLATES = {
   capabilities: "/api/v1/projects/{project_id}/director/capabilities",
   agentThreads: "/api/v1/projects/{project_id}/director/threads",
   agentThread: "/api/v1/projects/{project_id}/director/threads/{thread_id}",
+  agentMemoryPromote:
+    "/api/v1/projects/{project_id}/director/threads/{thread_id}/memory/{item_id}/promote",
   personalCreativeSkill: "/api/v1/projects/{project_id}/director/personal-creative-skill",
   agentMessages: "/api/v1/projects/{project_id}/director/threads/{thread_id}/messages",
   agentRequest: "/api/v1/projects/{project_id}/director/threads/{thread_id}/requests",
@@ -274,6 +276,32 @@ export function readDirectorAgentThread(
     `${directorPath(projectId, "agentThread", { thread_id: threadId })}?${query}`,
     undefined,
     signal,
+  );
+}
+
+export async function promoteDirectorMemory(
+  projectId: string,
+  threadId: string,
+  itemId: string,
+) {
+  return apiSend<components["schemas"]["DirectorMemoryRead"]>(
+    "POST",
+    directorPath(projectId, "agentMemoryPromote", { thread_id: threadId, item_id: itemId }),
+    undefined,
+    await fetchCsrf(),
+  );
+}
+
+export async function withdrawDirectorMemoryPromotion(
+  projectId: string,
+  threadId: string,
+  itemId: string,
+) {
+  return apiSend<components["schemas"]["DirectorMemoryRead"]>(
+    "DELETE",
+    directorPath(projectId, "agentMemoryPromote", { thread_id: threadId, item_id: itemId }),
+    undefined,
+    await fetchCsrf(),
   );
 }
 

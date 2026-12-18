@@ -122,6 +122,18 @@ memory disclosure shows authorized active and stale notes and the number forgott
 successful update. Stale notes remain advisory and are excluded from evidence labels for new
 pinned notes. Tool metrics count authorized search hits without recording queries or excerpts.
 
+### Promoting a note to the project
+
+The user can explicitly promote an active, source-free preference, constraint or rejection
+quoted directly from their own message into a project-wide rule. Suggestions, accepted
+discussions, source-dependent notes and local exceptions stay in their original scope. The
+action copies the exact quote into the project thread's `memory_promotions` for that actor,
+validates the original producer, message hash and quote range again, and makes no model call.
+The promoted rule follows the existing project-to-child inheritance and 16-note/8 KiB budget.
+Promoting the same note again is idempotent; the user can withdraw the promotion from the
+memory disclosure. Withdrawal leaves the original scoped note intact. A promoted rule remains
+advisory memory, never a production fact or permission.
+
 ### Personal creative skill
 
 A user can explicitly save an active pinned preference as their personal creative skill for the current project. Eligible preferences quote the user's own messages and have no attached source dependencies. The action records an immutable version referencing the exact preference in its original thread. Replacing or removing it records a new version. Director uses at most one current version across that actor's conversations in the project as advisory text, subject to current user instructions and formal facts.

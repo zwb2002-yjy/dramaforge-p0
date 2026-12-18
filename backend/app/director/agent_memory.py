@@ -133,6 +133,10 @@ async def select_memory(
     # Reading the source thread for display or saving a skill never imports ancestors.
     if preference_only is not None:
         return local
+    from app.director.memory_promotions import filter_inherited, promoted_source_ids
+    promoted_item_ids = await promoted_source_ids(
+        session, project_id=project.id, actor_id=actor_id,
+    )
     inherited: list[MemoryEntry] = []
     # A thread read shows only its own notes. Verify any foreign dependencies without
     # exposing the parent quotes in the thread read or counting them as local writes.
@@ -168,6 +172,9 @@ async def select_memory(
             )))
             skill_roots = {r for i in inherited if i.id in revoked for r in i.roots}
             inherited = [i for i in inherited if skill_roots.isdisjoint(i.roots)]
+
+    inherited, inherited_promoted = filter_inherited(local.entries, inherited)
+    promoted_item_ids = promoted_item_ids | inherited_promoted
 
     def applies(item: MemoryEntry) -> bool:
         if not focus:
@@ -219,7 +226,7 @@ async def select_memory(
     return replace(
         local, entries=visible, focus=focus, stale_entries=tuple(stale), stale_reasons=reasons,
         inherited_ids=frozenset(i.id for i in inherited if i.id in live),
-        hidden_turns=frozenset(hidden),
+        hidden_turns=frozenset(hidden), promoted_item_ids=promoted_item_ids,
     )
 
 

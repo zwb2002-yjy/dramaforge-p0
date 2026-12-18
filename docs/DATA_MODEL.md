@@ -2,7 +2,7 @@
 
 Status: current
 Date: 2026-12-03
-Alembic head: `0005_director_task_root`。现行安装链从 `0001_initial_schema` 的空库快照起步，依次增加历史全文检索、对话插话、个人创作技能和任务根引用。旧日期编号迁移链留在 Git 历史，不支持原地跨链升级。
+Alembic head: `0006_director_memory_promotions`。现行安装链从 `0001_initial_schema` 的空库快照起步，依次增加历史全文检索、对话插话、个人创作技能、任务根引用和记忆提升。旧日期编号迁移链留在 Git 历史，不支持原地跨链升级。
 
 `0001_initial_schema` 在线执行前检查 `public`、`app` 和 `director_runtime_checkpoints`：
 除 `alembic_version` 外已有表、视图、物化视图、序列或外部表时拒绝升级，要求空库。
@@ -10,6 +10,7 @@ Alembic head: `0005_director_task_root`。现行安装链从 `0001_initial_schem
 恢复备份。旧日期编号链上的数据库由 `scripts/upgrade_release.py` 的迁移头检查拒绝升级，
 须装入独立的空实例并保留原数据库与卷。
 `director_turns.task_root_message_id` 可空引用当前任务起始的用户原文；它不复制消息，不改写历史 Turn，删除来源消息后置空。转向判定为确定性规则，不调用模型。
+`director_threads.memory_promotions` 保存项目线程上按 actor 隔离的显式提升条目；条目仍是原话引文并引用原线程的 Turn/Invocation，不是正式制作事实，不新增平行记忆表。
 
 迁移及依赖链由 backend/alembic/versions 维护，不在本页复制历史阶段或过时数量。现用实例的已核版本见 EXECUTION_STATUS。
 （入口见 [CURRENT.md](CURRENT.md)）

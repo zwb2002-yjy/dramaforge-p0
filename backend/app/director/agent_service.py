@@ -50,6 +50,7 @@ from app.director.interjections import (
     require_interjection_scope,
 )
 from app.director.library_citations import visible_citations
+from app.director.memory_promotions import promote_memory, withdraw_promotion
 from app.director.model_calls import AgentModelCalls
 from app.director.personal_skill import (
     DirectorPersonalSkillRead,
@@ -333,12 +334,34 @@ class DirectorAgentService:
             scope_type=thread.scope_type, scope_entity_id=thread.scope_entity_id,
             model_resolution=None,
         )
-        if memory.message_id is None:
+        if memory.message_id is None and not memory.entries and not memory.stale_entries:
             return None
         return DirectorMemoryRead(
             items=memory.public_items(),
             forgotten_in_last_update=memory.forgotten_in_last_update,
         )
+
+    async def promote_thread_memory(
+        self, thread_id: UUID, item_id: str,
+    ) -> DirectorMemoryRead:
+        require_new_work()
+        async with self._sessions.transaction() as session:
+            project = await self._sessions.lock_project(session)
+            return await promote_memory(
+                session, project=project, actor_id=self.actor_id,
+                thread_id=thread_id, item_id=item_id,
+            )
+
+    async def withdraw_thread_memory_promotion(
+        self, thread_id: UUID, item_id: str,
+    ) -> DirectorMemoryRead:
+        require_new_work()
+        async with self._sessions.transaction() as session:
+            project = await self._sessions.lock_project(session)
+            return await withdraw_promotion(
+                session, project=project, actor_id=self.actor_id,
+                thread_id=thread_id, item_id=item_id,
+            )
 
     async def update_personal_creative_skill(
         self, *, expected_version: int, source: DirectorPersonalSkillSave | None = None,
