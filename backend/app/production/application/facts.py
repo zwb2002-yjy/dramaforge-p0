@@ -17,7 +17,7 @@ from app.contracts.production_facts import (
     FlowExecutionObservation,
 )
 from app.execution.models import Artifact, NodeRun, ProviderOperation
-from app.production.models import GraphVersion, ProductionGraph
+from app.production.models import ExperimentBranch, GraphVersion, ProductionGraph
 from app.shared.errors import ValidationAppError
 
 
@@ -131,6 +131,23 @@ class ProductionFacts:
             "command_key": run.idempotency_key, "shot_version": plan.get("expected_shot_version"),
             "model_resolution": snapshot.get("execution_model_resolution") or {},
         })
+
+    async def lock_experiment_ids_for_shots(
+        self, project_id: UUID, shot_ids: list[UUID],
+    ) -> list[UUID]:
+        """Read exact branch membership under the caller's scene-change locks."""
+        require_project_scope(self._session, project_id)
+        return list(
+            await self._session.scalars(
+                select(ExperimentBranch.id)
+                .where(
+                    ExperimentBranch.project_id == project_id,
+                    ExperimentBranch.source_shot_id.in_(shot_ids),
+                )
+                .order_by(ExperimentBranch.id)
+                .with_for_update()
+            )
+        )
 
     async def executions(
         self, *, project_id: UUID, shot_id: UUID, run_ids: tuple[UUID, ...],

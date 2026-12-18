@@ -53,11 +53,6 @@
       "reason": "Post-merge boundary debt. Pass verified source or model evidence through a neutral contract."
     },
     {
-      "from": "app.assets.scene_service",
-      "to": "app.production.models",
-      "reason": "ARCHITECTURE_MAPPING 搂4.13: Scene impact reports read ExperimentBranch membership. Remove through a typed impact/facts query preserving project filtering and confirmation."
-    },
-    {
       "from": "app.assets.source_use",
       "to": "app.director.story_media_sources",
       "reason": "Post-merge boundary debt. Pass verified source or model evidence through a neutral contract."

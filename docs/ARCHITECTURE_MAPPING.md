@@ -109,10 +109,12 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
     receipt、facts 或 ORM；reconcile 已由 Worker 注入既有只读 ExecutionTrackingFact 查询。
     其余应由 typed application/fact ports 收敛，保留单次授权、
     同锁计划复核、显式 Apply、事务与恢复；不能另建 Director 生产事实库。
-13. **领域应用服务读取生产事实**：`assets/from_artifact_service → execution.models`、
-    `assets/scene_service → production.models`、`editing/timeline_builder → execution.models`
-    分别验证 Artifact、读取影响的 ExperimentBranch、读取 Formal 媒体。需明确应用/事实
-    查询边界，保留归属、可用性、幂等和 Editing 不改写生产事实的约束，不能放宽 domain 方向。
+13. **领域应用服务读取生产事实（部分收敛）**：场景结构服务经 API 在同一事务注入
+    `ProductionFacts.lock_experiment_ids_for_shots`，移除对 Production ORM 的直接依赖；
+    仍按项目及被移动镜头锁定实验身份，用同一影响数据重验确认指纹。
+    `assets/from_artifact_service → execution.models`、`editing/timeline_builder → execution.models`
+    分别验证 Artifact、读取 Formal 媒体。其查询边界仍需收敛，保留归属、可用性、幂等和
+    Editing 不改写生产事实的约束，不能放宽 domain 方向。
 
 上述是物理包中的真实差距。Backend API / Worker 标签拆分仅纠正入站分类，未扩大 import
 允许集，也不能证明应用职责已全部分离。`api/v1/maintenance.py` 的 `/worker/tick` 仍是

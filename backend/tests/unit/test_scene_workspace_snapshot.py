@@ -12,6 +12,7 @@ from app.assets.models import Asset, AssetVersion, Episode, Scene, Shot
 from app.assets.scene_service import SceneStructureService
 from app.director.turn_service import DirectorTurnService
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
+from app.production.application.facts import ProductionFacts
 from app.production.models import ProductionGraph, ShotReferenceBinding
 from app.production.service import GraphService
 from app.shared.base import Base
@@ -215,7 +216,9 @@ async def test_scene_copy_is_an_independent_editable_draft(session: AsyncSession
     shot.formal_keyframe_artifact_id = artifact_id
     shot.status = "completed"
     await session.flush()
-    copy = await SceneStructureService(session).copy(
+    copy = await SceneStructureService(
+        session, lock_experiment_ids=ProductionFacts(session).lock_experiment_ids_for_shots,
+    ).copy(
         project_id=project.id, scene_id=scene.id, actor=user
     )
     duplicate = (await session.scalars(select(Shot).where(Shot.scene_id == copy.id))).one()

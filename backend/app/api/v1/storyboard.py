@@ -104,6 +104,7 @@ from app.director.story_expression_read import read_applied_story_expressions
 from app.director.story_generation import StoryGenerationRequest, StoryGenerationService
 from app.director.story_proposal import create_story_proposal
 from app.production.application.events import append_delivery_facts_changed
+from app.production.application.facts import ProductionFacts
 from app.production.asset_commands import (
     AssetExecutionRead,
     list_asset_executions,
@@ -915,6 +916,12 @@ async def get_scene_workspace(
     return SceneWorkspaceRead.model_validate(workspace)
 
 
+def _scene_structure_service(session: SessionDep) -> SceneStructureService:
+    return SceneStructureService(
+        session, lock_experiment_ids=ProductionFacts(session).lock_experiment_ids_for_shots,
+    )
+
+
 @router.post(
     "/projects/{project_id}/scenes/{scene_id}/reorder-preview",
     response_model=SceneOperationPreviewRead,
@@ -922,7 +929,7 @@ async def get_scene_workspace(
 async def reorder_scene_preview(
     project_id: UUID, scene_id: UUID, body: SceneReorderBody, user: CurrentUser, session: SessionDep
 ) -> SceneOperationPreviewRead:
-    preview = await SceneStructureService(session).preview(
+    preview = await _scene_structure_service(session).preview(
         project_id=project_id,
         scene_id=scene_id,
         actor=user,
@@ -945,7 +952,7 @@ async def reorder_scene(
     session: SessionDep,
     _csrf: CsrfDep,
 ) -> SceneActionRead:
-    scene = await SceneStructureService(session).reorder(
+    scene = await _scene_structure_service(session).reorder(
         project_id=project_id,
         scene_id=scene_id,
         actor=user,
@@ -969,7 +976,7 @@ async def copy_scene(
     session: SessionDep,
     _csrf: CsrfDep,
 ) -> SceneActionRead:
-    scene = await SceneStructureService(session).copy(
+    scene = await _scene_structure_service(session).copy(
         project_id=project_id, scene_id=scene_id, actor=user
     )
     await session.commit()
@@ -987,7 +994,7 @@ async def split_scene_preview(
     user: CurrentUser,
     session: SessionDep,
 ) -> SceneOperationPreviewRead:
-    preview = await SceneStructureService(session).preview(
+    preview = await _scene_structure_service(session).preview(
         project_id=project_id,
         scene_id=scene_id,
         actor=user,
@@ -1010,7 +1017,7 @@ async def split_scene(
     session: SessionDep,
     _csrf: CsrfDep,
 ) -> SceneActionRead:
-    scene = await SceneStructureService(session).split(
+    scene = await _scene_structure_service(session).split(
         project_id=project_id,
         scene_id=scene_id,
         actor=user,
@@ -1035,7 +1042,7 @@ async def merge_scene_preview(
     user: CurrentUser,
     session: SessionDep,
 ) -> SceneOperationPreviewRead:
-    preview = await SceneStructureService(session).preview(
+    preview = await _scene_structure_service(session).preview(
         project_id=project_id,
         scene_id=scene_id,
         operation="merge",
@@ -1058,7 +1065,7 @@ async def merge_scene(
     session: SessionDep,
     _csrf: CsrfDep,
 ) -> SceneActionRead:
-    scene, history_id = await SceneStructureService(session).merge(
+    scene, history_id = await _scene_structure_service(session).merge(
         project_id=project_id,
         scene_id=scene_id,
         target_scene_id=body.target_scene_id,

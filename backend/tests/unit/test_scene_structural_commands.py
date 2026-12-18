@@ -6,6 +6,7 @@ import asyncio
 from uuid import UUID, uuid4
 
 from app.events.models import EventLog, OutboxEvent
+from app.production.models import ExperimentBranch
 from app.shared.db import get_session
 from app.shared.security import CSRF_HEADER
 from app.shared.story_provenance import (
@@ -211,6 +212,62 @@ def test_scene_split_preview_then_split(client: TestClient) -> None:
         "target": {"kind": "scene", "id": split.json()["id"],
                    "version": workspace["scene"]["version"]},
     }
+
+
+def test_scene_split_requires_confirmation_of_current_moved_experiments(client: TestClient) -> None:
+    project_id, scene, _ = _project_with_two_scenes(client)
+    root = f"/api/v1/projects/{project_id}"
+    base = f"{root}/scenes/{scene}"
+    before = client.get(f"{base}/workspace").json()
+    shots = {row["shot_number"]: UUID(row["id"]) for row in before["shots"]}
+    actor_id = UUID(client.get("/api/v1/auth/me").json()["id"])
+    headers = {CSRF_HEADER: _csrf(client)}
+    unaffected = uuid4()
+    added, original = sorted((uuid4(), uuid4()))
+
+    async def add_experiments(*assignments: tuple[UUID, UUID]) -> None:
+        async for session in client.app.dependency_overrides[get_session]():
+            session.add_all([
+                ExperimentBranch(
+                    id=branch, project_id=UUID(project_id), source_shot_id=shot,
+                    created_by=actor_id, idempotency_key=str(branch), name="Synthetic experiment",
+                )
+                for branch, shot in assignments
+            ])
+            await session.commit()
+            return
+        raise AssertionError("session unavailable")
+
+    def preview(expected: list[UUID]) -> str:
+        response = client.post(f"{base}/split-preview", json={"at_shot_number": 2})
+        assert response.status_code == 200, response.text
+        affected = response.json()["affected"]
+        assert affected["shot_ids"] == [str(shots[2])]
+        assert affected["experiment_ids"] == [str(branch) for branch in expected]
+        assert affected["experiment_count"] == len(expected)
+        return str(response.json()["preview_fingerprint"])
+
+    def confirm(fingerprint: str):
+        return client.post(
+            f"{base}/split", json={"at_shot_number": 2, "preview_fingerprint": fingerprint},
+            headers=headers,
+        )
+
+    asyncio.run(add_experiments((unaffected, shots[1]), (original, shots[2])))
+    old = preview([original])
+    asyncio.run(add_experiments((added, shots[2])))
+    stale = confirm(old)
+    assert stale.status_code == 409 and stale.json()["details"]["code"] == "SCENE_PREVIEW_STALE"
+    assert client.get(f"{base}/workspace").json()["shots"] == before["shots"]
+    assert _story_derivations(client, project_id) == {}
+    refreshed = preview([added, original])
+    assert refreshed != old
+    split = confirm(refreshed)
+    assert split.status_code == 201, split.text
+    split_id = split.json()["id"]
+    moved = client.get(f"{root}/scenes/{split_id}/workspace").json()["shots"]
+    assert [shot["id"] for shot in moved] == [str(shots[2])]
+    assert _story_derivations(client, project_id)[split_id].operation == "scene_split"
 
 
 def test_scene_merge_preview_then_merge(client: TestClient) -> None:
