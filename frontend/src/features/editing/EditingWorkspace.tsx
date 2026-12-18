@@ -267,14 +267,20 @@ export function EditingWorkspace({
   const inspectorClips = draft?.clips.map((clip, index) => {
     const isProjectAsset = isAssetSource(clip, "source");
     const isPublic = Boolean(publicSourceKey(clip.source));
+    const visual = assetCutMedia(projectId, sessionId, clip, "source", projectSources);
     return {
       clip,
       media: {
         isProjectAsset,
         label: `${isProjectAsset || isPublic ? "片段" : "镜头"} ${index + 1}`,
         still:
-          assetCutMedia(projectId, sessionId, clip, "source", projectSources)?.kind === "image" ||
+          visual?.kind === "image" ||
           (isPublic && publicVisualKind(clip, publicDraftKinds) !== "video"),
+        canRetainSourceAudio:
+          isProjectAsset &&
+          isJsonObject(clip.source) &&
+          typeof clip.source.asset_version_reference_id === "string" &&
+          visual?.kind === "video",
         audio: assetCutMedia(projectId, sessionId, clip, "audio_source", projectSources),
       },
     };
@@ -773,13 +779,13 @@ export function EditingWorkspace({
                             </Field>
                           )}
                           <Field>
-                            配音音量
+                            {clip.retain_source_audio === true ? "原声音量" : "配音音量"}
                             <Input
                               type="number"
                               min="0"
                               max="1"
                               step="0.01"
-                              aria-label={`${media.label} 配音音量`}
+                              aria-label={`${media.label} ${clip.retain_source_audio === true ? "原声音量" : "配音音量"}`}
                               data-testid={`clip-audio-volume-${index}`}
                               value={editableValue(clip, "audio_volume", "1")}
                               onChange={(event) =>
@@ -816,6 +822,22 @@ export function EditingWorkspace({
                             assetPreviewUrl={media.audio?.url}
                             allowMute
                             muted={clip.muted === true}
+                            retainSourceAudio={clip.retain_source_audio === true}
+                            onRetainSourceAudio={
+                              media.canRetainSourceAudio
+                                ? () => {
+                                    const next: EditableClip = {
+                                      ...clip,
+                                      audio_id: null,
+                                      muted: false,
+                                      retain_source_audio: true,
+                                    };
+                                    delete next.audio_source;
+                                    delete next.audio_selection_snapshot;
+                                    timeline.replaceClip(index, next);
+                                  }
+                                : undefined
+                            }
                             onChange={(artifactId, muted) => {
                               const next: EditableClip = {
                                 ...clip,
@@ -824,6 +846,7 @@ export function EditingWorkspace({
                               };
                               delete next.audio_source;
                               delete next.audio_selection_snapshot;
+                              delete next.retain_source_audio;
                               timeline.replaceClip(index, next);
                             }}
                           />

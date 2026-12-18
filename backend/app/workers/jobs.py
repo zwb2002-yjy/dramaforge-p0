@@ -72,6 +72,7 @@ def _worker_failure_code(exc: Exception) -> str:
             "PLANNED_SUBMISSION_LIMIT_REACHED",
             "PLANNED_TIMELINE_STALE",
             "COMPLETE_FILM_AWAITING_TECHNICAL_REVIEW",
+            "EDIT_SOURCE_AUDIO_UNAVAILABLE",
             "RECOVERY_ORIGINAL_OPERATION_MISMATCH",
         }:
             return detail

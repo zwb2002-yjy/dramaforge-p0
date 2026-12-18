@@ -316,6 +316,84 @@ def test_editing_voice_fit_is_an_exact_read_only_draft_preview(
         _run(factory, assert_no_creation())
 
 
+def test_private_video_original_sound_is_an_explicit_clip_choice_over_http(api) -> None:
+    from app.assets.source_use import SourceUseService
+    from tests.unit.test_editing_timeline_schema import _adopted_version
+
+    client, factory = api
+    _register(client)
+    project_id = _create_project(client, name="Original audio HTTP")
+    headers = {CSRF_HEADER: _csrf(client)}
+    prefix = f"/api/v1/projects/{project_id}/edit-sessions"
+    created = client.post(prefix, json={}, headers=headers)
+    assert created.status_code == 201, created.text
+    path = f"{prefix}/{created.json()['id']}"
+
+    async def scenario(*, revoke: UUID | None = None):
+        async with factory() as db:
+            project = await db.get(Project, UUID(project_id))
+            assert project is not None
+            workspace = await db.get(Workspace, project.workspace_id)
+            assert workspace is not None
+            owner = await db.get(User, workspace.owner_user_id)
+            assert owner is not None
+            if revoke is not None:
+                declarations = SourceUseService(db, actor=owner, project=project)
+                subject = await declarations.find_subject(artifact_id=revoke)
+                assert subject is not None
+                await declarations.declare(
+                    artifact_id=revoke, allowed_uses=[], statement="Local fixture withdrew source",
+                    state="revoked", expected_version=subject.version,
+                    request_key="withdraw-original-source",
+                )
+                await db.commit()
+                return None
+            asset, version, media, member = await _adopted_version(db, project=project, user=owner)
+            await db.commit()
+            return media.id, {
+                "kind": "asset_version",
+                "asset_id": str(asset.id),
+                "asset_version_id": str(version.id),
+                "asset_version_reference_id": str(member.id),
+            }
+
+    artifact_id, source = _run(factory, scenario())
+    clip = {"id": "original", "order": 1, "duration_seconds": 2, "source": source}
+    payload = {
+        "timeline": {"schema_version": 2, "clips": [clip], "metadata": {}},
+        "expected_session_version": 1,
+    }
+    plain = client.post(path + "/preview-plan", json=payload, headers=headers)
+    assert plain.status_code == 200, plain.text
+    assert "retain_source_audio" not in plain.json()["clips"][0]
+
+    clip["retain_source_audio"] = True
+    preview = client.post(path + "/preview-plan", json=payload, headers=headers)
+    assert preview.status_code == 200, preview.text
+    instruction = preview.json()["clips"][0]
+    assert instruction["retain_source_audio"] is True
+    assert instruction["audio_artifact_id"] is None
+    assert instruction["video_artifact_id"] == str(artifact_id)
+    assert client.get(path).json() == created.json()
+
+    clip["muted"] = True
+    invalid = client.patch(path + "/timeline", json=payload, headers=headers)
+    assert invalid.status_code == 422
+    assert invalid.json()["details"]["code"] == "EDIT_SOURCE_AUDIO_CONFLICT"
+    del clip["muted"]
+    saved = client.patch(path + "/timeline", json=payload, headers=headers)
+    assert saved.status_code == 200, saved.text
+    loaded = client.get(path).json()
+    assert loaded["version"] == saved.json()["version"]
+    assert loaded["timeline"] == saved.json()["timeline"]
+    assert loaded["timeline"]["clips"][0]["retain_source_audio"] is True
+    _run(factory, scenario(revoke=artifact_id))
+    payload["expected_session_version"] = saved.json()["version"]
+    blocked = client.post(path + "/preview-plan", json=payload, headers=headers)
+    assert blocked.status_code == 422
+    assert blocked.json()["details"]["code"] == "SOURCE_USE_BLOCKED"
+    assert client.get(path).json() == loaded
+
 def test_preview_marks_unavailable_voice_crossfade_and_music_without_preparing(api) -> None:
     client, factory = api
     _register(client)

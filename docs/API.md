@@ -330,7 +330,14 @@ evidence, never an approval.
   does not judge spoken content, emotion, or audiovisual synchrony.
   `audio_volume` defaults to 1 when absent; Save, preview and render validate
   its finite 0–1 range and a boolean `muted`. Source video audio is replaced by
-  selected/default voice or silence, as in Final Film rendering.
+  selected/default voice or silence unless the editor explicitly sets `retain_source_audio: true`
+  on a schema 2 clip pointing to a fixed, already adopted private video member. This choice
+  is mutually exclusive with silence or a separate clip audio source. Preview uses the
+  qualified video directly, not a separate audio asset. Local exports verify the same
+  frozen version, hash and source use and retain its one embedded audio stream on the
+  same trim, speed and transition clock as the picture. Missing or multiple streams
+  require an explicit different choice; preview does not infer source track count.
+  Older clips and render snapshots without the flag preserve their original behavior.
 - Authenticated Artifact content supports single HTTP byte ranges (206 and
   `Content-Range`) for native seek; invalid ranges return 416. Project ownership
   is checked before delivery. MinIO uses native offset/length reads and a
@@ -1905,7 +1912,9 @@ public分支要求当前消费项目固定Link及源已采用版本可用。元�
 Shot对白/声音输入在当前保存的选用快照中明确冻结；准备旧剪辑时不偷偷读取新对白替换音轨，
 更新源、字幕与声音分别按用户选择保存。字幕改动本身不授权重新配音。
 Editing只写会话草稿/Save；原AssetVersion/Artifact/NodeRun/Shot Formal均不改挂。
-prepare-preview不为资产Clip自动生成配音；只消费用户已选音轨或明确原声/静音，缺失旁白先单独预览/授权制作。
+prepare-preview不为资产Clip自动生成配音；只消费用户已选独立音轨/静音，或显式保留固定项目视频的内嵌原声。
+原声仅支持所选视频的唯一内嵌音轨，与独立配音、静音互斥，不创建额外音频产物；无音轨或多音轨时导出提示人工选择。
+缺失旁白先单独预览/授权制作；不将源视频音频发送给模型。
 render通过同一引用资格端口取得本地临时媒体并按保存版本合成，最终输出是消费项目的新Artifact/Export，
 其artifact_source_uses保留实际公共/知识/原件限制；临时读取不是创建一份假的源Artifact。
 源资格撤销后新预览/渲染/导出受限，已有交付事实保留；未知原任务不因素材变动再Create。

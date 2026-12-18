@@ -307,6 +307,68 @@ async def _adopted_version(session: AsyncSession, *, project: Project, user: Use
     return asset, version, media, reference
 
 
+@pytest.mark.parametrize("scenario", ["formal", "still", "mute", "replacement_voice", "revoked"])
+async def test_original_video_sound_does_not_bypass_private_selection_or_mix_a_second_voice(
+    session: AsyncSession, scenario: str,
+) -> None:
+    from app.assets.source_use import SourceUseService
+    from app.production.final_film import preview_timeline
+
+    project, user, shot, formal = await _shot(session)
+    assert formal is not None
+    asset, version, media, member = await _adopted_version(session, project=project, user=user)
+    adapter = EditingAdapter(session)
+    row = await adapter.create_session(
+        project_id=project.id, user_id=user.id, name="Original sound",
+    )
+    clip = _clip(shot, formal)
+    if scenario != "formal":
+        clip["source"] = {
+            "kind": "asset_version", "asset_id": str(asset.id), "asset_version_id": str(version.id),
+            "asset_version_reference_id": str(member.id),
+        }
+    clip["retain_source_audio"] = True
+    if scenario == "still":
+        media.artifact_type, media.mime_type = "image", "image/png"
+        await session.flush()
+    elif scenario == "mute":
+        clip["muted"] = True
+    elif scenario == "replacement_voice":
+        # Exclusivity also applies to typed audio; the declaration of the
+        # separate track could not affect original-source eligibility.
+        clip["audio_source"] = dict(clip["source"])
+    draft = {"schema_version": 2, "clips": [clip], "metadata": {}}
+    if scenario != "revoked":
+        with pytest.raises(ValidationAppError) as blocked:
+            await adapter.save_timeline(
+                project_id=project.id, session_id=row.id, timeline=draft,
+                expected_session_version=1,
+            )
+        assert blocked.value.details["code"] == "EDIT_SOURCE_AUDIO_CONFLICT"
+        assert row.version == 1
+        return
+
+    saved = await adapter.save_timeline(
+        project_id=project.id, session_id=row.id, timeline=draft, expected_session_version=1,
+    )
+    declarations = SourceUseService(session, actor=user, project=project)
+    subject = await declarations.find_subject(artifact_id=media.id)
+    assert subject is not None
+    await declarations.declare(
+        artifact_id=media.id, allowed_uses=[], state="revoked", statement="Withdrawn",
+        request_key="original-sound-revoked", expected_version=subject.version,
+    )
+    with pytest.raises(ValidationAppError) as revoked:
+        await preview_timeline(
+            session, project_id=project.id, edit_session_id=row.id,
+            expected_timeline_version=saved.version, draft_timeline=saved.timeline,
+        )
+    assert revoked.value.details["code"] == "SOURCE_USE_BLOCKED"
+    assert (await adapter.load_timeline(project_id=project.id, session_id=row.id)).timeline[
+        "clips"
+    ][0]["retain_source_audio"] is True
+
+
 @pytest.mark.asyncio
 async def test_adopted_asset_version_clip_is_verified_and_snapshotted(
     session: AsyncSession,

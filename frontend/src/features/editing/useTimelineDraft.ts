@@ -219,10 +219,12 @@ export function useTimelineDraft(
               muted: false,
             };
             delete next.audio_selection_snapshot;
+            delete next.retain_source_audio;
             return next;
           }
           const next: EditableClip = { ...clip, source };
           delete next.selection_snapshot;
+          delete next.retain_source_audio;
           if (mediaKind === "image")
             return {
               ...next,

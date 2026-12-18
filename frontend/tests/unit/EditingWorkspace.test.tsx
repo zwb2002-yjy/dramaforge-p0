@@ -768,6 +768,63 @@ describe("EditingWorkspace", () => {
     });
   });
 
+  it("explicitly keeps the selected private video's own audio, not a second voice", async () => {
+    const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+    const source = {
+      kind: "asset_version",
+      asset_id: "local-video",
+      asset_version_id: "saved-version",
+      asset_version_reference_id: "adopted-member",
+    };
+    const clip = {
+      id: "clip-1",
+      order: 1,
+      duration_seconds: 3,
+      subtitle: "Hello",
+      source,
+      audio_id: "existing-voice",
+      selection_snapshot: {
+        media_kind: "video",
+        artifact_id: "saved-picture-id",
+        artifact_hash: "a".repeat(64),
+        identity: source,
+      },
+    };
+    const initial = { schema_version: 2, clips: [clip], metadata: {} };
+    const withOriginal = { ...clip, audio_id: null, muted: false, retain_source_audio: true };
+    mockEditingFetch((input, init) => {
+      const url = String(input);
+      calls.push({
+        method: init?.method ?? "GET",
+        url,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      if (url.endsWith(`/edit-sessions/${SESSION_ID}`)) return json(persistedSession(initial));
+      if (url.endsWith("/auth/csrf")) return json({ csrf_token: "csrf-save-source-audio" });
+      if (url.endsWith("/timeline"))
+        return json(persistedSession({ ...initial, clips: [withOriginal] }, 2));
+      return json({});
+    });
+    renderPersistedSession();
+    const audio = await screen.findByTestId("clip-audio-0");
+    await selectValue(audio, "__source_audio__");
+    expectSelectValue(audio, "__source_audio__");
+    expect(screen.getByTestId("edit-session-dirty")).toHaveTextContent("未保存");
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+    fireEvent.click(screen.getByTestId("save-edit-timeline"));
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({
+        expected_session_version: 1,
+        timeline: { ...initial, clips: [withOriginal] },
+      }),
+    );
+    await waitFor(() => expect(screen.getByTestId("save-edit-timeline")).toBeDisabled());
+    fireEvent.click(screen.getByRole("checkbox", { name: "静音原声" }));
+    expectSelectValue(audio, "__muted__");
+    expect(screen.getByTestId("edit-session-dirty")).toHaveTextContent("未保存");
+    expect(calls.filter((call) => call.method === "PATCH")).toHaveLength(1);
+  });
+
   it("saves only clips and metadata, then resets clean baseline from server response", async () => {
     const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
     const serverResponse = persistedSession({

@@ -121,6 +121,31 @@ it("does not apply a stale fit, or extend beyond an actual source", async () => 
   expect(onUpdateClip).not.toHaveBeenCalled();
 });
 
+it.each([false, true])(
+  "plays embedded sound only from the explicit preview instruction (retain=%s)",
+  async (retain) => {
+    vi.mocked(previewEditTimeline).mockResolvedValue({
+      ...plan,
+      clips: [
+        {
+          ...plan.clips[0],
+          audio_state: "none",
+          audio_volume: 0.37,
+          ...(retain && { retain_source_audio: true }),
+        },
+      ],
+    });
+    render(<EditingPreviewWorkspace {...props} draft={draft} />);
+    compile();
+    const video = await screen.findByLabelText<HTMLVideoElement>("剪辑预览视频");
+    Object.defineProperty(video, "readyState", { value: 4 });
+    fireEvent.loadedMetadata(video);
+    expect(video.muted).toBe(!retain);
+    expect(video.volume).toBe(retain ? 0.37 : 1);
+    expect(screen.getByTestId("editing-composition-player").querySelector("audio")).toBeNull();
+  },
+);
+
 it("checks a saved public visual type before opening its fixed source preview", async () => {
   const fixed = {
     kind: "public_material",

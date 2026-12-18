@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import math
+import subprocess
+from array import array
+from decimal import Decimal
 from hashlib import sha256
+from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -10,7 +16,7 @@ from app.config import get_settings
 from app.delivery.models import Export
 from app.editing.adapter import EditingAdapter
 from app.events.models import EventLog
-from app.execution.models import Artifact, NodeRun
+from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.edit_session_render import (
     create_edit_session_render,
     execute_edit_session_render,
@@ -22,7 +28,7 @@ from app.storage.minio_store import reset_object_store_for_tests
 from app.workers.render_context import resolve_manual_render_context
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests.unit.test_editing_timeline_schema import _clip, _shot
+from tests.unit.test_editing_timeline_schema import _adopted_version, _clip, _shot
 
 MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isomclip-payload"
 
@@ -126,6 +132,193 @@ async def test_render_freezes_the_version_and_delivers_mp4_and_srt(
     assert notice.payload["notice"] == {
         "kind": "delivery_facts_changed", "project_id": str(project.id),
     }
+
+
+def _decode_waveform(video: Path) -> array:
+    pcm = subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-v", "error", "-i", str(video), "-map", "0:a:0",
+            "-f", "s16le", "-ac", "1", "-ar", "16000", "-",
+        ],
+        capture_output=True, check=True, timeout=30,
+    )
+    return array("h", pcm.stdout)
+
+
+def _original_tone_amplitude(signal: array) -> float:
+    angle = math.tau * 701 / 16000
+    return 2 * math.hypot(
+        sum(sample * math.cos(index * angle) for index, sample in enumerate(signal)),
+        sum(sample * math.sin(index * angle) for index, sample in enumerate(signal)),
+    ) / len(signal)
+
+
+@pytest.mark.parametrize(("writer", "retain"), [
+    ("manual", False), ("manual", True), ("final_film", True),
+])
+async def test_opted_in_private_video_delivers_real_original_sound(
+    session: AsyncSession, tmp_path, monkeypatch: pytest.MonkeyPatch, writer: str, retain: bool,
+) -> None:
+    from app.api.schemas.review_editing import EditTimelineUpdateRequest
+    from app.api.v1.review_editing import get_timeline_preview_plan
+    from app.production.delivery_graph import FINAL_FILM_NODE
+    from app.production.final_film import (
+        execute_final_film_node_run,
+        queue_final_film_render,
+    )
+    from tests.fixtures.final_film_seed import _fake_enqueue
+
+    monkeypatch.setattr(
+        "app.runtime.scheduler.NodeRunScheduler.enqueue_node_run_only", _fake_enqueue,
+    )
+    monkeypatch.setattr(
+        "app.production.timeline_renderer.get_settings",
+        lambda: SimpleNamespace(app_env="production"),
+    )
+    source = tmp_path / "tone-source.mp4"
+    # A generated local test tone, not a real media or Provider request. Presence
+    # of a stream alone is insufficient: silent legacy renders also have AAC.
+    subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi",
+            "-i", "color=c=blue:s=160x96:r=24:d=1.2",
+            "-f", "lavfi", "-i", "sine=frequency=701:sample_rate=48000:duration=1.2",
+            "-c:v", "libx264", "-c:a", "aac", "-threads", "1", "-shortest", str(source),
+        ],
+        check=True, timeout=30,
+    )
+    project, user, shot, _ = await _shot(session, formal=False)
+    asset, version, picture, member = await _adopted_version(session, project=project, user=user)
+    store = reset_object_store_for_tests()
+    stored = await store.put_bytes(
+        object_key=f"obj/{uuid4().hex}", data=source.read_bytes(), mime_type="video/mp4",
+    )
+    picture.object_key = stored.object_key
+    picture.content_hash = stored.content_hash
+    picture.byte_size = stored.byte_size
+    picture.duration_seconds = Decimal("1.200")
+    await session.flush()
+    adapter = EditingAdapter(session)
+    row = await adapter.create_session(project_id=project.id, user_id=user.id, name="Audio choice")
+    draft = {
+        "schema_version": 2,
+        "clips": [
+            {
+                **_clip(shot, picture),
+                "source": {
+                    "kind": "asset_version",
+                    "asset_id": str(asset.id),
+                    "asset_version_id": str(version.id),
+                    "asset_version_reference_id": str(member.id),
+                },
+                "source_in_seconds": 0.2, "source_out_seconds": 0.9, "duration_seconds": 0.7,
+                "subtitle": "The cut", "audio_volume": 0.7,
+                **({"retain_source_audio": True} if retain else {}),
+            },
+        ],
+        "metadata": {},
+    }
+    body = EditTimelineUpdateRequest.model_validate(
+        {"timeline": draft, "expected_session_version": 1}
+    )
+    preview = await get_timeline_preview_plan(project.id, row.id, body, user, session, None)
+    assert row.version == 1
+    assert preview.clips[0].video_artifact_id == picture.id
+    assert preview.clips[0].audio_artifact_id is None
+    assert preview.clips[0].retain_source_audio is (True if retain else None)
+    assert preview.clips[0].source_in_ms == 200 and preview.clips[0].end_ms == 700
+
+    saved = await adapter.save_timeline(
+        project_id=project.id, session_id=row.id, timeline=draft, expected_session_version=1,
+    )
+    await session.commit()
+    if writer == "manual":
+        exported, _ = await SessionExports(session).create_session_export(
+            project_id=project.id, session_id=saved.id, requested_by=user.id, format="mp4",
+            idempotency_key=f"export-source-audio-{uuid4()}",
+        )
+        run = await create_edit_session_render(
+            session, project_id=project.id, session_id=saved.id, export_id=exported.id,
+            actor_id=user.id, resolve_context=resolve_manual_render_context,
+        )
+        assert run.input_snapshot["instructions"][0].get("retain_source_audio") is (
+            True if retain else None
+        )
+        assert run.input_snapshot["instructions"][0]["audio_artifact_id"] is None
+        node_key, execute = "edit_session_render", execute_edit_session_render
+    else:
+        job = await queue_final_film_render(
+            session, project_id=project.id, edit_session_id=saved.id, actor_id=user.id,
+            expected_timeline_version=saved.version, idempotency_key=f"film-source-audio-{uuid4()}",
+            name="Original audio", resolve_context=resolve_manual_render_context,
+        )
+        run = await session.get(NodeRun, job.node_run_id)
+        assert run is not None
+        assert run.input_snapshot["timeline"]["clips"][0]["retain_source_audio"] is True
+        run.status = "running"
+        node_key, execute = FINAL_FILM_NODE, execute_final_film_node_run
+    assert run.input_snapshot["source_hashes"] == {str(picture.id): picture.content_hash}
+    assert run.input_snapshot["private_source_grants"][0]["selection"]["artifact_id"] == str(
+        picture.id
+    )
+    await session.commit()
+    materialized = await GraphService(session).materialize_definition(
+        version_id=run.graph_version_id
+    )
+    result = await execute(session, run=run, node=materialized.nodes[node_key], obj_store=store)
+    await session.commit()
+    media = await session.get(Artifact, result.artifact_id)
+    assert media is not None
+    subtitles = await session.scalar(select(Artifact).where(
+        Artifact.produced_by_run_id == run.id, Artifact.artifact_type == "subtitle",
+    ))
+    assert subtitles is not None
+    assert await store.get_bytes(object_key=subtitles.object_key) == (
+        b"1\n00:00:00,000 --> 00:00:00,700\nThe cut\n"
+    )
+    operation = await session.scalar(
+        select(ProviderOperation).where(ProviderOperation.node_run_id == run.id)
+    )
+    assert operation is not None and operation.actual_provider == "local_ffmpeg"
+    delivered = tmp_path / "delivered.mp4"
+    delivered.write_bytes(await store.get_bytes(object_key=media.object_key))
+    signal = _decode_waveform(delivered)
+    assert len(signal) / 16000 == pytest.approx(0.7, abs=0.1)
+    peak = max(abs(sample) for sample in signal)
+    amplitude = _original_tone_amplitude(signal)
+    rms = math.sqrt(sum(sample * sample for sample in signal) / len(signal))
+    mean = sum(signal) / len(signal)
+    centered_rms = math.sqrt(sum((sample - mean) ** 2 for sample in signal) / len(signal))
+    if retain:
+        assert peak > 700
+        assert amplitude > 500 and rms > 250
+    else:
+        from app.production.timeline_renderer import TimelineRenderClip, render_timeline
+
+        # AAC may have a small nonzero noise floor. Compare the entire decoded
+        # result with a silent control, and prove the source's known tone is absent.
+        bare_picture = tmp_path / "no-source-audio.mp4"
+        subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-v", "error", "-i", str(source),
+                "-map", "0:v:0", "-c:v", "copy", "-an", str(bare_picture),
+            ],
+            check=True, timeout=30,
+        )
+        control = await render_timeline(
+            [TimelineRenderClip(
+                **run.input_snapshot["instructions"][0], video_path=bare_picture,
+            )],
+            lineage=run.input_snapshot["timeline_hash"],
+            output_path=tmp_path / "silent-control.mp4",
+            normalize_visual=True, local_inputs=True,
+        )
+        assert signal == _decode_waveform(control.output_path)
+        assert amplitude < 1
+    print(
+        f"{writer}, retain={retain}: peak {peak}; RMS {rms:.1f}; "
+        f"DC-removed RMS {centered_rms:.1f}; 701 Hz {amplitude:.2f}"
+    )
 
 
 async def test_manual_render_inherits_plan_context_after_a_later_edit(

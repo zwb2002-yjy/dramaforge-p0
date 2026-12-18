@@ -25,6 +25,7 @@ class TimelineClipInstructions:
     source_out_seconds: float | None = None
     audio_volume: float = 1.0
     visual_media_kind: Literal["video", "image"] = "video"
+    retain_source_audio: bool = False
 
 
 class TimedClip(Protocol):

@@ -15630,6 +15630,8 @@ export interface components {
             audio_state: "available" | "muted" | "none" | "unavailable";
             /** Audio Volume */
             audio_volume: number;
+            /** Retain Source Audio */
+            retain_source_audio?: boolean | null;
         };
         /** TimelinePreviewRead */
         TimelinePreviewRead: {
