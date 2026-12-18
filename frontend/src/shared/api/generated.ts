@@ -618,6 +618,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/director/threads/{thread_id}/memory/{item_id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Promote Director Thread Memory */
+        post: operations["promote_director_thread_memory_api_v1_projects__project_id__director_threads__thread_id__memory__item_id__promote_post"];
+        /** Withdraw Director Thread Memory Promotion */
+        delete: operations["withdraw_director_thread_memory_promotion_api_v1_projects__project_id__director_threads__thread_id__memory__item_id__promote_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/director/personal-creative-skill": {
         parameters: {
             query?: never;
@@ -4570,6 +4588,7 @@ export interface components {
             queue_wait_seconds?: number | null;
             halt_receipt?: components["schemas"]["AgentHaltReceipt"] | null;
             context_usage?: components["schemas"]["AgentContextUsage"] | null;
+            usage_advisory?: components["schemas"]["UsageAdvisory"] | null;
             /** Memory Status */
             memory_status?: ("updated" | "invalid" | "missing") | null;
             /** Memory Issue */
@@ -7725,6 +7744,18 @@ export interface components {
             exception_to?: string | null;
             /** Stale Reason */
             stale_reason?: string | null;
+            /**
+             * Promoted
+             * @default false
+             */
+            promoted: boolean;
+            /** Promoted From */
+            promoted_from?: string | null;
+            /**
+             * Promotion Eligible
+             * @default false
+             */
+            promotion_eligible: boolean;
         };
         /** DirectorMemoryRead */
         DirectorMemoryRead: {
@@ -15054,6 +15085,7 @@ export interface components {
             /** Citations */
             citations: components["schemas"]["LibraryCitation"][];
             model_usage?: components["schemas"]["DirectorUsageRead"] | null;
+            usage_advisory?: components["schemas"]["UsageAdvisory"] | null;
             /** Operations */
             operations?: components["schemas"]["TurnStreamOperation"][];
         };
@@ -15318,6 +15350,38 @@ export interface components {
             status: string;
             /** Result Artifact Id */
             result_artifact_id: string | null;
+        };
+        /** UsageAdvisory */
+        UsageAdvisory: {
+            /**
+             * Code
+             * @default long_turn_usage
+             * @constant
+             */
+            code: "long_turn_usage";
+            /** Message */
+            message: string;
+            /** Prompt Tokens */
+            prompt_tokens?: number | null;
+            /** Completion Tokens */
+            completion_tokens?: number | null;
+            /** Total Tokens */
+            total_tokens?: number | null;
+            /**
+             * Model Calls
+             * @default 0
+             */
+            model_calls: number;
+            /**
+             * Token Limit
+             * @default 100000
+             */
+            token_limit: number;
+            /**
+             * Model Call Limit
+             * @default 20
+             */
+            model_call_limit: number;
         };
         /** UserRead */
         UserRead: {
@@ -17306,6 +17370,88 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DirectorAgentThreadRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    promote_director_thread_memory_api_v1_projects__project_id__director_threads__thread_id__memory__item_id__promote_post: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                project_id: string;
+                thread_id: string;
+                item_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+                dramaforge_csrf?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectorMemoryRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    withdraw_director_thread_memory_promotion_api_v1_projects__project_id__director_threads__thread_id__memory__item_id__promote_delete: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                project_id: string;
+                thread_id: string;
+                item_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+                dramaforge_csrf?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectorMemoryRead"];
                 };
             };
             /** @description Validation Error */

@@ -1070,7 +1070,7 @@ async def test_history_search_recalls_chinese_transcript_outside_the_prompt(agen
                 assert result["data"]["hits"] == [{
                     "turn_id": str(expected_turn), "message_id": str(expected_message),
                     "source_thread_id": str(runtime.thread_id),
-                    "scope_type": None, "scope_entity_id": None,
+                    "scope_type": "project", "scope_entity_id": str(runtime.project_id),
                     "role": "user", "excerpt": "上一轮我否决了航拍镜头，请保留石桥原有拱洞。",
                     # A hit also says when its turn started.
                     "at": expected_at.astimezone(UTC).isoformat(),

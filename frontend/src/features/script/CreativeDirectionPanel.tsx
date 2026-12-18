@@ -73,6 +73,7 @@ import {
   getDirectorAgentRequest,
   getDirectorTurn,
   openProjectDirectorThread,
+  promoteDirectorMemory,
   readDirectorAgentThread,
   removeDirectorPersonalCreativeSkill,
   saveDirectorPersonalCreativeSkill,
@@ -80,6 +81,7 @@ import {
   sendDirectorInterjection,
   stopDirectorAgentTurn,
   retryDirectorAgentTurn,
+  withdrawDirectorMemoryPromotion,
   isDirectorTargetChanged,
 } from "../director/api";
 import { fetchCurrentUser } from "../access/api";
@@ -644,6 +646,15 @@ function ProjectDiscussion({
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId] }),
   });
+  const updateMemoryPromotion = useMutation({
+    mutationFn: async ({ action, itemId }: { action: "promote" | "withdraw"; itemId: string }) => {
+      if (!threadId) throw new Error("对话尚未打开。");
+      return action === "promote"
+        ? promoteDirectorMemory(projectId, threadId, itemId)
+        : withdrawDirectorMemoryPromotion(projectId, threadId, itemId);
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["direction-thread", projectId] }),
+  });
   const visibleMessages =
     historyOffset === null
       ? messages
@@ -1158,6 +1169,7 @@ function ProjectDiscussion({
       ? Math.round(usage.utilization * 100)
       : null;
   }, [turnSummary?.context_usage]);
+  const usageAdvisory = live?.usageAdvisory ?? turnSummary?.usage_advisory ?? null;
   const [confirmNewFor, setConfirmNewFor] = useState<string | null>(null);
   const indeterminate =
     !awaitingReply &&
@@ -2016,6 +2028,7 @@ function ProjectDiscussion({
                     startedAt={workStartedAt}
                     running={awaitingReply}
                     answerLength={live?.text.length ?? 0}
+                    usageAdvisory={usageAdvisory}
                   />
                 )}
                 {!live?.finished && contextUtilization !== null && (
@@ -2133,6 +2146,7 @@ function ProjectDiscussion({
             turnSummary={turnSummary}
             modelUsage={modelUsage}
             contextUtilization={contextUtilization}
+            usageAdvisory={usageAdvisory}
           />
         )}
         {turnSummary?.status === "completed" &&
@@ -2160,6 +2174,9 @@ function ProjectDiscussion({
               </section>
             )}
             {updatePersonalSkill.error && <p role="alert">{updatePersonalSkill.error.message}</p>}
+            {updateMemoryPromotion.error && (
+              <p role="alert">{agentErrorMessage(updateMemoryPromotion.error)}</p>
+            )}
             {!!memory?.forgotten_in_last_update && (
               <p>上次更新已忘记 {memory.forgotten_in_last_update} 条记忆。</p>
             )}
@@ -2173,6 +2190,15 @@ function ProjectDiscussion({
                 replacing={personalSkill?.status === "active"}
                 saving={updatePersonalSkill.isPending}
                 onSave={(id) => updatePersonalSkill.mutate(id)}
+                promotingId={
+                  updateMemoryPromotion.isPending
+                    ? updateMemoryPromotion.variables?.itemId
+                    : null
+                }
+                onPromote={(id) => updateMemoryPromotion.mutate({ action: "promote", itemId: id })}
+                onWithdraw={(id) =>
+                  updateMemoryPromotion.mutate({ action: "withdraw", itemId: id })
+                }
                 canPrepare={Boolean(
                   composerReady &&
                   !question.trim() &&

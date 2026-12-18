@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from app.director.agent_budget import DEFAULT_TOKENS_PER_BYTE
 from app.director.agent_context import estimated_tokens
+from app.director.usage_advisory import usage_advisory
 from app.providers.contracts.text import (
     TextContextBudgetReceipt,
     TextContextContract,
@@ -252,9 +253,11 @@ def project_invocation_usage(
     if not passes:
         return None
     passes.sort(key=lambda item: item[0])
+    advisory = usage_advisory(turn)
     metrics = {
         **turn_context_metrics([row for _, row in passes], usage),
         "usage": DirectorUsageRead.from_turn(turn).model_dump(mode="json"),
+        "usage_advisory": advisory.model_dump(mode="json") if advisory else None,
     }
     projection = turn.response_summary.get("context")
     turn.response_summary = {

@@ -122,21 +122,36 @@ class MemoryEntry(_Frozen):
     independent_of_profile: bool = Field(default=False, exclude_if=lambda v: not v)
     # This is assigned by complete_memory from verified evidence; model output
     # has no field with which to opt into the relaxed check.
-    stability: Literal["thread", "scoped"] | None = Field(
+    stability: Literal["thread", "scoped", "promoted"] | None = Field(
         default=None, exclude_if=lambda v: v is None,
     )
+    promoted_from: UUID | None = Field(default=None, exclude_if=lambda v: v is None)
+    promoted_item_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @property
     def thread_stable(self) -> bool:
-        return (
-            self.stability == "thread"
-            and self.independent_of_profile
+        direct = (
+            self.independent_of_profile
             and self.kind in {"preference", "constraint", "rejection"}
             and not self.sources.has_sources
             and self.scope_type == "project" and self.scope_entity_id is not None
             and self.source_thread_id is not None and self.exception_to is None
             and all(root.role == "user" and root.turn_id == self.producer_turn_id
                     for root in self.roots)
+        )
+        if self.stability == "promoted":
+            return (direct and self.promoted_from == self.source_thread_id
+                    and self.promoted_item_id is not None)
+        return direct and self.stability == "thread"
+
+    @property
+    def promotion_eligible(self) -> bool:
+        return (
+            self.stability != "promoted" and self.scope_type not in (None, "project")
+            and self.scope_entity_id is not None and self.source_thread_id is not None
+            and self.kind in {"preference", "constraint", "rejection"}
+            and not self.sources.has_sources and self.exception_to is None
+            and all(root.role == "user" for root in self.roots)
         )
 
     def visible_note(self) -> dict[str, object]:
@@ -189,6 +204,9 @@ class DirectorMemoryItemRead(BaseModel):
     source_thread_id: UUID | None = None
     exception_to: str | None = None
     stale_reason: str | None = None
+    promoted: bool = False
+    promoted_from: UUID | None = None
+    promotion_eligible: bool = False
 
 
 class DirectorMemoryRead(BaseModel):
@@ -219,6 +237,7 @@ class MemorySelection:
     history_before: datetime | None = None
     recovered_from: UUID | None = None
     committed_record_hash: str | None = None
+    promoted_item_ids: frozenset[str] = frozenset()
 
     @property
     def audit(self) -> dict[str, object]:
@@ -303,6 +322,7 @@ class MemorySelection:
         return isinstance(prior, list) and all(isinstance(i, str) and i in live for i in prior)
 
     def public_items(self) -> list[DirectorMemoryItemRead]:
+        promoted_sources = set(self.promoted_item_ids)
         return [DirectorMemoryItemRead(
             id=item.id, status="stale" if item in self.stale_entries else "active",
             quotes=[root.quote for root in item.roots],
@@ -310,6 +330,11 @@ class MemorySelection:
             scope_type=item.scope_type, scope_entity_id=item.scope_entity_id,
             source_thread_id=item.source_thread_id, exception_to=item.exception_to,
             stale_reason=self.stale_reasons.get(item.id),
+            promoted=(item.stability == "promoted" or item.id in promoted_sources),
+            promoted_from=(item.promoted_from
+                           or (item.source_thread_id if item.id in promoted_sources else None)),
+            promotion_eligible=(item in self.entries and item.id not in self.inherited_ids
+                                and item.promotion_eligible and item.id not in promoted_sources),
             personal_skill_eligible=(item in self.entries and item.id not in self.inherited_ids
                                      and item.personal_skill_eligible),
         ) for item in (*self.entries, *self.stale_entries)]
@@ -551,21 +576,30 @@ async def read_local_record(
         DirectorTurn.workspace_id == project.workspace_id, DirectorTurn.status == "completed",
     ).order_by(DirectorTurn.created_at.desc(), DirectorTurn.id.desc()).limit(4))
     candidates = result.all()
-    if not candidates:
-        return MemorySelection(None, None, ())
-    head, head_turn = candidates[0]
-    if model_resolution is None:
-        model_resolution = dict(head_turn.model_resolution)
-    summary = head_turn.response_summary.get("memory_update")
-    forgotten = summary.get("forgotten") if isinstance(summary, dict) else None
-    committed_hash = summary.get("record_hash") if isinstance(summary, dict) else None
-    head_id = _record_message_id(head, head_turn)
-    digest = _hash(head.metadata_json.get(MEMORY_KEY) if head is not None
-                   and isinstance(head.metadata_json, dict) else None)
     retained: set[str] | None = None
     expected: MemoryRecovery | None = None
     record: MemoryRecord | None = None
     recovered_from: UUID | None = None
+    forgotten: object
+    if not candidates:
+        if scope_type != "project" or scope_entity_id != project.id:
+            return MemorySelection(None, None, ())
+        record = MemoryRecord(
+            project_id=project.id, thread_id=thread_id, actor_id=actor_id,
+            scope_type=scope_type, scope_entity_id=scope_entity_id, entries=(),
+        )
+        head_id, digest, forgotten, committed_hash = None, _hash(None), 0, None
+        model_resolution = model_resolution or {}
+    else:
+        head, head_turn = candidates[0]
+        if model_resolution is None:
+            model_resolution = dict(head_turn.model_resolution)
+        summary = head_turn.response_summary.get("memory_update")
+        forgotten = summary.get("forgotten") if isinstance(summary, dict) else None
+        committed_hash = summary.get("record_hash") if isinstance(summary, dict) else None
+        head_id = _record_message_id(head, head_turn)
+        digest = _hash(head.metadata_json.get(MEMORY_KEY) if head is not None
+                       and isinstance(head.metadata_json, dict) else None)
     for message, producer in candidates:
         message_id = _record_message_id(message, producer)
         if message_id is None:
@@ -649,13 +683,22 @@ async def read_local_record(
     root_checks: dict[str, frozenset[str] | None] = {}
     answer_dependencies: dict[str, frozenset[str]] = {}
     source_checks: dict[str, bool] = {}
-    producers: dict[tuple[UUID, UUID], DirectorTurn | None] = {}
+    producers: dict[tuple[UUID, UUID, UUID], DirectorTurn | None] = {}
     entries = record.entries if preference_only is None else tuple(
         item for item in record.entries
         if item.id == preference_only and item.personal_skill_eligible
     )
+    if preference_only is None and scope_type == "project" and scope_entity_id == project.id:
+        from app.director.memory_promotions import read_promoted_entries
+        entries = (*entries, *await read_promoted_entries(
+            session, project_id=project.id, actor_id=actor_id,
+        ))
     for item in entries:
-        producer_key = (item.producer_invocation_id, item.producer_turn_id)
+        promoted = item.stability == "promoted" and item.promoted_from is not None
+        producer_thread_id = (
+            item.source_thread_id if promoted and item.source_thread_id else thread_id
+        )
+        producer_key = (producer_thread_id, item.producer_invocation_id, item.producer_turn_id)
         if producer_key not in producers:
             producers[producer_key] = await session.scalar(
                 select(DirectorTurn).join(
@@ -665,7 +708,7 @@ async def read_local_record(
                     DirectorInvocation.project_id == project.id,
                     DirectorInvocation.turn_id == item.producer_turn_id,
                     DirectorInvocation.status == "completed",
-                    DirectorTurn.actor_id == actor_id, DirectorTurn.thread_id == thread_id,
+                    DirectorTurn.actor_id == actor_id, DirectorTurn.thread_id == producer_thread_id,
                     DirectorTurn.workspace_id == project.workspace_id,
                     DirectorTurn.status == "completed",
                 ),
@@ -674,8 +717,10 @@ async def read_local_record(
         if origin is None or item.id != _hash(item.model_dump(mode="json", exclude={"id"})):
             invalidate("producer")
             continue
-        thread_stable = item.thread_stable and thread_stability_allowed(
-            origin, item.scope_type, item.scope_entity_id,
+        thread_stable = item.thread_stable and (
+            promoted or thread_stability_allowed(
+                origin, item.scope_type, item.scope_entity_id,
+            )
         )
         # The explicitly saved personal skill uses its source's original version fence.
         check_project_version = strict_versions or preference_only is not None or not thread_stable
@@ -691,11 +736,11 @@ async def read_local_record(
         roots_valid = True
         dependencies: set[str] = set()
         for root in item.roots:
-            key = _hash([root.model_dump(mode="json"), thread_stable])
+            key = _hash([root.model_dump(mode="json"), thread_stable, str(producer_thread_id)])
             if key not in root_checks:
                 root_checks[key] = await _root_dependencies(
-                    session, root, project=project, actor_id=actor_id, thread_id=thread_id,
-                    direct_user=thread_stable,
+                    session, root, project=project, actor_id=actor_id,
+                    thread_id=producer_thread_id, direct_user=thread_stable,
                 )
             required = root_checks[key]
             if required is None:
@@ -712,7 +757,7 @@ async def read_local_record(
             try:
                 await require_source_basis(
                     session, basis=item.sources, project=project, actor_id=actor_id,
-                    thread_id=thread_id, model_resolution=model_resolution,
+                    thread_id=thread_id, model_resolution=model_resolution or {},
                 )
                 source_checks[source_key] = True
             except AppError:
@@ -720,7 +765,10 @@ async def read_local_record(
         if not source_checks[source_key]:
             invalidate("source_permission")
             continue
-        if (not item.scope_type or not item.scope_entity_id or item.source_thread_id != thread_id):
+        if (not item.scope_type or not item.scope_entity_id or (
+            item.source_thread_id != thread_id
+            and not (promoted and item.promoted_from == item.source_thread_id)
+        )):
             invalidate("scope_unconfirmed")
             stale.append(item)
         elif version_checks[version_key] and (
@@ -731,6 +779,10 @@ async def read_local_record(
         else:
             invalidate("entity_or_profile_version")
             stale.append(item)
+    promoted_item_ids = frozenset(
+        item.promoted_item_id for item in entries
+        if item.stability == "promoted" and item.promoted_item_id
+    )
     return MemorySelection(
         head_id, digest, tuple(valid), len(entries) - len(valid) + bool(recovered_from),
         record.suppressed, record.historical_update_restricted, invalid, tuple(stale),
@@ -742,4 +794,5 @@ async def read_local_record(
                                if recovered_from and isinstance(committed_hash, str) else None),
         stale_reasons={item.id: ("entity_or_profile_version" if item.scope_type
                                  else "scope_unconfirmed") for item in stale},
+        promoted_item_ids=promoted_item_ids,
     )

@@ -56,6 +56,7 @@ from app.director.research_discussion import (
     ResearchDiscussionRef,
     discussion_messages,
 )
+from app.director.text_gate import text_submission_gate
 from app.director.text_transport import (
     PreparedAgentTextRequest,
     ResolvedAgentTextModel,
@@ -81,8 +82,9 @@ class _AgentModelKwargs(TypedDict, total=False):
 
 # One guarded pass decides whether a strict window may be submitted. Counting runs
 # between passes, so a turn costs at most this many rebuilds; the fitter's omittable
-# history groups bound the real number well below it.
-_MAX_CONTEXT_PREFLIGHTS = 16
+# history groups and measured jump bound the real number well below it. Exhausting
+# the bound halts closed with context_limit instead of stepping one group forever.
+_MAX_CONTEXT_PREFLIGHTS = 4
 _PROVIDER_HALT_REASONS: dict[str, str] = {
     ProviderErrorCode.INSUFFICIENT_BALANCE: "insufficient_balance",
     ProviderErrorCode.QUOTA_EXHAUSTED: "quota_exhausted",
@@ -657,16 +659,17 @@ class AgentModelCalls:
             if on_answer_delta is not None:
                 model_kwargs["on_answer_delta"] = receive
             started = monotonic_ns()
-            response = await model.generate(
-                messages=messages,
-                tools=tools,
-                project_id=self._sessions.project_id,
-                workspace_id=self._sessions.workspace_id,
-                actor_id=self._sessions.actor_id,
-                turn_id=turn_id,
-                invocation_id=invocation_id,
-                **model_kwargs,
-            )
+            async with text_submission_gate(model.resolution):
+                response = await model.generate(
+                    messages=messages,
+                    tools=tools,
+                    project_id=self._sessions.project_id,
+                    workspace_id=self._sessions.workspace_id,
+                    actor_id=self._sessions.actor_id,
+                    turn_id=turn_id,
+                    invocation_id=invocation_id,
+                    **model_kwargs,
+                )
             response = submission.output_contract.model_validate(response.model_dump())
         except (Exception, asyncio.CancelledError) as exc:
             code = exc.details.get("code") if isinstance(exc, ValidationAppError) else None

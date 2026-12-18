@@ -106,6 +106,9 @@ export function DirectorMemoryNotes({
   onSave,
   onPrepare,
   canPrepare,
+  promotingId,
+  onPromote,
+  onWithdraw,
   ...selection
 }: Selection & {
   items: MemoryItem[];
@@ -116,6 +119,9 @@ export function DirectorMemoryNotes({
   onSave: (id: string) => void;
   onPrepare: (prompt: string) => void;
   canPrepare: boolean;
+  promotingId?: string | null;
+  onPromote?: (id: string) => void;
+  onWithdraw?: (id: string) => void;
 }) {
   const current = (item: MemoryItem) =>
     Boolean(
@@ -146,6 +152,7 @@ export function DirectorMemoryNotes({
           {label} · <span>{item.status === "stale" ? "已过期，仅供回顾。" : "有效"}</span>
         </strong>
         <p>{quote}</p>
+        {item.promoted && <p>已提升为全片规则。</p>}
         {item.status === "stale" && item.stale_reason && (
           <p>失效原因 · {staleReasons[item.stale_reason] ?? "请核对原始记录"}</p>
         )}
@@ -159,6 +166,24 @@ export function DirectorMemoryNotes({
           {item.exception_to && <p>例外对应的记忆：{item.exception_to}</p>}
         </Disclosure>
         <div className="df-section-actions">
+          {item.promotion_eligible && onPromote && (
+            <Button
+              size="small"
+              disabled={promotingId === item.id}
+              onClick={() => onPromote(item.id)}
+            >
+              提升到全片
+            </Button>
+          )}
+          {item.promoted && onWithdraw && (
+            <Button
+              size="small"
+              disabled={promotingId === item.id}
+              onClick={() => onWithdraw(item.id)}
+            >
+              撤回全片规则
+            </Button>
+          )}
           {editable && (
             <>
               <Button

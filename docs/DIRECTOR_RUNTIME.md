@@ -59,8 +59,10 @@ record and requires the user to narrow the selection or explicitly free space.
 
 Model-visible history, `director_history_read` and `history_search` exclude mixed-scope,
 unproven and suppressed turns, including replies that used a revoked note. Search checks
-this thread first and may then return a still-authorized quote with its exact origin.
-The user can still inspect the original dialogue. The latest successful update remains
+this thread first, then the parent project or scene conversation following the memory
+hierarchy. Only source-free turns cross a conversation boundary, and every hit names its
+exact origin thread and scope. Parent conversations never search downward into child
+notes. The user can still inspect the original dialogue. The latest successful update remains
 a boundary even if its assistant message is missing. On corruption the reader may check
 at most three earlier records, verifying parent identities and hashes and intersecting
 the surviving note IDs at every intervening update. Every recovered note still needs its
@@ -120,6 +122,18 @@ memory disclosure shows authorized active and stale notes and the number forgott
 successful update. Stale notes remain advisory and are excluded from evidence labels for new
 pinned notes. Tool metrics count authorized search hits without recording queries or excerpts.
 
+### Promoting a note to the project
+
+The user can explicitly promote an active, source-free preference, constraint or rejection
+quoted directly from their own message into a project-wide rule. Suggestions, accepted
+discussions, source-dependent notes and local exceptions stay in their original scope. The
+action copies the exact quote into the project thread's `memory_promotions` for that actor,
+validates the original producer, message hash and quote range again, and makes no model call.
+The promoted rule follows the existing project-to-child inheritance and 16-note/8 KiB budget.
+Promoting the same note again is idempotent; the user can withdraw the promotion from the
+memory disclosure. Withdrawal leaves the original scoped note intact. A promoted rule remains
+advisory memory, never a production fact or permission.
+
 ### Personal creative skill
 
 A user can explicitly save an active pinned preference as their personal creative skill for the current project. Eligible preferences quote the user's own messages and have no attached source dependencies. The action records an immutable version referencing the exact preference in its original thread. Replacing or removing it records a new version. Director uses at most one current version across that actor's conversations in the project as advisory text, subject to current user instructions and formal facts.
@@ -134,7 +148,8 @@ five sixths of the available input window after a 128-token framing reserve. The
 counts the serialized text and tool definitions. Complete historical turns are retained or
 compacted within that budget. Required instructions, the current turn, and matched tool
 receipts stay intact. The preflight of a strictly verified connection still checks its
-exact outgoing request before submission.
+exact outgoing request before submission. A rejected count re-fits the request and recounts
+within a bounded four-pass loop; exhausting the bound halts closed with `context_limit`.
 
 Admission freezes an instruction version (`director_v2`), the SHA-256 of the exact UTF-8
 system instruction and separate hashes for base, scope and intent. The model invocation
@@ -225,12 +240,19 @@ can restore those totals from the turn receipt. The conversation shows a monetar
 when every invocation has reported a cost. The provider's account remains authoritative
 for billing.
 
+Once a turn's cumulative provider-reported tokens reach 100,000 or its model calls reach 20,
+the turn receipt, live snapshot and `metrics` stream event carry a deterministic
+`usage_advisory`. It only informs the user that the turn is long and keeps running; it never
+halts, downgrades or changes the terminal state. Text submissions on one connection revision
+also share a per-process gate of four in-flight calls.
+
 While a turn runs, the conversation shows how many model steps and tool operations have
 happened, the newest four operations and their state, and the time since execution started.
 Once the turn reports its window it also shows how much of that window is used. The
-live snapshot carries the turn's newest four operations with their state, so a browser
-that reloads or reconnects shows them and the current step at once. A snapshot of another
-turn starts with an empty trace.
+committed "本轮工作记录" also shows each tool call's latency, bounded failure code,
+observed object version count and short result hash when present. The live snapshot carries
+the turn's newest four operations with their state, so a browser that reloads or reconnects
+shows them and the current step at once. A snapshot of another turn starts with an empty trace.
 
 ## Interjections and interrupted turns
 
