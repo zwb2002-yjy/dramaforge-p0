@@ -212,7 +212,9 @@ the current project inputs, and the exact accepted plan and clip hash. It compos
 evidence review and cutting guidance for a one-clip proposal with no new generation;
 the normal proposal and user confirmation gates still apply. A status-only read, a
 withdrawn or changed input, narration, an unknown submission, or a non-still visual
-does not acquire this suggestion. The draft verifies timing, not creative quality.
+does not acquire this suggestion. The stored draft is re-derived before a resumed or
+new model call and before a formal proposal; a changed basis stops reuse.
+The draft verifies timing, not creative quality.
 
 `knowledge_read_chunk`, `knowledge_search`, `project_reference_list` and `director_history_read`
 can continue a bounded selection. Follow `next_cursor` with the original arguments. A changed

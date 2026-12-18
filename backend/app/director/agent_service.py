@@ -89,8 +89,8 @@ class DirectorAgentService:
             factory, actor_id=actor_id, workspace_id=workspace_id, project_id=project_id,
         )
         registry = ToolRegistry(include_model_tools=model_tools is not None)
-        self._sources = TurnSources(self._sessions)
         film = FilmPlanBridge(self._sessions, film_production_factory, run_production_factory)
+        self._sources = TurnSources(self._sessions, check_timing=film.require_timing_advice)
         self._context = ContextAssembler(
             self._sessions, self._sources, film, registry,
             shot_media_candidates=run_production_factory,

@@ -68,6 +68,18 @@ class FilmTimingAdvice:
     read: GoalExecutionRead
 
 
+def timing_drafts(data: object) -> dict[str, object]:
+    """Read only the bound drafts, not unrelated pagination or status changes."""
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return {}
+    return {
+        attempt_id: item["voice_timing_draft"]
+        for item in items if isinstance(item, dict) and "voice_timing_draft" in item
+        and isinstance(attempt_id := item.get("attempt_id"), str)
+    }
+
+
 def _proposal_base(turn: DirectorTurn, read: GoalExecutionRead) -> FilmRevisionBase | None:
     bases = turn.intent_snapshot.get("film_revision_bases")
     if not isinstance(bases, list):

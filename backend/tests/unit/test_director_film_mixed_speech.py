@@ -41,6 +41,7 @@ from app.director.complete_film_plan import (
 )
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import MasterRunService
+from app.director.proposal_bridge import ProposalBridge
 from app.director.proposal_creation import ProposalItemDraft, create_proposal
 from app.director.proposal_models import DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
@@ -235,6 +236,7 @@ async def _confirm_in_director(
 
 async def _preview_timing_repair(
     session, *, project, actor, thread, run, plan, retained, expect_draft,
+    withdraw_after_read, monkeypatch,
 ) -> None:
     """A normal revision consumes the composed draft from its real current failure."""
     factory = async_sessionmaker(session.bind, expire_on_commit=False)
@@ -309,9 +311,40 @@ async def _preview_timing_repair(
         master_run_id=run_id, expected_run_revision=expected_revision,
     ), model=model)
     assert created
-    result = await service.execute_queued(accepted.turn_id, model=model, checkpointer=MemorySaver())
-    assert result.status == "completed", (result.stop_reason, failures)
-    assert len(model.calls) == 2
+    with monkeypatch.context() as change_sources:
+        if withdraw_after_read is not None:
+            execute_tool = ProposalBridge.tool_step
+
+            async def withdraw(self, context, lease, tool, step):
+                receipt = await execute_tool(self, context, lease, tool, step)
+                if tool.name == "goal_execution_get":
+                    assert receipt["ok"] and receipt["data"]["items"][0]["voice_timing_draft"]
+                    async with factory.begin() as db:
+                        await select_access_scope(
+                            db, user_id=actor.id, workspace_id=project.workspace_id,
+                            project_id=project.id,
+                        )
+                        stored_actor = await db.get(type(actor), actor.id)
+                        stored_project = await db.get(type(project), project.id)
+                        assert stored_actor is not None and stored_project is not None
+                        authority = SourceUseService(db, actor=stored_actor, project=stored_project)
+                        await authority.declare(
+                            artifact_id=withdraw_after_read, state="revoked", allowed_uses=[],
+                            statement="Withdraw the still before the draft reaches the model.",
+                            request_key="withdraw-timing-still-after-read",
+                        )
+                return receipt
+
+            change_sources.setattr(ProposalBridge, "tool_step", withdraw)
+        result = await service.execute_queued(
+            accepted.turn_id, model=model, checkpointer=MemorySaver(),
+        )
+    if withdraw_after_read is None:
+        assert result.status == "completed", (result.stop_reason, failures)
+        assert len(model.calls) == 2
+    else:
+        assert (result.status, result.stop_reason) == ("stale", "context_stale"), failures
+        assert len(model.calls) == 1
 
     async with factory() as db:
         assert set(await db.scalars(select(NodeRun.id))) == prior_nodes
@@ -379,12 +412,12 @@ def _verify_mixed_export(mp4: Path, srt: Path) -> None:
 
 @pytest.mark.parametrize(
     ("overlong", "withdraw_picture"),
-    [(False, False), (True, False), (True, True)],
-    ids=["deliver", "fit-existing-dialogue", "do-not-fit-withdrawn-picture"],
+    [(False, None), (True, None), (True, "before"), (True, "after")],
+    ids=["deliver", "fit-existing-dialogue", "withdraw-before-read", "withdraw-after-read"],
 )
 async def test_ordinary_film_keeps_two_dialogue_speakers_and_independent_narration(
     session: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    overlong: bool, withdraw_picture: bool,
+    overlong: bool, withdraw_picture: str | None,
 ) -> None:
     store = minio_store.InMemoryObjectStore()
     monkeypatch.setattr(minio_store, "_MEMORY_SINGLETON", store)
@@ -691,20 +724,25 @@ async def test_ordinary_film_keeps_two_dialogue_speakers_and_independent_narrati
         await advance(key)
     if overlong:
         saved = await flows.complete_film_receipts(instances[film_episode_key(2)].id)
-        if withdraw_picture:
+        withdraw_after_read = None
+        if withdraw_picture is not None:
             picture = await session.get(AssetVersionReference, UUID(
                 characters[0]["asset_version_reference_id"],
             ))
             assert picture is not None
-            await SourceUseService(session, actor=actor, project=project).declare(
-                artifact_id=picture.artifact_id, state="revoked", allowed_uses=[],
-                statement="Do not extend a still whose original source is now withdrawn.",
-                request_key="withdraw-original-timing-still",
-            )
-            await session.commit()
+            if withdraw_picture == "before":
+                await SourceUseService(session, actor=actor, project=project).declare(
+                    artifact_id=picture.artifact_id, state="revoked", allowed_uses=[],
+                    statement="Do not extend a still whose original source is now withdrawn.",
+                    request_key="withdraw-original-timing-still",
+                )
+                await session.commit()
+            else:
+                withdraw_after_read = picture.artifact_id
         await _preview_timing_repair(
             session, project=project, actor=actor, thread=thread, run=run, plan=plan,
-            retained=saved["save_edit"], expect_draft=not withdraw_picture,
+            retained=saved["save_edit"], expect_draft=withdraw_picture is None,
+            withdraw_after_read=withdraw_after_read, monkeypatch=monkeypatch,
         )
     assert requests == [take.key for take in reversed(TAKES)]
     public_network.assert_not_called()
