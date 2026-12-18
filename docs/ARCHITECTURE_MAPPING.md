@@ -68,21 +68,21 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 1. **（预留）** 宏观依赖方向与组合根边界总述；新债务先归入下条之一再开新号。
 2. **production → director 越界**：多主体容量与提交门的纯合同已归
    `contracts/reference_capability.py`，规划输入转换保留在 Director；Production 不再经
-   Director 获取该能力。`workbench.shot_service → director.turn_service` 仍在 Save 的
-   同事务中传播 stale；必须保留 ownership、expected version、revision 和失败回滚。
+   Director 获取该能力。Shot Save 已从 API/Worker 装配面注入同事务失效端口，
+   已移除 `workbench.shot_service → director.turn_service`；保留 ownership、expected version、revision 和失败回滚。
    剩余调用边违反 MODULE_BOUNDARIES §4.4，按既定顺序优先收敛，不以静态改名隐藏。
-3. **Director 文本推理直连 Provider adapter**：`director/text_transport.py` 仍直接接触
-   Provider adapter；若收敛为 contract 端口，必须保留精确模型身份、冻结上下文、
-   错误语义和测试 seam，不能用空壳转发掩盖依赖。
+3. **Director 文本推理直连 Provider adapter（部分收敛）**：已通过既有 TextModelPort 和中立 TextBindingFacts 注入
+   锁定模型，Provider 层仍走唯一 CapabilityRouter；精确身份、冻结上下文、错误语义保持。
+   其余 Provider 共用请求/响应 DTO、ModelSlot 和 Resolver 依赖仍待收敛。
 4. **workflows 跨 creative/production 职责**：执行模板、参与计划与引用能力跨域；
    是否拆分物理路径需结合实际调用，不先大搬文件。
 5. **（已解决，编号保留）Workflow 规划与执行图分离**：Workflow registry 只保留版本化
    规划元数据、资格判断及只读展示；无运行时消费者的图构造器及其强制注册要求已移除。
    模板 key/version/contract hash 不变，真实 Shot 图仍由 `execution/shot_pipeline.py`
    唯一定义，FinalFilm 内部图只负责成片渲染。不再维护未执行的平行图定义。
-6. **creative_capabilities 与 access → creative 初始化依赖**：职责与 director 路径
-   不完全一致；`access/projects` 对 creative_templates 的依赖仍需明确是应用层注入
-   还是允许的初始化依赖。
+6. **creative_capabilities 与 access → creative 初始化依赖（初始化边已收敛）**：
+   `app/api/project_creation.py` 装配原 creative compiler，Access 在原事务内保存唯一 Profile；
+   三条原依赖已移除。Creative 目录不搬迁，项目列表读取执行事实的独立债务仍保留。
 7. **（已解决，编号保留）ShotReferenceIntent 旧导入入口已清退**：唯一类型定义与唯一导入
    入口均为 `contracts/shot_reference.py`；`production/reference_intents.py` 只保留
    `PURPOSE_TO_ROLE` 与 `compile_references` 实现，不再重新导出该类型；
@@ -90,16 +90,17 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
    编号保留以维持其他文档的交叉引用，它不再计入未解决债务或 Owner 收敛顺序。
 8. **Provider 对 execution/models 的事实依赖**：与对 production/runtime 业务的
    依赖应分别判断；在修改 MODULE_BOUNDARIES 规则前，不把现状自动宣告合规。
-9. **shared 组合根**：shared/db 的事务上下文、shared/rls_scopes 的持久归属发现与
-   model_registry 的全图注册是组合根性质；拆分职责没有消除 scope discovery 的域模型
-   依赖，不能因为 shared 理想上是叶子层，就删除这些有消费者的基础设施。
+9. **shared 组合根（ORM 注册边已收敛）**：`shared/db` 保留事务上下文；归属发现由
+   `access/work_scopes.py` 持有，ORM 原注册函数迁至唯一 `app/model_registry.py` 装配根。
+   扫描器精确限制四个启动入口与十八个既有 ORM 模块，禁止同层绕行；不改变 RLS、模型或迁移行为。
 10. **golden_project 是证明/测试种子**：已核对仅有两个 PG 测试消费者，迁至
     `backend/tests/golden_project.py`，测试资产保留。测试种子显式建立审片事实再通过正式门，
     不再从生产模块提供绕门 fixture；两条 production → director 豁免随迁移移除。
 11. **实验分支身份**：当前 DTO/ORM/计划统一为 `experiment_branch_id`，不保留旧字段别名。
 12. **Director 对生产应用与事实的依赖**：assistant context、proposal Apply、runtime
-    delegation/domain_tools/reconcile/start 和 wakeup 直接消费 Production 的授权、计划、
-    receipt、facts 或 ORM。应由注入的 typed application/fact ports 收敛，保留单次授权、
+    delegation/domain_tools/start 和 wakeup 仍直接消费 Production 的授权、计划、
+    receipt、facts 或 ORM；reconcile 已由 Worker 注入既有只读 ExecutionTrackingFact 查询。
+    其余应由 typed application/fact ports 收敛，保留单次授权、
     同锁计划复核、显式 Apply、事务与恢复；不能另建 Director 生产事实库。
 13. **领域应用服务读取生产事实**：`assets/from_artifact_service → execution.models`、
     `assets/scene_service → production.models`、`editing/timeline_builder → execution.models`
@@ -130,7 +131,7 @@ Model Adaptation 的物理归属不是已批准迁移任务。现有编译、冻
 |---|---|---|---|
 | 问题2：Save失效传播 | `workbench/shot_service.py`、明确的应用编排/端口及直接调用测试；移除对 DirectorTurnService 的直接依赖 | 同事务、权限、expected version、stale revision、失败回滚 | `test_director_turn_service.py` 及对应 API/PG 并发回归；原边消失、无新增边；Full 由协调者在整合候选上执行 |
 | 问题3：文本端口 | `director/text_model.py`、`text_transport.py`、中立文本DTO及实现注入；先提出具体所有权方案 | 模型/连接精确身份、未知提交不重放、错误语义、测试 seam | 现有文本调用/网关/Director恢复单测与 PG；Protocol、DTO、构造同时解耦，不保留旧转发别名 |
-| 问题9：组合根分类 | `shared/model_registry.py` 及其进程初始化消费者；写前固定所有权方案 | ORM注册完整、RLS、不信任队列声称的归属 | Alembic metadata、Worker recovery、跨租户 PG；不能仅搬目录放行 |
+| 问题9：组合根分类 | `app/model_registry.py` 及其精确受限的进程初始化消费者；写前固定所有权方案 | ORM注册完整、RLS、不信任队列声称的归属 | Alembic metadata、Worker recovery、跨租户 PG；不能仅搬目录放行 |
 | 问题6：创意初始化 | `access/projects.py` 与应用层初始化输入及对应测试 | Project/Profile 原子创建、归属、编译/冻结版本 | Project/Creative初始化单测与事务失败回归；不复制模板/编译规则 |
 | 媒体底层审计 | 先只读 `execution/composite_media.py`、`media_io.py`、`production/timeline_renderer.py` | 镜头复合与时间线渲染职责、Formal、源 Artifact | 比较超时/取消/临时文件/probe；无等价证据则 KEEP；获具体写权后跑真实FFmpeg集成 |
 | 测试/夹具治理 | 指定业务模块的现有测试与fixture，先交行为/风险覆盖对照 | 用户门、幂等、RLS、恢复、未知提交等独立风险覆盖 | 先证明重复断言等价，再合并；按 DEVELOPMENT 容器定向命令及受影响PG/E2E，不按文件数验收 |

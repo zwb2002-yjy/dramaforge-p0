@@ -128,7 +128,7 @@ tables `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`,
 
 ## RLS scope discovery and transaction context
 
-`app/shared/rls_scopes.py` discovers persisted ownership for NodeRun, Artifact,
+`app/access/work_scopes.py` discovers persisted ownership for NodeRun, Artifact,
 Outbox and Director recovery. PostgreSQL paths call only the existing narrow
 SECURITY DEFINER functions; resolver failures never fall back to unrestricted ORM
 reads. Non-PostgreSQL queries exist for local/test execution, retain source-commit
@@ -217,7 +217,7 @@ tag data before enforcing the canonical constraints.
 - Alembic has one source head: 20261203_0145 (verify with `alembic heads`); deployed
   instances follow [EXECUTION_STATUS](implementation/EXECUTION_STATUS.md) instead of this
   page (the 8080 workbench currently runs 20261125_0140).
-- Metadata registration is centralized in app/shared/model_registry.py.
+- Metadata registration is centralized in app/model_registry.py.
 - ProviderOperation is NodeRun-owned only.
 - Identity reference resolution is explicit and version-pinned.
 - Asset status is limited to `draft | active | recycled`; AssetVersion status
