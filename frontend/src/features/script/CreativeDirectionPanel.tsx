@@ -1785,6 +1785,9 @@ function ProjectDiscussion({
                 </Button>
                 <StoryDirectionComparison
                   options={comparison.options}
+                  sourceCitations={
+                    messages.find(({ id }) => id === comparison.sourceMessageId)?.citations ?? []
+                  }
                   selected={comparison.selected}
                   rejectionDrafts={comparison.rejectionDrafts}
                   onRejection={(index, value) => {

@@ -2,10 +2,16 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Col, Field, Fieldset, Row, Textarea } from "../../components/ui";
 import { readDirectorAgentThread } from "../director/api";
-import { CitationLinks } from "../knowledge/SourceExcerptDrawer";
+import { CitationLinks, type LibraryCitation } from "../knowledge/SourceExcerptDrawer";
 import type { StoryDirectionOption } from "./api";
+import { DirectionExpressionFields } from "./DirectionExpressionFields";
 
-import { comparable, directionRejections, emptyDirection } from "./storyDirectionOptions";
+import {
+  comparable,
+  directionRejections,
+  emptyDirection,
+  invalidExpressionPoints,
+} from "./storyDirectionOptions";
 
 export function DirectionDiscussionSource({
   projectId,
@@ -65,6 +71,7 @@ export function DirectionDiscussionSource({
 
 type Props = {
   options: StoryDirectionOption[];
+  sourceCitations: LibraryCitation[];
   selected: number | null;
   rejectionDrafts: Record<number, string>;
   onRejection: (index: number, value: string | null) => void;
@@ -74,6 +81,7 @@ type Props = {
 
 export function StoryDirectionComparison({
   options,
+  sourceCitations,
   selected,
   rejectionDrafts,
   onRejection,
@@ -86,6 +94,9 @@ export function StoryDirectionComparison({
       !forbidden_phrases.length ||
       forbidden_phrases.length > 8 ||
       forbidden_phrases.some((phrase) => phrase.length > 120),
+  );
+  const invalidExpressions = options.some(({ expression_points }) =>
+    invalidExpressionPoints(expression_points),
   );
   const fields = [
     ["direction", "故事方向", 2000],
@@ -121,6 +132,20 @@ export function StoryDirectionComparison({
                   />
                 </Field>
               ))}
+              <DirectionExpressionFields
+                index={index}
+                points={option.expression_points ?? []}
+                sourceCitations={sourceCitations}
+                onChange={(points) =>
+                  onChange(
+                    options.map((item, i) =>
+                      i === index
+                        ? { ...item, expression_points: points.length ? points : null }
+                        : item,
+                    ),
+                  )
+                }
+              />
               {rejectionDrafts[index] === undefined ? (
                 <Button tone="ghost" onClick={() => onRejection(index, "")}>
                   明确否决方向 {index + 1}
@@ -144,7 +169,10 @@ export function StoryDirectionComparison({
               )}
               <Button
                 disabled={
-                  !comparable(options) || invalidRejection || rejectionDrafts[index] !== undefined
+                  !comparable(options) ||
+                  invalidRejection ||
+                  invalidExpressions ||
+                  rejectionDrafts[index] !== undefined
                 }
                 onClick={() => onPick(index)}
               >
@@ -154,6 +182,9 @@ export function StoryDirectionComparison({
           </Col>
         ))}
       </Row>
+      {invalidExpressions && (
+        <p>请填写不重复的完整短句，不要手动加标记；有据表达需选择原文片段。</p>
+      )}
       {invalidRejection && <p>每个明确否决的方向需填写 1 至 8 条具体词句，每条不超过 120 字。</p>}
       {options.length < 4 && (
         <Button tone="ghost" onClick={() => onChange([...options, emptyDirection()])}>

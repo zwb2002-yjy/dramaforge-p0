@@ -8,13 +8,20 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from app.access.creative_direction import StoryDirectionComparison
 from app.access.models import Project, ProjectCreativeProfile, User, Workspace
+from app.assets.knowledge import KnowledgeService
 from app.assets.models import Episode, Scene, ScriptDocument, Shot
+from app.assets.source_permissions import SourcePermissions
+from app.assets.source_retrieval import SourceRetrieval
 from app.config import Settings
 from app.director.agent_sources import AgentSourceBasis
 from app.director.invocation_models import DirectorInvocation
+from app.director.library_citations import LibraryReference
 from app.director.proposal_models import DirectorProposal
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
+from app.director.story_expression import resolve_direction_expressions, text_hash
+from app.director.story_expression_read import read_applied_story_expressions
 from app.director.story_generation import (
     StoryDraftCandidate,
     StoryGenerationRequest,
@@ -30,6 +37,7 @@ from app.providers.model_profiles.slots import ModelSlot
 from app.providers.registry import ModelRegistry
 from app.shared.base import Base
 from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.story_expression import STORY_EXPRESSIONS_ITEM
 from app.shared.story_provenance import (
     STORY_CONTENT_AUTHORED_EVENT,
     STORY_CONTENT_GENERATED_EVENT,
@@ -298,6 +306,151 @@ async def test_brief_generates_parser_compatible_proposal_without_canonical_writ
     assert invocation is not None
     assert invocation.request_snapshot["source_basis"] == turn.response_summary["source_basis"]
     assert invocation.request_snapshot["formal_source_reads"] == []
+
+
+
+async def test_selected_direction_uses_fixed_source_and_real_story_apply_receipt(
+    session: AsyncSession,
+) -> None:
+    project, actor = await _seed(session)
+    session.info["selected_workspace_id"] = project.workspace_id
+    cited = "虚构验收地的古桥留有石券"
+    artistic = "林墨让纸灯漂向月台"
+    uncertain = "旧站的改建年份未明"
+    private_original = "不在模型提示中复述的原文"
+    stored = await KnowledgeService(session, actor=actor).create_entry(
+        workspace_id=project.workspace_id, kind="summary", title="合成古桥原始资料",
+        body={"text": f"{cited}。{private_original}。"},
+        allowed_uses=["research", "creation", "external_processing"],
+        public_source_notes=[], source_links=[], operation="publish", request_key="expression-seed",
+    )
+    reader = SourceRetrieval(
+        session, actor_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+    )
+    [hit] = await reader.search(cited, scope="institution", audience="director")
+    ref = LibraryReference.passage(hit)
+    comparison = await resolve_direction_expressions(
+        session, project=project, actor=actor,
+        comparison=StoryDirectionComparison.model_validate({
+            "options": [
+                {
+                    "direction": "以行动展现告别", "reason": "让人物做出选择",
+                    "cultural_basis": "人审标注",
+                    "expression_points": [
+                        {"phrase": cited, "kind": "cited", "citation": ref.production_access()},
+                        {"phrase": artistic, "kind": "artistic"},
+                        {"phrase": uncertain, "kind": "uncertain"},
+                    ],
+                },
+                {
+                    "direction": "另写失物寻找", "reason": "沿物件讲述",
+                    "cultural_basis": "虚构",
+                    "expression_points": [{"phrase": "没有被选中的句子", "kind": "artistic"}],
+                },
+            ],
+            "selected_index": 0,
+        }),
+    )
+    session.add(ProjectCreativeProfile(
+        project_id=project.id,
+        strategy_snapshot={
+            "creative_direction": comparison.options[0].direction,
+            "creative_direction_comparison": comparison.model_dump(mode="json"),
+        },
+    ))
+    await session.commit()
+    draft = StoryDraftCandidate.model_validate(_candidate()).model_dump(mode="json")
+    draft["scenes"][0]["shots"][0]["visual"] = f"{cited}。"
+    draft["scenes"][0]["shots"][0]["dialogue"] = f"【待核实】{uncertain}。"
+    draft["scenes"][0]["shots"][1]["visual"] = f"【艺术创作】{artistic}。"
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        prompt = json.loads(request.content)["messages"][-1]["content"]
+        assert all(phrase in prompt for phrase in (cited, artistic, uncertain))
+        assert private_original not in prompt
+        assert "没有被选中的句子" not in prompt
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": json.dumps(draft, ensure_ascii=False)}}],
+            "usage": {"prompt_tokens": 30, "completion_tokens": 70},
+        })
+
+    service = StoryGenerationService(
+        session, text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+    )
+    proposed = await service.generate_proposal(
+        project=project, actor=actor, request=_request(key="story-turn:expression"),
+    )
+    turn_basis = AgentSourceBasis.model_validate(proposed.turn.response_summary["source_basis"])
+    assert turn_basis.includes_library_reference(ref)
+    ordered = sorted(proposed.proposal.items, key=lambda it: int(it.payload["sort_order"]))
+    bound = [item for item in ordered if STORY_EXPRESSIONS_ITEM in item.payload]
+    assert len(bound) == 2
+    proposal_id = proposed.proposal.proposal.id
+    apply = ProposalService(session, actor=actor)
+    without_document = await apply.partial_apply(
+        project=project, proposal_id=proposal_id,
+        apply_input=PartialApplyInput(decisions=[
+            ProposalDecision(item_id=bound[0].id, decision="accepted"),
+        ]),
+    )
+    assert without_document.failed[0]["code"] == "STORY_EXPRESSION_DOCUMENT_REQUIRED"
+    assert not without_document.accepted
+    decisions = PartialApplyInput(decisions=[
+        ProposalDecision(item_id=item.id, decision="accepted") for item in ordered
+    ])
+    applied = await apply.partial_apply(
+        project=project, proposal_id=proposal_id, apply_input=decisions,
+    )
+    assert len(applied.accepted) == len(ordered) and not applied.failed
+    again = await apply.partial_apply(
+        project=project, proposal_id=proposal_id, apply_input=decisions,
+    )
+    assert applied == again
+    doc = await session.scalar(
+        select(ScriptDocument).where(ScriptDocument.project_id == project.id),
+    )
+    assert doc is not None
+    rows = await read_applied_story_expressions(session, project=project, actor=actor, document=doc)
+    by_phrase = {row.phrase: row for row in rows}
+    assert len(rows) == 3
+    assert by_phrase[cited].citation is not None
+    assert by_phrase[cited].citation.revision_id == stored.revision_id == hit.revision_id
+    assert by_phrase[artistic].kind == "artistic" and by_phrase[artistic].citation is None
+    assert by_phrase[uncertain].kind == "uncertain" and by_phrase[uncertain].citation is None
+    receipt = await session.scalar(select(EventLog).where(
+        EventLog.project_id == project.id, EventLog.event_id == by_phrase[cited].receipt_id,
+        EventLog.event_type == STORY_CONTENT_GENERATED_EVENT,
+    ))
+    assert receipt is not None
+    evidence = StoryGeneratedReceipt.model_validate(receipt.payload)
+    shot = await session.get(Shot, by_phrase[cited].shot_id)
+    assert shot is not None and shot.version == evidence.target.version
+    assert evidence.expressions is not None
+    assert (evidence.expressions.script_document_id, evidence.expressions.script_version) == (
+        doc.id, doc.version,
+    )
+    assert any(
+        item.point.phrase == cited and item.field_hash == text_hash(shot.visual_description)
+        for item in evidence.expressions.evidence.points
+    )
+    source = SourcePermissions(session, actor)
+    prior = await source.get_state("knowledge", stored.entry_id)
+    await source.put_state(
+        "knowledge", stored.entry_id, allow_ai=False,
+        expected_permission_revision=prior.permission_revision,
+    )
+    after = await read_applied_story_expressions(
+        session, project=project, actor=actor, document=doc,
+    )
+    assert len(after) == 3
+    assert next(row for row in after if row.phrase == cited).citation is None
+    assert await session.get(EventLog, receipt.id) is not None
+    shot.version += 1
+    await session.flush()
+    revised = await read_applied_story_expressions(
+        session, project=project, actor=actor, document=doc,
+    )
+    assert [row.phrase for row in revised] == [artistic]
 
 
 @pytest.mark.parametrize("deny_on_repair", [False, True])

@@ -8,6 +8,7 @@ import { UiProvider } from "../../src/components/ui";
 import { StudioSelection } from "../../src/components/workstation/StudioSelection";
 import { DirectorWorkTrace } from "../../src/features/director/DirectorWorkTrace";
 import { CreativeDirectionPanel } from "../../src/features/script/CreativeDirectionPanel";
+import { selectValue } from "./selectValue";
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
 
@@ -720,6 +721,17 @@ describe("CreativeDirectionPanel", () => {
       options[1].cultural_basis,
     );
     expect(screen.getByLabelText("创作方向")).toHaveValue("已有方向");
+    const option = within(screen.getByRole("group", { name: "方向 2" }));
+    fireEvent.click(option.getByRole("button", { name: "逐点标注出处或创作" }));
+    fireEvent.click(option.getByRole("button", { name: "增加表达点" }));
+    expect(option.getByRole("button", { name: "选方向 2 为草稿" })).toBeDisabled();
+    fireEvent.change(option.getByLabelText("方向 2 · 表达点 1"), {
+      target: { value: "此处保留灯市入口" },
+    });
+    await selectValue(
+      option.getByRole("combobox", { name: "方向 2 · 表达点 1 · 依据" }),
+      `fixed-chunk:${"1".repeat(64)}`,
+    );
     fireEvent.click(screen.getByRole("button", { name: "明确否决方向 1" }));
     expect(screen.getByRole("button", { name: "选方向 2 为草稿" })).toBeDisabled();
     fireEvent.change(screen.getByLabelText("方向 1 · 禁用词句"), {
@@ -736,7 +748,27 @@ describe("CreativeDirectionPanel", () => {
           expected_profile_version: 3,
           direction: options[1].direction,
           comparison: {
-            options,
+            options: [
+              options[0],
+              {
+                ...options[1],
+                expression_points: [
+                  {
+                    phrase: "此处保留灯市入口",
+                    kind: "cited",
+                    citation: {
+                      kind: "library",
+                      source_kind: "knowledge",
+                      scope: "institution",
+                      doc_id: "fixed-knowledge",
+                      revision_id: "fixed-knowledge-version",
+                      chunk_id: "fixed-chunk",
+                      content_hash: "1".repeat(64),
+                    },
+                  },
+                ],
+              },
+            ],
             selected_index: 1,
             source_message_id: "response",
             rejections: [{ index: 0, forbidden_phrases: ["必去打卡"] }],
@@ -753,7 +785,11 @@ describe("CreativeDirectionPanel", () => {
     expect(screen.getByLabelText("方向 1 · 禁用词句")).toHaveValue("必去打卡");
     fireEvent.click(screen.getByRole("button", { name: "查看原讨论与依据" }));
     expect(await screen.findByText("知识版本 · fixed-knowledge-version")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "《合成访谈》第 3 段" })).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "方向来源" })).getByRole("button", {
+        name: "《合成访谈》第 3 段",
+      }),
+    ).toBeInTheDocument();
     expect(screen.getByLabelText("方向 1 · 叙事理由")).toHaveValue(options[0].reason);
     fireEvent.change(screen.getByLabelText("方向 1 · 叙事理由"), { target: { value: "" } });
     expect(screen.getByRole("button", { name: "选方向 2 为草稿" })).toBeDisabled();

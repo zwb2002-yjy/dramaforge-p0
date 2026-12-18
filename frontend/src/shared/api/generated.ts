@@ -4891,6 +4891,43 @@ export interface components {
             /** Decision Hash */
             decision_hash: string;
         };
+        /**
+         * AppliedStoryExpressionRead
+         * @description Owner-selected source or explicit label, not an independent fact check.
+         */
+        AppliedStoryExpressionRead: {
+            /**
+             * Receipt Id
+             * Format: uuid
+             */
+            receipt_id: string;
+            /**
+             * Shot Id
+             * Format: uuid
+             */
+            shot_id: string;
+            /** Shot Version */
+            shot_version: number;
+            /** Episode Number */
+            episode_number: number;
+            /** Scene Number */
+            scene_number: number;
+            /** Shot Number */
+            shot_number: number;
+            /**
+             * Field
+             * @enum {string}
+             */
+            field: "visual_description" | "dialogue";
+            /** Phrase */
+            phrase: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "cited" | "artistic" | "uncertain";
+            citation?: components["schemas"]["LibraryCitation"] | null;
+        };
         /** ArchiveRequest */
         ArchiveRequest: {
             /** Expected Revision */
@@ -10194,6 +10231,48 @@ export interface components {
             /** Locator */
             locator: string;
         };
+        /**
+         * LibraryContextAccess
+         * @description A frozen text source used for production, without a wire media input.
+         */
+        LibraryContextAccess: {
+            /**
+             * Kind
+             * @default library
+             * @constant
+             */
+            kind: "library";
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "knowledge" | "public_asset" | "project_file" | "research" | "asset";
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "institution" | "project";
+            /**
+             * Doc Id
+             * Format: uuid
+             */
+            doc_id: string;
+            /**
+             * Revision Id
+             * Format: uuid
+             */
+            revision_id: string;
+            /** Chunk Id */
+            chunk_id?: string | null;
+            /** Content Hash */
+            content_hash?: string | null;
+            /** Asset Version */
+            asset_version?: number | null;
+            /** Source Projects */
+            source_projects?: {
+                [key: string]: string;
+            };
+        };
         /** LibraryItem */
         LibraryItem: {
             /**
@@ -13763,6 +13842,8 @@ export interface components {
             document: components["schemas"]["ScriptDocumentRead"] | null;
             /** Episodes */
             episodes: components["schemas"]["EpisodeRead"][];
+            /** Expression Evidence */
+            expression_evidence?: components["schemas"]["AppliedStoryExpressionRead"][];
         };
         /** SearchHit */
         SearchHit: {
@@ -14882,6 +14963,8 @@ export interface components {
             reason: string;
             /** Cultural Basis */
             cultural_basis: string;
+            /** Expression Points */
+            expression_points?: components["schemas"]["StoryExpressionPoint"][] | null;
         };
         /** StoryDirectionRejection */
         StoryDirectionRejection: {
@@ -14889,6 +14972,20 @@ export interface components {
             index: number;
             /** Forbidden Phrases */
             forbidden_phrases: string[];
+        };
+        /**
+         * StoryExpressionPoint
+         * @description An explicit owner-chosen phrase, never a claim inferred from model prose.
+         */
+        StoryExpressionPoint: {
+            /** Phrase */
+            phrase: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "cited" | "artistic" | "uncertain";
+            citation?: components["schemas"]["LibraryContextAccess"] | null;
         };
         /** StoryGenerationRequest */
         StoryGenerationRequest: {

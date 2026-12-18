@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.shared.errors import ValidationAppError
+from app.shared.story_expression import StoryExpressionPoint
 
 
 class StoryDirectionOption(BaseModel):
@@ -16,6 +17,16 @@ class StoryDirectionOption(BaseModel):
     direction: str = Field(min_length=1, max_length=2000)
     reason: str = Field(min_length=1, max_length=1000)
     cultural_basis: str = Field(min_length=1, max_length=1000)
+    expression_points: list[StoryExpressionPoint] | None = Field(
+        default=None, max_length=8, exclude_if=lambda value: not value,
+    )
+
+    @model_validator(mode="after")
+    def unique_expressions(self) -> Self:
+        phrases = [point.phrase for point in self.expression_points or ()]
+        if len(phrases) != len(set(phrases)):
+            raise ValueError("每条表达短句只登记一次")
+        return self
 
 
 class StoryDirectionRejection(BaseModel):

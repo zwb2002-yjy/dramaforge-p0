@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.director.story_expression_read import AppliedStoryExpressionRead
 from app.director.text_transport import DirectorInvocationEvidence
 from app.production.asset_commands import (
     AssetVideoExecutionBody,
@@ -119,6 +120,7 @@ class ScriptDocumentRead(BaseModel):
 class ScriptWorkspaceRead(BaseModel):
     document: ScriptDocumentRead | None
     episodes: list[EpisodeRead]
+    expression_evidence: list[AppliedStoryExpressionRead] = Field(default_factory=list)
 
 
 class CanvasRevisionRead(BaseModel):

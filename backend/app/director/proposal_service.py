@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,11 +30,22 @@ from app.director.proposal_commands import (
     ProposalCommandRegistry,
 )
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.story_expression import (
+    authorize_expression_apply,
+    expression_receipt,
+    read_expression_apply_document,
+    text_hash,
+)
 from app.director.story_proposal import OWNER_STORY_DRAFT_EVENT
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
 from app.production.application.events import append_production_notice
-from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.errors import AppError, ConflictError, ValidationAppError
+from app.shared.story_expression import (
+    STORY_EXPRESSIONS_ITEM,
+    StoryExpressionItem,
+    StoryExpressionReceipt,
+)
 from app.shared.story_provenance import (
     STORY_CONTENT_AUTHORED_EVENT,
     STORY_CONTENT_GENERATED_EVENT,
@@ -173,6 +184,7 @@ class ProposalService:
     def _record_story_write(
         self, *, origin: _OwnerStoryOrigin | _GeneratedStoryOrigin,
         item: DirectorProposalItem, target: Episode | Scene | Shot,
+        expressions: StoryExpressionReceipt | None = None,
     ) -> None:
         identity = StoryEntityVersion(
             kind="episode" if isinstance(target, Episode)
@@ -182,7 +194,7 @@ class ProposalService:
         if isinstance(origin, _GeneratedStoryOrigin):
             payload = StoryGeneratedReceipt(
                 target=identity, proposal_id=item.proposal_id, proposal_item_id=item.id,
-                source_turn_id=origin.turn_id,
+                source_turn_id=origin.turn_id, expressions=expressions,
             ).model_dump(mode="json")
             event = STORY_CONTENT_GENERATED_EVENT
         elif (
@@ -203,6 +215,30 @@ class ProposalService:
             aggregate_type=identity.kind, aggregate_id=identity.id,
             event_type=event, schema_version=1, payload=payload,
         ))
+
+    async def _require_expression_document_basis(
+        self, project: Project, turn_id: UUID, document: DirectorProposalItem,
+        items: tuple[DirectorProposalItem, ...],
+    ) -> None:
+        try:
+            evidence = tuple(
+                StoryExpressionItem.model_validate(item.payload[STORY_EXPRESSIONS_ITEM])
+                for item in items
+            )
+            raw = document.payload.get("raw_text")
+            digest = document.payload.get("content_hash")
+            if not isinstance(raw, str) or text_hash(raw) != digest or any(
+                proof.document_hash != digest for proof in evidence
+            ):
+                raise ProposalCommandError("剧本已与提案中冻结的表达点不符。")
+            await authorize_expression_apply(
+                self._session, project=project, actor=self._actor,
+                proposal_id=document.proposal_id, turn_id=turn_id, evidence=evidence,
+            )
+        except ValidationError as exc:
+            raise ProposalCommandError("无法核对提案中冻结的表达点。") from exc
+        except AppError as exc:
+            raise ProposalCommandError(str(exc), details=exc.details) from exc
 
     async def partial_apply(
         self,
@@ -287,6 +323,9 @@ class ProposalService:
             )
             else None
         )
+        expression_items = tuple(
+            item for item in items if STORY_EXPRESSIONS_ITEM in item.payload
+        )
         changed = False
         delivery_changed = False
         for decision in apply_input.decisions:
@@ -317,15 +356,58 @@ class ProposalService:
                 result.rejected.append(item.id)
                 continue
             # accepted: execute via the typed command registry only
+            recorded_expressions = None
             try:
-                target = await registry.apply(
-                    project_id=project.id,
-                    command=item.command,
-                    payload=item.payload,
-                    expected_target_version=item.expected_target_version,
-                    selected_item_id=item.id,
-                    continue_after_apply=apply_input.continue_after_apply,
-                )
+                if item.command == "story.set_script_document" and expression_items:
+                    if (
+                        not isinstance(story_origin, _GeneratedStoryOrigin)
+                        or not story_origin.turn_id
+                    ):
+                        raise ProposalCommandError("带出处的剧本缺少原编剧轮次。")
+                    await self._require_expression_document_basis(
+                        project, story_origin.turn_id, item, expression_items,
+                    )
+                if STORY_EXPRESSIONS_ITEM in item.payload:
+                    if (
+                        not isinstance(story_origin, _GeneratedStoryOrigin)
+                        or not story_origin.turn_id
+                    ):
+                        raise ProposalCommandError("带出处的镜头缺少原编剧轮次。")
+                    try:
+                        async with self._session.begin_nested():
+                            evidence = StoryExpressionItem.model_validate(
+                                item.payload[STORY_EXPRESSIONS_ITEM],
+                            )
+                            document = await read_expression_apply_document(
+                                self._session, project=project, actor=self._actor,
+                                proposal_id=proposal.id, turn_id=story_origin.turn_id,
+                                evidence=evidence,
+                            )
+                            target = await registry.apply(
+                                project_id=project.id, command=item.command, payload=item.payload,
+                                expected_target_version=item.expected_target_version,
+                                selected_item_id=item.id,
+                            )
+                            if not isinstance(target, Shot):
+                                raise ProposalCommandError("无法核对实际采用的出处镜头。")
+                            recorded_expressions = await expression_receipt(
+                                self._session, document, target, evidence,
+                            )
+                    except ProposalCommandError:
+                        raise
+                    except ValidationError as exc:
+                        raise ProposalCommandError("无法核对提案中冻结的表达点。") from exc
+                    except AppError as exc:
+                        raise ProposalCommandError(str(exc), details=exc.details) from exc
+                else:
+                    target = await registry.apply(
+                        project_id=project.id,
+                        command=item.command,
+                        payload=item.payload,
+                        expected_target_version=item.expected_target_version,
+                        selected_item_id=item.id,
+                        continue_after_apply=apply_input.continue_after_apply,
+                    )
             except ProposalCommandError as exc:
                 if exc.details.get("code") == "PROPOSAL_STALE":
                     item.status = "stale"
@@ -340,7 +422,9 @@ class ProposalService:
             if item.command == _PLAN_APPLY_COMMAND:
                 self._record_plan_choice(item, apply_input.continue_after_apply)
             if story_origin is not None and isinstance(target, Episode | Scene | Shot):
-                self._record_story_write(origin=story_origin, item=item, target=target)
+                self._record_story_write(
+                    origin=story_origin, item=item, target=target, expressions=recorded_expressions,
+                )
             result.accepted.append(item.id)
             delivery_changed |= item.command.startswith("story.")
 

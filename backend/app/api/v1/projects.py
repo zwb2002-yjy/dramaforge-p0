@@ -42,6 +42,7 @@ from app.assets.voice import VoiceOptionsRead
 from app.contracts.domain_events import FormalSelected, ProjectChanged
 from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
 from app.director.assistant_models import DirectorMessage, DirectorThread
+from app.director.story_expression import resolve_direction_expressions
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
 from app.execution.models import NodeRun
@@ -246,13 +247,21 @@ async def set_creative_direction(
     service = ProjectService(session)
     if not body.direction and body.comparison is not None:
         raise ValidationAppError("清除创作方向时不能保留旧方向比较")
-    if body.comparison and body.comparison.source_message_id:
+    comparison = body.comparison
+    if comparison is not None and any(option.expression_points for option in comparison.options):
+        source_project = await service.get_project_for_owner(project_id=project_id, actor=user)
+        # Same Project -> source lock order as the existing text/Apply gates.
+        await session.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
+        comparison = await resolve_direction_expressions(
+            session, project=source_project, actor=user, comparison=comparison,
+        )
+    if comparison and comparison.source_message_id:
         await service.get_project_for_owner(project_id=project_id, actor=user)
         origin = await session.scalar(
             select(DirectorMessage.id)
             .join(DirectorThread, DirectorThread.id == DirectorMessage.thread_id)
             .where(
-                DirectorMessage.id == body.comparison.source_message_id,
+                DirectorMessage.id == comparison.source_message_id,
                 DirectorMessage.project_id == project_id,
                 DirectorMessage.role == "assistant",
                 DirectorThread.project_id == project_id,
@@ -267,12 +276,12 @@ async def set_creative_direction(
         actor=user,
         expected_profile_version=body.expected_profile_version,
         direction=body.direction,
-        comparison=body.comparison,
+        comparison=comparison,
     )
     await append_delivery_facts_changed(session, project_id=project_id, actor_id=user.id)
     await session.commit()
     return CreativeDirectionRead(
-        profile_version=version, direction=direction, comparison=body.comparison
+        profile_version=version, direction=direction, comparison=comparison
     )
 
 

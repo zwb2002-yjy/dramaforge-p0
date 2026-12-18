@@ -11,8 +11,24 @@ export function comparable(options: StoryDirectionOption[]) {
   return (
     options.length >= 2 &&
     options.length <= 4 &&
-    options.every((item) => Object.values(item).every((value) => value.trim().length > 0)) &&
+    options.every(({ direction, reason, cultural_basis }) =>
+      [direction, reason, cultural_basis].every((value) => value.trim().length > 0),
+    ) &&
     new Set(options.map((item) => item.direction.trim())).size === options.length
+  );
+}
+
+export function invalidExpressionPoints(points: StoryDirectionOption["expression_points"]) {
+  const phrases = points?.map(({ phrase }) => phrase.trim()) ?? [];
+  return (
+    phrases.length !== new Set(phrases).size ||
+    phrases.some(
+      (phrase) =>
+        phrase.length < 2 ||
+        phrase.replace(/\s+/g, " ") !== phrase ||
+        /[\r\n]|【待核实】|【艺术创作】/.test(phrase),
+    ) ||
+    Boolean(points?.some((point) => point.kind === "cited" && !point.citation))
   );
 }
 

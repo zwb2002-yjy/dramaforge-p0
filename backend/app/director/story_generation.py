@@ -17,6 +17,7 @@ from app.assets.script_import import parse_script_markdown
 from app.config import get_settings
 from app.director.runtime.capabilities import require_director_runtime_available
 from app.director.runtime.start import DirectorRuntimeStartService
+from app.director.story_expression import direction_hash, selected_direction_expressions
 from app.director.story_proposal import StoryProposalResult, create_story_proposal
 from app.director.story_text_sources import prepare_story_text_check, require_proposal_text_sources
 from app.director.text_transport import (
@@ -28,6 +29,7 @@ from app.director.text_transport import (
 from app.director.turn_models import DirectorTurn
 from app.providers.model_profiles.slots import ModelSlot
 from app.shared.errors import AppError, ConflictError, ValidationAppError
+from app.shared.story_expression import DirectionExpressionSnapshot
 from app.shared.story_provenance import StoryEntityVersion
 
 
@@ -182,9 +184,9 @@ class StoryGenerationService:
         request: StoryGenerationRequest,
     ) -> GeneratedStoryProposal:
         require_director_runtime_available(get_settings())
-        context, versions, members = await self._story_context(project)
+        context, versions, members, directions = await self._story_context(project)
         thread_id, check_sources = await prepare_story_text_check(
-            self._session, project=project, actor=actor, members=members,
+            self._session, project=project, actor=actor, members=members, direction=directions,
         )
         text_result = await self._text_transport.generate_structured(
             project=project,
@@ -198,6 +200,7 @@ class StoryGenerationService:
                 "Act as a screenwriter for a short-form film. Convert the user's brief into one "
                 "bounded Episode with ordered Scenes and Shots. Preserve explicit user intent. "
                 "Do not use words or phrases listed in current_story.forbidden_phrases. "
+                "Put each exact_expression_phrase once in one shot's visual or dialogue. "
                 "Return creative facts only; never return commands or database/media identifiers."
             ),
             input_versions=versions,
@@ -219,7 +222,7 @@ class StoryGenerationService:
             # a new request key and may ask the model for another draft.
             allow_rejected_context_retry=True,
         )
-        _current_context, current_versions, _members = await self._story_context(project)
+        _, current_versions, _, _ = await self._story_context(project)
         if current_versions != versions:
             await self._text_transport.mark_stale(
                 text_result.turn,
@@ -250,6 +253,7 @@ class StoryGenerationService:
                 filename=request.filename,
                 draft_text=draft_text,
                 idempotency_key=request.request_key,
+                direction_expressions=directions,
             )
         except Exception as exc:  # noqa: BLE001 - persist the post-model failure
             await self._record_proposal_failure(
@@ -294,7 +298,10 @@ class StoryGenerationService:
 
     async def _story_context(
         self, project: Project,
-    ) -> tuple[dict[str, object], dict[str, object], list[StoryEntityVersion]]:
+    ) -> tuple[
+        dict[str, object], dict[str, object], list[StoryEntityVersion],
+        DirectionExpressionSnapshot | None,
+    ]:
         document = await self._session.scalar(
             select(ScriptDocument)
             .where(ScriptDocument.project_id == project.id)
@@ -395,10 +402,21 @@ class StoryGenerationService:
             "shots": {str(shot.id): shot.version for shot in shots},
         }
         # Only the selected direction and owner-written exclusions enter the story brief.
-        strategy = await self._session.scalar(
-            select(ProjectCreativeProfile.strategy_snapshot)
-            .where(ProjectCreativeProfile.project_id == project.id)
-        ) or {}
+        profile = (await self._session.execute(select(
+            ProjectCreativeProfile.id,
+            ProjectCreativeProfile.version,
+            ProjectCreativeProfile.strategy_snapshot,
+        ).where(ProjectCreativeProfile.project_id == project.id))).one_or_none()
+        strategy = (profile.strategy_snapshot or {}) if profile is not None else {}
+        directions = (
+            selected_direction_expressions(profile.id, profile.version, strategy)
+            if profile is not None else None
+        )
+        if directions is not None:
+            context["exact_expression_phrases"] = [
+                point.manuscript_phrase for point in directions.points
+            ]
+            versions["direction_expressions_hash"] = direction_hash(directions)
         direction = strategy.get("creative_direction")
         if isinstance(direction, str) and direction:
             context["creative_direction"] = direction
@@ -413,7 +431,7 @@ class StoryGenerationService:
             *(StoryEntityVersion(kind="scene", id=row.id, version=row.version) for row in scenes),
             *(StoryEntityVersion(kind="shot", id=row.id, version=row.version) for row in shots),
         ]
-        return context, versions, members
+        return context, versions, members, directions
 
     async def _record_proposal_failure(
         self,

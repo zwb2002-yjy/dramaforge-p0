@@ -30,6 +30,7 @@ import { storyCreateIdempotencyKey } from "./createKey";
 import type { DirectorInvocationEvidence } from "../director/suggestion-types";
 import type { ProjectRead } from "../project/api";
 import { WORK_TYPE_LABELS } from "../project/projectIntent";
+import { CitationLinks } from "../knowledge/SourceExcerptDrawer";
 import "./script-workspace.css";
 
 type ScriptWorkspaceProps = {
@@ -1173,6 +1174,35 @@ export function ScriptWorkspace({ projectId, project, onOpenScene }: ScriptWorks
             <section className="qc-script-document" data-testid="script-document">
               <h2>{data.document.filename}</h2>
               <code className="qc-script-raw">{data.document.raw_text}</code>
+              <Disclosure title="剧本表达与出处">
+                {data.expression_evidence?.length ? (
+                  <ul aria-label="当前正式剧本的逐点证据">
+                    {data.expression_evidence.map((evidence) => (
+                      <li key={`${evidence.receipt_id}:${evidence.field}:${evidence.phrase}`}>
+                        <p>
+                          第 {evidence.episode_number} 集 · 第 {evidence.scene_number} 场 · 画面{" "}
+                          {evidence.shot_number} · {evidence.field === "dialogue" ? "对白" : "描述"}
+                        </p>
+                        <p>「{evidence.phrase}」</p>
+                        <p>
+                          {evidence.kind === "artistic"
+                            ? "艺术创作，不是史实"
+                            : evidence.kind === "uncertain"
+                              ? "待核实，不作为史实"
+                              : evidence.citation
+                                ? "用户标注依据"
+                                : "已有依据记录，原文当前不可读"}
+                        </p>
+                        {evidence.citation && (
+                          <CitationLinks citations={[evidence.citation]} projectId={projectId} />
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p>当前剧本版本未留逐点证据，不代表已证实的史实。</p>
+                )}
+              </Disclosure>
             </section>
           </Disclosure>
         )}
