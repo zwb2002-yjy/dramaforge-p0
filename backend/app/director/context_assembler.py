@@ -11,11 +11,12 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.models import Project, ProjectCreativeProfile
+from app.access.models import Project
 from app.assets.vision_media import resolve_visual_source
 from app.contracts.agent import AgentMessage
 from app.contracts.production_facts import ShotMediaCandidateReadPort
 from app.director import research_discussion
+from app.director.admission_creative_facts import read_creative_admission_facts
 from app.director.agent_admission import goal_allows_text, master_run_basis, stale_question
 from app.director.agent_budget import (
     DEFAULT_TOKENS_PER_BYTE,
@@ -29,11 +30,6 @@ from app.director.agent_contracts import (
     SelectedReference,
 )
 from app.director.agent_creative_context import load_agent_creative_context
-from app.director.agent_facts import (
-    has_execution_artifact_receipt,
-    project_intent_fact,
-    read_director_ledger,
-)
 from app.director.agent_harness import AgentHalt
 from app.director.agent_history import (
     AgentHistory,
@@ -63,9 +59,6 @@ from app.director.agent_tools import FORMAL_STORY_READ_TOOLS, ToolContext, ToolR
 from app.director.asset_sources import ASSET_READ_TOOLS
 from app.director.assistant_models import DirectorThread, DirectorToolCall
 from app.director.context_calibration import sample_context_calibration
-from app.director.creative_capabilities.agent_skills import build_agent_skill_context
-from app.director.creative_capabilities.contracts import ContentStage
-from app.director.creative_capabilities.skill_library import WORK_METHODS
 from app.director.frame_review import frame_review_instruction
 from app.director.history_ancestors import include_ancestor_hits
 from app.director.history_scope import admission_clock, with_question_sources
@@ -147,60 +140,10 @@ class ContextAssembler:
             # This phase has not created a Turn or submitted any model request.
             exc.details = {**exc.details, "request_accepted": False}
             raise
-        profile = await session.scalar(
-            select(ProjectCreativeProfile).where(
-                ProjectCreativeProfile.project_id == self._sessions.project_id,
-            )
+        profile, project_intent, ledger, skills = await read_creative_admission_facts(
+            session, project=project, project_id=self._sessions.project_id,
+            actor_id=self._sessions.actor_id, thread=thread, request=request,
         )
-        project_intent = project_intent_fact(project)
-        ledger = await read_director_ledger(
-            session,
-            project=project,
-            actor_id=self._sessions.actor_id,
-            thread_id=thread.id,
-        )
-        creative_values: dict[str, object] = {}
-        if project_intent.intent.audience:
-            creative_values["target_audience"] = project_intent.intent.audience
-        if project_intent.intent.planned_duration_seconds is not None:
-            creative_values["target_duration"] = str(project_intent.intent.planned_duration_seconds)
-        required_context = [*creative_values, "project_intent"]
-        has_source = request.research_ref is not None or request.knowledge_ref is not None
-        if has_source:
-            required_context.append("source_material")
-        if await has_execution_artifact_receipt(
-            session, project_id=project.id, actor_id=self._sessions.actor_id, thread_id=thread.id,
-        ):
-            required_context.append("execution_receipt")
-        if thread.scope_type in {"scene", "shot"}:
-            required_context.append("scene_context")
-        stage = {
-            "story": ContentStage.SCRIPT,
-            "scene": ContentStage.STORYBOARD,
-            "shot": ContentStage.SHOT,
-        }.get(thread.scope_type)
-        try:
-            skills = build_agent_skill_context(
-                selected_skill_ids=profile.selected_skill_ids if profile else [],
-                requested_skill_ids=request.skill_ids,
-                profile_version=profile.version if profile else None,
-                stage=stage,
-                project_context=creative_values,
-                available_context=required_context,
-                work_method_ids=(
-                    ["research-source-basis-v1"]
-                    if has_source
-                    else [method.skill_key for method in WORK_METHODS]
-                ),
-            )
-        except ValueError as exc:
-            raise ValidationAppError(
-                str(exc),
-                details={
-                    "code": "DIRECTOR_AGENT_SKILLS_UNAVAILABLE",
-                    "request_accepted": False,
-                },
-            ) from exc
         context = ToolContext.model_validate(
             {
                 "actor_id": self._sessions.actor_id,

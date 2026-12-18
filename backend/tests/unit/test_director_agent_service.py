@@ -3490,7 +3490,7 @@ async def test_skill_output_conflict_waits_without_proposing_or_producing(
     agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch, revoked: bool,
 ) -> None:
     from app.access.models import ProjectCreativeProfile
-    from app.director import context_assembler
+    from app.director import admission_creative_facts
     from app.director.business_flow_models import DirectorBusinessFlowInstance
     from app.director.creative_capabilities.contracts import CreativeOutputField
     from app.director.creative_capabilities.registry import build_skill_registry
@@ -3511,9 +3511,9 @@ async def test_skill_output_conflict_waits_without_proposing_or_producing(
         for index, spec in enumerate(BASELINE_SKILLS[:2])
     ]
     fixture_registry = build_skill_registry([*BASELINE_SKILLS, *WORK_METHODS, *methods])
-    build_snapshot = context_assembler.build_agent_skill_context
+    build_snapshot = admission_creative_facts.build_agent_skill_context
     monkeypatch.setattr(
-        context_assembler, "build_agent_skill_context",
+        admission_creative_facts, "build_agent_skill_context",
         lambda **kwargs: build_snapshot(**kwargs, registry=fixture_registry),
     )
     async with world.factory.begin() as session:

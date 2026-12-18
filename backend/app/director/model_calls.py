@@ -50,7 +50,11 @@ from app.director.history_vision import (
 )
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
-from app.director.model_context_evidence import measure_model_context, project_context_pass
+from app.director.model_context_evidence import (
+    invocation_context_projection,
+    measure_model_context,
+    project_context_pass,
+)
 from app.director.personal_skill import PERSONAL_SKILL_VERSION
 from app.director.research_discussion import (
     KnowledgeDiscussionRef,
@@ -537,24 +541,7 @@ class AgentModelCalls:
                     if receipt is None:
                         raise AgentHalt("context_stale")
                     budget_evidence = receipt.model_dump(mode="json")
-            context_summary = {
-                "request_bytes": projected.request_bytes,
-                "estimated_input_tokens": projected.estimated_input_tokens,
-                "context_hash": projected.context_hash,
-                "omitted_history_groups": projected.omitted_history_groups,
-                "retained_history_groups": projected.retained_history_groups,
-                "bucket_caps": dict(projected.bucket_caps),
-                "bucket_bytes": dict(projected.bucket_bytes),
-                "omitted_facts": list(projected.omitted_facts),
-                # The declared identity of the wire request that was counted
-                # and submitted, so the invariant is observable in durable
-                # facts rather than only inside one turn's memory.
-                **(
-                    {"wire_request_identity": prepared_request.wire_identity()}
-                    if prepared_request is not None
-                    else {}
-                ),
-            }
+            context_summary = invocation_context_projection(projected, prepared_request)
             contract = AgentModelResponse
             if previous_call is not None and (
                 previous_call.output_schema == LegacyAgentModelResponse.model_json_schema()

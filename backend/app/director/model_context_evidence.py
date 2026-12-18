@@ -64,6 +64,30 @@ def measure_model_context(
     )
 
 
+def invocation_context_projection(
+    projected: AgentContext, prepared_request: PreparedAgentTextRequest | None,
+) -> dict[str, object]:
+    """Project the immutable context evidence for one invocation."""
+    return {
+        "request_bytes": projected.request_bytes,
+        "estimated_input_tokens": projected.estimated_input_tokens,
+        "context_hash": projected.context_hash,
+        "omitted_history_groups": projected.omitted_history_groups,
+        "retained_history_groups": projected.retained_history_groups,
+        "bucket_caps": dict(projected.bucket_caps),
+        "bucket_bytes": dict(projected.bucket_bytes),
+        "omitted_facts": list(projected.omitted_facts),
+        # The declared identity of the wire request that was counted
+        # and submitted, so the invariant is observable in durable
+        # facts rather than only inside one turn's memory.
+        **(
+            {"wire_request_identity": prepared_request.wire_identity()}
+            if prepared_request is not None
+            else {}
+        ),
+    }
+
+
 def project_context_pass(
     turn: DirectorTurn, context_summary: dict[str, object], measured: dict[str, object],
 ) -> dict[str, object]:
