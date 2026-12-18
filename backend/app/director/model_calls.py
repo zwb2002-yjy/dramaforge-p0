@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from time import monotonic_ns
 from typing import TYPE_CHECKING, TypedDict
@@ -174,21 +175,27 @@ class AgentModelCalls:
         counted_requests: set[str] = set()
         minimum_omitted_history_groups = 0
         omit_optional_facts = False
+        gate = text_submission_gate(model.resolution)
         for _attempt in range(_MAX_CONTEXT_PREFLIGHTS):
-            outcome = await self._model_call_pass(
-                turn_id, lease, model, original_messages, tools, step,
-                context_evidence=context_evidence, prepared=prepared,
-                history_frames=history_frames, initial_sources=initial_sources, checked=checked,
-                minimum_omitted_history_groups=minimum_omitted_history_groups,
-                omit_optional_facts=omit_optional_facts,
-            )
+            # Wait without a session or a submission marker. The same slot spans
+            # final admission, its committed marker, and the actual model request.
+            async with AsyncExitStack() as submission_slot:
+                await submission_slot.enter_async_context(gate)
+                outcome = await self._model_call_pass(
+                    turn_id, lease, model, original_messages, tools, step,
+                    context_evidence=context_evidence, prepared=prepared,
+                    history_frames=history_frames, initial_sources=initial_sources, checked=checked,
+                    minimum_omitted_history_groups=minimum_omitted_history_groups,
+                    omit_optional_facts=omit_optional_facts,
+                )
+                if isinstance(outcome, _Submission):
+                    return await self._generate(
+                        outcome, model=model, prepared=prepared, lease=lease, turn_id=turn_id,
+                        tools=tools, submission_slot=submission_slot,
+                        on_answer_delta=on_answer_delta, stream=stream,
+                    )
             if isinstance(outcome, _Replay):
                 return outcome.response
-            if isinstance(outcome, _Submission):
-                return await self._generate(
-                    outcome, model=model, prepared=prepared, lease=lease,
-                    turn_id=turn_id, tools=tools, on_answer_delta=on_answer_delta, stream=stream,
-                )
             identity = outcome.prepared_request.wire_identity()
             if (
                 identity in counted_requests
@@ -629,10 +636,11 @@ class AgentModelCalls:
         lease: AgentLease,
         turn_id: UUID,
         tools: list[dict[str, object]],
+        submission_slot: AsyncExitStack,
         on_answer_delta: TextDelta | None = None,
         stream: TurnStreamEmitter | None = None,
     ) -> AgentModelResponse:
-        """Call the provider for an already durable invocation; no open transaction."""
+        """Use the held slot to send the durable invocation, with no open transaction."""
         invocation_id = submission.invocation_id
         messages = submission.messages
         prepared_request = submission.prepared_request
@@ -650,16 +658,16 @@ class AgentModelCalls:
 
         # There is no open application transaction while awaiting the network.
         try:
-            lease.check_heartbeat()
-            model_kwargs: _AgentModelKwargs = {}
-            if prepared:
-                model_kwargs["images"] = tuple(frame.png for _, frame in prepared)
-            if prepared_request is not None:
-                model_kwargs["prepared_request"] = prepared_request
-            if on_answer_delta is not None:
-                model_kwargs["on_answer_delta"] = receive
-            started = monotonic_ns()
-            async with text_submission_gate(model.resolution):
+            try:
+                lease.check_heartbeat()
+                model_kwargs: _AgentModelKwargs = {}
+                if prepared:
+                    model_kwargs["images"] = tuple(frame.png for _, frame in prepared)
+                if prepared_request is not None:
+                    model_kwargs["prepared_request"] = prepared_request
+                if on_answer_delta is not None:
+                    model_kwargs["on_answer_delta"] = receive
+                started = monotonic_ns()
                 response = await model.generate(
                     messages=messages,
                     tools=tools,
@@ -670,6 +678,9 @@ class AgentModelCalls:
                     invocation_id=invocation_id,
                     **model_kwargs,
                 )
+            finally:
+                # Persistence and its bounded retries do not occupy a connection slot.
+                await submission_slot.aclose()
             response = submission.output_contract.model_validate(response.model_dump())
         except (Exception, asyncio.CancelledError) as exc:
             code = exc.details.get("code") if isinstance(exc, ValidationAppError) else None

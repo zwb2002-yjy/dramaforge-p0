@@ -1,5 +1,6 @@
 """Owner-selected media travels through acceptance, the worker journal and the Proxy."""
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -22,6 +23,7 @@ from app.delivery.models import HumanReviewDecision
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
 from app.director.agent_service import DirectorAgentService
 from app.director.invocation_models import DirectorInvocation
+from app.director.text_gate import TEXT_CONNECTION_CONCURRENCY, text_submission_gate
 from app.director.text_transport import ResolvedAgentTextModel
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.application.run_facts import ProductionRunFacts
@@ -59,6 +61,7 @@ def test_current_vision_stays_on_the_request_when_the_user_interjects():
 @pytest.mark.parametrize(
     "case", [
         "still", "video", "text_only", "local_only", "revoked", "wrong_bytes",
+        "gate_stop", "gate_revoke", "gate_connection", "gate_timeout", "gate_allowed",
         "history_window", "history_revoked", "history_egress_revoked", "history_reconnect",
         "frame_review", "frame_review_missing", "frame_review_revoked", "frame_review_text_only",
         "frame_review_stale", "frame_review_not_candidate", "frame_review_unwired",
@@ -71,6 +74,7 @@ async def test_selected_media_reaches_only_an_admitted_vision_turn(
     w = agent_world
     store = reset_object_store_for_tests()
     incoming = []
+    gated = case.startswith("gate_")
     reviewing = case.startswith("frame_review")
     if reviewing and case not in {"frame_review_unwired", "frame_review_formal"}:
         w = replace(w, service=DirectorAgentService(
@@ -131,6 +135,12 @@ async def test_selected_media_reaches_only_an_admitted_vision_turn(
 
     async def response(request):
         incoming.append(json.loads(request.content))
+        if case == "gate_allowed":
+            assert gate.locked()
+            async with w.factory() as session:
+                assert await session.scalar(select(DirectorInvocation.status).where(
+                    DirectorInvocation.turn_id == receipt.turn_id,
+                )) == "submission_started"
         if reviewing:
             frames = incoming[-1]["messages"][-1]["content"][1:]
             assert len(frames) == 2
@@ -186,7 +196,13 @@ async def test_selected_media_reaches_only_an_admitted_vision_turn(
         {},
     )
 
-    async def resolve(*_, **__):
+    async def resolve(session, **_):
+        if case == "gate_connection":
+            current = await session.get(ProviderConnection, conn_id)
+            if not current.enabled:
+                return replace(model, resolution={
+                    **model.resolution, "connection_revision_id": "replaced-in-queue",
+                })
         return model
 
     monkeypatch.setattr("app.director.text_admission.resolve_agent_text_model", resolve)
@@ -297,6 +313,8 @@ async def test_selected_media_reaches_only_an_admitted_vision_turn(
         )
         with pytest.raises(ValueError, match="exact frames"):
             AgentRequest.model_validate({**ask, "media_parts": []})
+    if case == "gate_timeout":
+        ask["limits"] = {"deadline_seconds": 5}
     request = AgentRequest.model_validate(ask)
     denied = {
         "text_only": "VISION_MODEL_UNSUPPORTED",
@@ -314,7 +332,8 @@ async def test_selected_media_reaches_only_an_admitted_vision_turn(
         return
     receipt, new = await w.service.accept(thread.id, request, model=model)
     assert new and not incoming
-    if case in {"revoked", "frame_review_revoked"}:
+
+    async def revoke():
         async with w.factory() as session:
             await SourceUseService(session, actor=actor, project=project).declare(
                 artifact_id=art.id,
@@ -325,9 +344,77 @@ async def test_selected_media_reaches_only_an_admitted_vision_turn(
                 expected_version=grant.result_version,
             )
             await session.commit()
+
+    if case in {"revoked", "frame_review_revoked"}:
+        await revoke()
     if case == "wrong_bytes":
         await store.put_bytes(object_key=stored.object_key, data=b"0" * len(raw), mime_type=mime)
-    result = await execute(w, receipt, model=model)
+    if gated:
+        # Occupy the real per-connection gate before adoption. Cross the exact
+        # acquire boundary, then update the durable facts in a separate session.
+        gate = text_submission_gate(model.resolution)
+        for _ in range(TEXT_CONNECTION_CONCURRENCY):
+            await gate.acquire()
+        waiting = asyncio.Event()
+        acquire = gate.acquire
+
+        async def observe_wait():
+            waiting.set()
+            return await acquire()
+
+        monkeypatch.setattr(gate, "acquire", observe_wait)
+        execution = asyncio.create_task(execute(w, receipt, model=model))
+        freed = 0
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=10)
+            async with w.factory() as session:
+                marker = await session.scalar(select(DirectorInvocation.status).where(
+                    DirectorInvocation.turn_id == receipt.turn_id,
+                ))
+            if case == "gate_stop":
+                turn = await w.service.read_turn(receipt.turn_id)
+                stopped = await w.service.stop(
+                    receipt.turn_id, expected_revision=turn.revision,
+                    request_key="stop-queued-send",
+                )
+                assert stopped.status == "cancelled"
+            elif case == "gate_revoke":
+                await revoke()
+            elif case == "gate_connection":
+                async with w.factory() as session:
+                    current = await session.get(ProviderConnection, conn_id)
+                    current.enabled = False
+                    await session.commit()
+            elif case == "gate_timeout":
+                # Let the real harness deadline cancel the waiter without freeing the slot.
+                await asyncio.wait_for(execution, timeout=10)
+            elif case == "gate_allowed":
+                # Only the worker's one slot is available during the actual call.
+                gate.release()
+                freed = 1
+                await asyncio.wait_for(execution, timeout=10)
+        finally:
+            for _ in range(TEXT_CONNECTION_CONCURRENCY - freed):
+                gate.release()
+        result = await asyncio.wait_for(execution, timeout=10)
+        if case != "gate_allowed":
+            assert (marker, len(incoming)) == (None, 0)
+            assert result.transport_status != "unknown_submission"
+            async with w.factory() as session:
+                assert await session.scalar(select(DirectorInvocation.status).where(
+                    DirectorInvocation.turn_id == receipt.turn_id,
+                )) is None
+            if case == "gate_stop":
+                assert result.status == "cancelled"
+            else:
+                assert result.stop_reason == (
+                    "deadline_exceeded" if case == "gate_timeout" else "context_stale"
+                )
+            return
+        assert marker is None
+        assert not gate.locked()
+    else:
+        result = await execute(w, receipt, model=model)
     async with w.factory() as session:
         inv = await session.scalar(
             select(DirectorInvocation).where(DirectorInvocation.turn_id == receipt.turn_id)
