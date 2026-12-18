@@ -81,8 +81,9 @@ class _AgentModelKwargs(TypedDict, total=False):
 
 # One guarded pass decides whether a strict window may be submitted. Counting runs
 # between passes, so a turn costs at most this many rebuilds; the fitter's omittable
-# history groups bound the real number well below it.
-_MAX_CONTEXT_PREFLIGHTS = 16
+# history groups and measured jump bound the real number well below it. Exhausting
+# the bound halts closed with context_limit instead of stepping one group forever.
+_MAX_CONTEXT_PREFLIGHTS = 4
 _PROVIDER_HALT_REASONS: dict[str, str] = {
     ProviderErrorCode.INSUFFICIENT_BALANCE: "insufficient_balance",
     ProviderErrorCode.QUOTA_EXHAUSTED: "quota_exhausted",

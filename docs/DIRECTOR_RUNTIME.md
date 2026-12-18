@@ -59,8 +59,10 @@ record and requires the user to narrow the selection or explicitly free space.
 
 Model-visible history, `director_history_read` and `history_search` exclude mixed-scope,
 unproven and suppressed turns, including replies that used a revoked note. Search checks
-this thread first and may then return a still-authorized quote with its exact origin.
-The user can still inspect the original dialogue. The latest successful update remains
+this thread first, then the parent project or scene conversation following the memory
+hierarchy. Only source-free turns cross a conversation boundary, and every hit names its
+exact origin thread and scope. Parent conversations never search downward into child
+notes. The user can still inspect the original dialogue. The latest successful update remains
 a boundary even if its assistant message is missing. On corruption the reader may check
 at most three earlier records, verifying parent identities and hashes and intersecting
 the surviving note IDs at every intervening update. Every recovered note still needs its
@@ -134,7 +136,8 @@ five sixths of the available input window after a 128-token framing reserve. The
 counts the serialized text and tool definitions. Complete historical turns are retained or
 compacted within that budget. Required instructions, the current turn, and matched tool
 receipts stay intact. The preflight of a strictly verified connection still checks its
-exact outgoing request before submission.
+exact outgoing request before submission. A rejected count re-fits the request and recounts
+within a bounded four-pass loop; exhausting the bound halts closed with `context_limit`.
 
 Admission freezes an instruction version (`director_v2`), the SHA-256 of the exact UTF-8
 system instruction and separate hashes for base, scope and intent. The model invocation
@@ -228,9 +231,10 @@ for billing.
 While a turn runs, the conversation shows how many model steps and tool operations have
 happened, the newest four operations and their state, and the time since execution started.
 Once the turn reports its window it also shows how much of that window is used. The
-live snapshot carries the turn's newest four operations with their state, so a browser
-that reloads or reconnects shows them and the current step at once. A snapshot of another
-turn starts with an empty trace.
+committed "本轮工作记录" also shows each tool call's latency, bounded failure code,
+observed object version count and short result hash when present. The live snapshot carries
+the turn's newest four operations with their state, so a browser that reloads or reconnects
+shows them and the current step at once. A snapshot of another turn starts with an empty trace.
 
 ## Interjections and interrupted turns
 

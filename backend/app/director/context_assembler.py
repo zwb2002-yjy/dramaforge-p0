@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -38,6 +39,7 @@ from app.director.agent_history import (
     AgentHistory,
     AgentHistoryInvalid,
     HistorySearchInput,
+    ancestor_search_threads,
     frozen_history_scan,
     history_scan_groups,
     load_agent_history,
@@ -451,6 +453,8 @@ class ContextAssembler:
         replay_vision: bool = False,
         memory: MemorySelection | None = None,
         question_turn: DirectorTurn | None = None,
+        include_ancestors: bool = True,
+        source_free_only: bool = False,
     ) -> AgentHistory:
         async def check(basis: AgentSourceBasis) -> None:
             await require_source_basis(
@@ -465,6 +469,8 @@ class ContextAssembler:
             nonlocal personal_skill, personal_skill_checked
             if turn.actor_id != self._sessions.actor_id or (memory and not memory.allows(turn)):
                 raise ConflictError("History outside current discussion scope")
+            if source_free_only and basis.has_sources:
+                raise ConflictError("Sourced history stays in its own conversation")
             if _with_question_sources(turn, basis) != basis:
                 raise stale_question()
             if PERSONAL_SKILL_VERSION in turn.intent_snapshot:
@@ -513,6 +519,55 @@ class ContextAssembler:
             search=search, search_actor_id=self._sessions.actor_id,
             suppressed_messages=suppressed_messages,
         )
+        if search is not None and include_ancestors:
+            # Ancestor hits are additional evidence, never extra prompt history.
+            # Only source-free turns cross this boundary; each hit names its origin.
+            current = await session.get(DirectorThread, thread_id)
+            ancestor_hits = []
+            if current is not None and current.project_id == project.id:
+                for ancestor in await ancestor_search_threads(
+                    session, project_id=project.id, thread=current,
+                ):
+                    try:
+                        focus = await resolve_focus(
+                            self._sessions.reader(session), project_id=project.id,
+                            scope_type=ancestor.scope_type,
+                            scope_entity_id=ancestor.scope_entity_id,
+                        )
+                        ancestor_memory = await select_memory(
+                            session, project=project, actor_id=self._sessions.actor_id,
+                            thread_id=ancestor.id, scope_type=ancestor.scope_type,
+                            scope_entity_id=ancestor.scope_entity_id,
+                            model_resolution=model_resolution, focus=focus,
+                        )
+                    except AppError:
+                        continue
+                    if (ancestor_memory.history_closed
+                            or ancestor_memory.invalidated_reasons.get("record")):
+                        continue
+                    try:
+                        ancestor_history = await self.model_history(
+                            session, project=project, thread_id=ancestor.id,
+                            model_resolution=model_resolution, max_turn_groups=12,
+                            offset_groups=0, search=search,
+                            suppressed_messages=ancestor_memory.suppressed_message_ids,
+                            memory=ancestor_memory, include_ancestors=False,
+                            source_free_only=True,
+                        )
+                    except AgentHistoryInvalid:
+                        continue
+                    ancestor_hits.extend(ancestor_history.search_hits)
+            if ancestor_hits:
+                seen = {hit.message_id for hit in history.search_hits}
+                merged = list(history.search_hits)
+                for hit in sorted(ancestor_hits, key=lambda item: item.at, reverse=True):
+                    if len(merged) >= search.limit:
+                        break
+                    if hit.message_id in seen:
+                        continue
+                    merged.append(hit)
+                    seen.add(hit.message_id)
+                history = replace(history, search_hits=tuple(merged))
         # A mandatory choice retains its origin even when the prompt scans no history.
         # The same active notes and skill must also be selected for the new turn's guards.
         if question_turn is not None and question_turn.id not in history.selected_turn_ids:

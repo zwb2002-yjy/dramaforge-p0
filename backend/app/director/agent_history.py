@@ -22,6 +22,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.assets.models import Shot
 from app.contracts.agent import AgentMessage
 from app.director.agent_budget import DEFAULT_TOKENS_PER_BYTE
 from app.director.agent_sources import (
@@ -163,6 +164,46 @@ def _search_excerpt(content: str, query: str) -> str:
     return ("…" if start else "") + excerpt + ("…" if end < len(content) else "")
 
 
+async def ancestor_search_threads(
+    session: AsyncSession, *, project_id: UUID, thread: DirectorThread,
+) -> list[DirectorThread]:
+    """Parent conversations whose history may be searched from this thread.
+
+    Visibility follows the memory hierarchy: project -> scene -> shot. Sibling and
+    descendant conversations stay out of scope, so a project search cannot surface
+    a transient local note.
+    """
+    if thread.scope_type == "project":
+        return []
+    ancestors: list[DirectorThread] = []
+    project_thread = await session.scalar(
+        select(DirectorThread).where(
+            DirectorThread.project_id == project_id,
+            DirectorThread.scope_type == "project",
+            DirectorThread.scope_entity_id == project_id,
+        )
+    )
+    if project_thread is not None and project_thread.id != thread.id:
+        ancestors.append(project_thread)
+    if thread.scope_type == "shot":
+        scene_id = await session.scalar(
+            select(Shot.scene_id).where(
+                Shot.id == thread.scope_entity_id, Shot.project_id == project_id,
+            )
+        )
+        if scene_id is not None:
+            scene_thread = await session.scalar(
+                select(DirectorThread).where(
+                    DirectorThread.project_id == project_id,
+                    DirectorThread.scope_type == "scene",
+                    DirectorThread.scope_entity_id == scene_id,
+                )
+            )
+            if scene_thread is not None and scene_thread.id != thread.id:
+                ancestors.append(scene_thread)
+    return ancestors
+
+
 async def load_agent_history(
     session: AsyncSession,
     *,
@@ -195,7 +236,7 @@ async def load_agent_history(
     if type(offset_groups) is not int or not 0 <= offset_groups <= 100_000:
         raise AgentHistoryInvalid("History range offset is out of bounds")
     thread = await session.scalar(
-        select(DirectorThread.id).where(
+        select(DirectorThread).where(
             DirectorThread.id == thread_id,
             DirectorThread.project_id == project_id,
         )
@@ -401,6 +442,8 @@ async def load_agent_history(
             search_hits.append(HistorySearchHit(
                 turn_id=row.turn_id, message_id=row.id,
                 source_thread_id=thread_id,
+                scope_type=thread.scope_type,
+                scope_entity_id=thread.scope_entity_id,
                 role="user" if row.role == "user" else "assistant",
                 excerpt=_search_excerpt(row.content, search.query),
                 at=started[row.turn_id],

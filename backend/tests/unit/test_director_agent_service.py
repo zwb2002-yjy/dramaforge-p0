@@ -208,6 +208,53 @@ async def test_strict_window_retry_loops_inside_one_model_step(agent_world, monk
     assert generated[0]["prepared_request"] is counted[1]
 
 
+async def test_strict_window_preflight_bound_halts_closed(agent_world, monkeypatch):
+    """Exhausting the bounded rebuild loop stops before an uncounted submission."""
+    from tests.unit.test_litellm_text_bridge import strict_text_budget
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    for index in range(4):
+        result = await submit(world, thread.id, AgentRequest(
+            content=f"第{index}轮：保留素雅画风", request_key=f"bound-history-{index}",
+        ), model=ScriptedModel(AgentModelResponse(text=f"已记录第{index}轮。")))
+        assert result.status == "completed"
+    budget = strict_text_budget()
+    counted: list[object] = []
+    generated: list[dict[str, object]] = []
+    binding = text_transport.ResolvedAgentTextModel(
+        model_id="frozen", resolution={
+            "connection_revision_id": "r1", "text_context_budget": budget.model_dump(mode="json"),
+        }, text_model=None, native_options={},
+    )
+
+    async def preflight(self, request):
+        counted.append(request)
+        raise ValidationAppError("context limit", details={
+            "code": "DIRECTOR_TOKEN_CONTEXT_LIMIT", "generation_submitted": False,
+        })
+
+    async def generate(self, **kwargs):
+        generated.append(kwargs)
+        return AgentModelResponse(text="must not submit")
+
+    async def resolve(_session, *, project):
+        return binding
+
+    monkeypatch.setattr(text_admission, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "preflight_context", preflight)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "generate", generate)
+    accepted = await accept_turn(
+        world, thread.id, AgentRequest(content="继续当前方案", request_key="preflight-bound"),
+        model=binding,
+    )
+    result = await execute(world, accepted, model=binding)
+    assert result.status == "failed" and result.stop_reason == "context_limit"
+    assert len(counted) == 4 and not generated
+    assert len({request.wire_identity() for request in counted}) == 4
+    assert len(counted[3].payload.messages) < len(counted[0].payload.messages)
+
+
 async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, monkeypatch):
     """A counted rejection carries its measurement and jumps near a fitting omission.
 
