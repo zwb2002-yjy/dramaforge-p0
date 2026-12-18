@@ -142,6 +142,86 @@ describe("Complete film plan in the project conversation", () => {
     ]);
   });
 
+  it("discloses the saved second frame and the no-downgrade rule before generation", () => {
+    const plan = fixture();
+    const episode = plan.episodes[0];
+    const draft = {
+      key: "motion",
+      draft_shot: { scene_number: 1, shot_number: 1 },
+      selection_rule: "approved_plan_technical_selection_v1" as const,
+      execution: {
+        stage: "video" as const,
+        mode_id: "first_last_frame" as const,
+        prompt: "灯笼渐渐亮起",
+        requested_binding_id: "video-binding",
+        output: { aspect_ratio: "9:16" as const, duration_seconds: 5 },
+      },
+      first_frame: {
+        generation_key: "frame",
+        source: "delivered_plan_formal_keyframe" as const,
+      },
+      last_frame: { binding_id: "saved-tail", binding_version: 2 },
+    };
+    episode.generations = [draft];
+    const referenceScope = {
+      ...draft.first_frame,
+      role: "first_frame" as const,
+      max_count: 1 as const,
+      contracts_by_mime: { "image/png": null },
+      transport: "bytes" as const,
+      source_verified_at: "materialization" as const,
+      model_native_options: {},
+      last_frame: {
+        selection: draft.last_frame,
+        shot_id: "actual-shot",
+        binding_owner_id: "owner",
+        artifact_id: "tail-artifact",
+        fingerprint: "e".repeat(64),
+        mime_type: "image/png",
+        resolution_mode: "direct_artifact" as const,
+        stage: "video" as const,
+        label: "河岸灯影尾帧",
+      },
+    };
+    episode.generation_facts.motion = {
+      model_id: "fl2va-contract",
+      model_revision: "v2",
+      binding_id: "video-binding",
+      connection_revision_id: "connection-revision",
+      credential_revision_id: null,
+      manifest_hash: "a".repeat(64),
+      wire_fingerprint: null,
+      effective_prompt: draft.execution.prompt,
+      reference_scope: referenceScope,
+      egress: {
+        mode: "current",
+        policy_revision: 1,
+        policy_revision_id: null,
+        actual_processing_location: "local",
+        destination_revision_id: "destination",
+        destination_host: "127.0.0.1",
+        purpose: "video_generation",
+        required_purposes: [],
+        payload_summary: { text_count: 1, reference_count: 2, file_count: 0, fragment_count: 0 },
+        source_eligibility: {
+          allowed: true,
+          status: "eligible",
+          eligibility_fingerprint: "c".repeat(64),
+        },
+        blockers: [],
+      },
+    };
+    render(
+      <UiProvider>
+        <CompleteFilmPlanCard projectId="project-1" plan={plan} />
+      </UiProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "第 1 集 · 灯会1" }));
+    fireEvent.click(screen.getByRole("button", { name: "第 1 项生成 · fl2va-contract" }));
+    expect(screen.getByText(/第二张是此镜头已保存的尾帧「河岸灯影尾帧」/)).toBeVisible();
+    expect(screen.getByText(/按首帧、尾帧的顺序提交两张图；尾帧或许可变化时停止/)).toBeVisible();
+  });
+
   it("explains why an overlong new voice needs an updated plan", () => {
     const plan = fixture();
     plan.episodes[0].steps.unshift({

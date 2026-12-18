@@ -1414,6 +1414,13 @@ class WorkbenchExecutionService:
         if shot is None or shot.project_id != project.id:
             raise WorkbenchExecutionError("shot not found")
 
+        if first_last_video and [ref.purpose for ref in execution_input.references] not in (
+            ["last_frame"], ["first_frame", "last_frame"],
+        ):
+            raise WorkbenchExecutionError(
+                "首尾帧模式只接受顺序固定的一张正式首帧和一张尾帧。",
+                details={"code": "MODEL_INPUT_COMBINATION_UNSUPPORTED"},
+            )
         if execution_input.stage == "video" and (last_frame_video or first_last_video):
             last_frames = [ref for ref in references if ref.purpose == "last_frame"]
             if len(last_frames) != 1:
@@ -1456,6 +1463,10 @@ class WorkbenchExecutionService:
                 stage=execution_input.stage,
                 references=references,
             )
+            if first_last_video:
+                # Saved bindings normally sort before an implicit Formal frame.
+                # For this exact two-slot contract, wire order is role order.
+                references.sort(key=lambda reference: reference.purpose != "first_frame")
 
         effective_mode_id = execution_input.mode_id
         operation_key: Literal["image.generate", "video.generate"] = (

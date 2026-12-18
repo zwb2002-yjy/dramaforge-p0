@@ -102,8 +102,30 @@ async def _require_current_first_frame(
     generation = next((slot for slot in episode.generations if slot.key == key), None)
     if generation is None:
         raise planned_execution_expired()
-    if not isinstance(generation, CompleteFilmDraftGeneration) or generation.first_frame is None:
+    if not isinstance(generation, CompleteFilmDraftGeneration):
         return
+    paired = generation.last_frame is not None
+    if paired != (workbench.get("ui_mode_id") == "first_last_frame"):
+        raise planned_execution_expired()
+    if generation.first_frame is None:
+        return
+    if paired:
+        facts = plan.plan_data.get("generation_facts")
+        try:
+            approved = CompleteFilmGenerationFacts.model_validate(
+                facts.get(film_media_key(episode.episode_number, generation.key))
+                if isinstance(facts, dict) else None,
+            ).reference_scope
+        except ValidationError as exc:
+            raise planned_execution_expired() from exc
+        if (
+            approved is None or approved.last_frame is None
+            or approved.generation_key != generation.first_frame.generation_key
+            or approved.source != generation.first_frame.source
+            or approved.last_frame.shot_id != shot_id
+            or approved.last_frame.selection != generation.last_frame
+        ):
+            raise planned_execution_expired()
     if original := delivered_first_frame(
         delivered_film_input(plan.plan_data), episode_number=episode.episode_number,
         generation=generation,
@@ -116,7 +138,7 @@ async def _require_current_first_frame(
             shot_version < source_version or reference.artifact_id is None
             or reference.fingerprint is None or not matches_planned_first_frame(
                 workbench, artifact_id=reference.artifact_id, artifact_hash=reference.fingerprint,
-                mime_type=reference.mime_type,
+                mime_type=reference.mime_type, allow_saved_last_frame=paired,
             )
         ):
             raise planned_execution_expired()
@@ -167,7 +189,7 @@ async def _require_current_first_frame(
             workbench,
             artifact_id=reference.artifact_id,
             artifact_hash=reference.fingerprint,
-            mime_type=reference.mime_type,
+            mime_type=reference.mime_type, allow_saved_last_frame=paired,
         )
     ):
         raise planned_execution_expired()
@@ -194,9 +216,26 @@ async def _planned_media_source_proof(
     if source_basis.has_sources != bool(generation.context_sources):
         raise production_source_error()
     async def recheck() -> None:
-        if not source_basis.has_sources and not generation.pinned_image_references:
+        tail = generation.reference_scope.last_frame if generation.reference_scope else None
+        if not (source_basis.has_sources or generation.pinned_image_references or tail):
             return
         project = await session.get(Project, scope.project_id)
+        if tail is not None:
+            from app.production.film_frame_references import (
+                matches_film_last_frame,
+                require_frozen_film_last_frame,
+            )
+
+            workbench = run.input_snapshot.get("workbench_plan")
+            if (
+                project is None or run.input_snapshot.get("shot_id") != str(tail.shot_id)
+                or not matches_film_last_frame(workbench, tail)
+            ):
+                raise planned_execution_expired()
+            await require_frozen_film_last_frame(
+                session, project=project, actor_id=scope.actor_id, shot_id=tail.shot_id,
+                model_binding_id=generation.binding_id, expected=tail, egress=generation.egress,
+            )
         if generation.pinned_image_references:
             from app.production.film_image_references import (
                 matches_film_image_references,

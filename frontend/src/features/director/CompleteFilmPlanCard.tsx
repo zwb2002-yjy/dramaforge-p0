@@ -431,6 +431,16 @@ export function CompleteFilmPlanCard({
             const referencePosition = (episode.generations ?? []).findIndex(
               (item) => item.key === facts.reference_scope?.generation_key,
             );
+            const frameScope = facts.reference_scope;
+            const savedTail =
+              frameScope && "last_frame" in frameScope ? frameScope.last_frame : null;
+            const savedTailLabel =
+              savedTail &&
+              typeof savedTail === "object" &&
+              "label" in savedTail &&
+              typeof savedTail.label === "string"
+                ? savedTail.label
+                : null;
             return (
               <Disclosure
                 key={generation.key}
@@ -474,8 +484,14 @@ export function CompleteFilmPlanCard({
                       : referencePosition >= 0
                         ? `使用本集第 ${referencePosition + 1} 项生成并选用的关键帧作为首帧`
                         : "需要重新核对已批准的首帧来源"}
-                    ，最多 {facts.reference_scope.max_count} 张。
+                    ，首帧最多 {facts.reference_scope.max_count} 张。
                     提交视频生成前会核对图片版本、内容与许可。
+                  </p>
+                )}
+                {savedTailLabel && (
+                  <p>
+                    第二张是此镜头已保存的尾帧「{savedTailLabel}
+                    」。按首帧、尾帧的顺序提交两张图；尾帧或许可变化时停止，不改为单首帧。
                   </p>
                 )}
                 <p className="pre-wrap">{facts.effective_prompt}</p>

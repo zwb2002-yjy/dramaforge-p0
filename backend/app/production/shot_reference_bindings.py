@@ -485,6 +485,31 @@ class ShotReferenceService:
         await self._session.delete(binding)
         await self._session.flush()
 
+    async def saved_video_last_frame(
+        self, *, project_id: UUID, shot_id: UUID, actor: User, lock: bool = False,
+    ) -> tuple[ShotReferenceBinding, ResolvedReferenceRead] | None:
+        """Read the one ordinary private saved tail and its one resolved image."""
+        await self._require_project_shot(project_id=project_id, shot_id=shot_id, actor=actor)
+        query = select(ShotReferenceBinding).where(
+            ShotReferenceBinding.project_id == project_id,
+            ShotReferenceBinding.shot_id == shot_id,
+            ShotReferenceBinding.experiment_branch_id.is_(None),
+            ShotReferenceBinding.purpose == "last_frame",
+            ShotReferenceBinding.stage.in_(("video", "both")),
+        ).limit(2).execution_options(populate_existing=True)
+        if lock:
+            query = query.with_for_update(read=True)
+        bindings = (await self._session.scalars(query)).all()
+        if len(bindings) != 1:
+            return None
+        binding = bindings[0]
+        if binding.public_asset_link_id is not None or binding.publication_item_id is not None:
+            return None
+        refs = await self._resolve_binding(project_id=project_id, binding=binding, actor=actor)
+        if len(refs) != 1 or not refs[0].mime_type.startswith("image/"):
+            return None
+        return binding, refs[0]
+
     async def resolve_shot(
         self, *, project_id: UUID, shot_id: UUID, actor: User
     ) -> list[ResolvedReferenceRead]:

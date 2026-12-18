@@ -53,14 +53,29 @@ def matches_planned_first_frame(
     artifact_id: UUID,
     artifact_hash: str,
     mime_type: str,
+    allow_saved_last_frame: bool = False,
 ) -> bool:
-    """Check that the compiled plan sends exactly the adopted first frame."""
-    if not isinstance(workbench_plan, dict) or (
-        (workbench_plan.get("ui_mode_id") or workbench_plan.get("mode_id")) != "first_frame"
-    ):
+    """Match the adopted first exactly, optionally with one ordered saved video tail."""
+    if not isinstance(workbench_plan, dict):
+        return False
+    mode = workbench_plan.get("ui_mode_id") or workbench_plan.get("mode_id")
+    pair = mode == "first_last_frame" and allow_saved_last_frame
+    if mode != "first_frame" and not pair:
         return False
     refs = workbench_plan.get("planned_references")
-    if not isinstance(refs, list) or len(refs) != 1 or not isinstance(ref := refs[0], dict):
+    if not isinstance(refs, list) or len(refs) != (2 if pair else 1) or not isinstance(
+        ref := refs[0], dict,
+    ):
+        return False
+    if pair and not (
+        isinstance(tail := refs[1], dict)
+        and tail.get("role") == tail.get("purpose") == "last_frame"
+        and tail.get("delivery") == "exact" and tail.get("source") == "private"
+        and isinstance(tail.get("binding_id"), str) and tail["binding_id"]
+        and isinstance(tail.get("artifact_id"), str) and tail["artifact_id"] != str(artifact_id)
+        and isinstance(tail.get("fingerprint"), str) and tail["fingerprint"] != artifact_hash
+        and isinstance(tail.get("mime_type"), str) and tail["mime_type"].startswith("image/")
+    ):
         return False
     return (
         ref.get("artifact_id") == str(artifact_id)

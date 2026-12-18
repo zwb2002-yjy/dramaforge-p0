@@ -8,6 +8,7 @@ export const filmStepNames: Record<string, string> = {
 };
 
 export const filmStepWaitReasons: Record<string, string> = {
+  COMPLETE_FILM_LAST_FRAME_NOT_READY: "请先采用故事、给同一镜头保存一张尾帧，再重新确认方案。",
   COMPLETE_FILM_VOICE_DURATION_MISMATCH: "新配音长于片段，请调整片段时长并重新确认方案。",
 };
 

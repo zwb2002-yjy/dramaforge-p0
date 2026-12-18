@@ -41,6 +41,7 @@ from app.contracts.film_story_updates import (
     film_story_text_hash,
 )
 from app.contracts.production_facts import ExecutionDiagnosticsInput, ExecutionDiagnosticsRead
+from app.contracts.production_film import CompleteFilmSavedLastFrame
 from app.director.agent_facts import (
     DirectorLedgerRead,
     GoalExecutionRead,
@@ -347,6 +348,9 @@ class SceneRead(_Strict):
 
 
 class ShotRead(_Strict):
+    saved_last_frame: CompleteFilmSavedLastFrame | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     id: UUID
     scene_id: UUID
     shot_number: int
@@ -467,7 +471,12 @@ _DEFINITIONS = (
         ShotPage,
         ("project", "story", "scene"),
     ),
-    _Definition("shot_get", "Read one shot within the authorized scope.", ShotInput, ShotRead),
+    _Definition(
+        "shot_get",
+        "Read one authorized shot and its exact saved video tail if uniquely resolved.",
+        ShotInput,
+        ShotRead,
+    ),
     _Definition(
         "shot_execution_diagnostics",
         "Read one shot's execution and review receipts. Use node_run_id for an exact run or "
@@ -570,7 +579,10 @@ _DELIVERY_PLAN = _Definition(
     "media, edited clips, MP4 and available subtitles) or revision. Give each generation a "
     "stable key and after list; clips cite their episode's generation_key. Use numbered draft "
     "shots and exact output options. First-frame video uses the keyframe's draft shot and key "
-    "in first_frame. The keyframe may be intermediate. For supported draft omni_reference, "
+    "in first_frame. The keyframe may be intermediate. For first_last_frame on an already "
+    "saved shot, also copy its exact saved_last_frame from shot_get into last_frame. If missing, "
+    "tell the user to save the story and one eligible video tail on that shot before proposing; "
+    "do not substitute a reference or silently downgrade. For supported draft omni_reference, "
     "copy exact asset_version sources from film_materials_list into image_references and verify "
     "asset kind with asset_get: purpose identity for character, generic_reference for scene. "
     "Do not drop unsupported inputs or switch bindings silently. "
@@ -1267,7 +1279,24 @@ class ToolExecutor:
                 await self._authorize_story_read(session, context, project, "shot", [shot])
                 containing_scene = await reader.scene(shot.scene_id)
                 observe("scene", containing_scene.id, containing_scene.version)
-                return _shot_read(shot, containing_scene.episode_id)
+                result = _shot_read(shot, containing_scene.episode_id)
+                from app.access.models import User
+                from app.production.shot_reference_bindings import ShotReferenceService
+
+                actor = await session.get(User, context.actor_id)
+                if actor is None:
+                    raise _failure("ToolPermissionDenied", "Owner is outside the current scope.")
+                saved = await ShotReferenceService(session).saved_video_last_frame(
+                    project_id=project.id, shot_id=shot.id, actor=actor,
+                )
+                if saved is not None:
+                    binding, _ = saved
+                    result = result.model_copy(update={
+                        "saved_last_frame": CompleteFilmSavedLastFrame(
+                            binding_id=binding.id, binding_version=binding.version,
+                        ),
+                    })
+                return result
             if definition.name == "assets_list" and isinstance(inputs, PageInput):
                 assets = await reader.assets(limit=inputs.limit + 1, offset=inputs.offset)
                 for asset in assets[: inputs.limit]:

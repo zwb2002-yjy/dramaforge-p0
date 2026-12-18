@@ -31,6 +31,7 @@ from app.contracts.production_film import (
     CompleteFilmGenerationInput,
     CompleteFilmNarrationApproval,
     CompleteFilmNarrationGeneration,
+    CompleteFilmSavedLastFrameProof,
 )
 from app.director.agent_source_basis import read_source_basis
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
@@ -92,6 +93,7 @@ from app.production.application.events import (
     append_production_notice,
 )
 from app.production.application.run_facts import ProductionRunFacts
+from app.production.film_frame_references import matches_film_last_frame
 from app.production.film_port import (
     FilmProduction,
     require_delivered_first_frame,
@@ -717,6 +719,7 @@ async def _adopt_media(
     first_frame_receipt: dict[str, object] | None,
     original_frame: DeliveredFirstFrameBinding | None,
     narration_scope: CompleteFilmNarrationApproval | None = None,
+    last_frame: CompleteFilmSavedLastFrameProof | None = None,
 ) -> dict[str, object] | None:
     if isinstance(generation, CompleteFilmNarrationGeneration):
         if narration_scope is None:
@@ -794,10 +797,11 @@ async def _adopt_media(
                 workbench,
                 artifact_id=reference.artifact_id,
                 artifact_hash=reference.fingerprint,
-                mime_type=reference.mime_type,
+                mime_type=reference.mime_type, allow_saved_last_frame=last_frame is not None,
             )
+            or last_frame is not None and not matches_film_last_frame(workbench, last_frame)
         ):
-            raise _stale("原视频任务没有使用批准的那张首帧")
+            raise _stale("原视频任务没有使用已批准的首帧和适用的尾帧")
     if (
         expected_id is None
         or expected_version is None
@@ -1259,8 +1263,12 @@ async def execute_complete_film_step(
             delivered_film_input(plan.plan_data), episode_number=episode.episode_number,
             generation=generation,
         ) if isinstance(generation, CompleteFilmDraftGeneration) else None
+        facts = plan.plan_data.get("generation_facts")
+        generation_facts = (
+            facts.get(film_media_key(episode.episode_number, generation.key))
+            if isinstance(facts, dict) else None
+        )
         if step_key == "generate_media":
-            facts = plan.plan_data.get("generation_facts")
             if not isinstance(facts, dict):
                 raise _invalid("方案缺少已批准的生成事实")
             return await _generate_media(
@@ -1270,11 +1278,17 @@ async def execute_complete_film_step(
                 plan=plan,
                 scope=scope,
                 generation=generation,
-                generation_facts=facts.get(film_media_key(episode.episode_number, generation.key)),
+                generation_facts=generation_facts,
                 story=story,
                 first_frame_receipt=first_frame_receipt,
                 original_frame=original_frame,
             )
+        last_frame = None
+        if isinstance(generation, CompleteFilmDraftGeneration) and generation.last_frame:
+            reference = CompleteFilmGenerationFacts.model_validate(generation_facts).reference_scope
+            last_frame = reference.last_frame if reference is not None else None
+            if last_frame is None or last_frame.selection != generation.last_frame:
+                raise _stale("视频没有已批准的尾帧保存版本")
         return await _adopt_media(
             session,
             scope=scope,
@@ -1285,6 +1299,7 @@ async def execute_complete_film_step(
             original_frame=original_frame,
             narration_scope=film_narration_approval(episode, generation)
             if isinstance(generation, CompleteFilmNarrationGeneration) else None,
+            last_frame=last_frame,
         )
     if generation_key is not None:
         raise _invalid("分集剪辑与交付步骤不能绑定单镜生成槽")

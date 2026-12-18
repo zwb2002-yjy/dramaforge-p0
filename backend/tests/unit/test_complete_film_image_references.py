@@ -62,10 +62,11 @@ def offline_byok(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _h3(
     session: AsyncSession, *, project: Project, actor: User,
+    catalog_model: str = "@contract/sglang-h3-ref2va-v1",
 ) -> tuple[ProviderModelBinding, ProviderConnectionRevision, ProviderDestinationRevision]:
     manifest = next(
         item for item in CATALOG_MODELS
-        if item["model_id"] == "@contract/sglang-h3-ref2va-v1" and item["lifecycle"] == "active"
+        if item["model_id"] == catalog_model and item["lifecycle"] == "active"
     )
     model_id = "/models/offline-h3"
     entry = ModelCatalogEntry(
@@ -87,6 +88,15 @@ async def _h3(
         enabled=True, verification_status="verified",
         created_by=actor.id, updated_by=actor.id,
     )
+    existing = await session.scalar(select(ModelCatalogEntry).where(
+        ModelCatalogEntry.provider_type == entry.provider_type,
+        ModelCatalogEntry.protocol_profile == entry.protocol_profile,
+        ModelCatalogEntry.model_id == entry.model_id,
+        ModelCatalogEntry.model_revision == entry.model_revision,
+    ))
+    if existing is not None:
+        assert existing.contract_manifest_hash == entry.contract_manifest_hash
+        entry = existing
     session.add_all([entry, connection])
     await session.flush()
     revision = ProviderConnectionRevision(
@@ -140,9 +150,12 @@ def offline_approved_h3_contract(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def simulated_review(provider_type, protocol_profile, model_id, model_revision, digest, **kw):
         blocker = original(provider_type, protocol_profile, model_id, model_revision, digest, **kw)
-        if (provider_type, protocol_profile, model_id, model_revision) == (
-            "openai_compatible_media", "openai_media_v1", "@contract/sglang-h3-ref2va-v1", "v3",
-        ):
+        if (provider_type, protocol_profile) == ("openai_compatible_media", "openai_media_v1") and (
+            model_id, model_revision,
+        ) in {
+            ("@contract/sglang-h3-ref2va-v1", "v3"),
+            ("@contract/sglang-h3-fl2va-v1", "v2"),
+        }:
             assert blocker == "DYNAMIC_MODEL_CAPABILITY_UNVERIFIED"
             return None
         return blocker
@@ -153,12 +166,14 @@ def offline_approved_h3_contract(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _image(
     session: AsyncSession, *, project: Project, actor: User, kind: str, name: str, order: int,
+    data: bytes | None = None,
 ) -> tuple[Asset, Artifact, dict[str, object]]:
+    payload = name.encode() if data is None else data
     artifact = Artifact(
         project_id=project.id, artifact_type="image", storage_state="available",
         object_key=f"images/offline-{uuid4()}.png",
-        content_hash=sha256(name.encode()).hexdigest(),
-        mime_type="image/png", byte_size=len(name.encode()),
+        content_hash=sha256(payload).hexdigest(),
+        mime_type="image/png", byte_size=len(payload),
     )
     asset = Asset(project_id=project.id, kind=kind, name=name, status="active")
     session.add_all([asset, artifact])
@@ -444,3 +459,294 @@ async def test_catalog_is_not_a_product_approval_for_h3(session: AsyncSession) -
     assert denied.value.details["code"] == "DYNAMIC_MODEL_CAPABILITY_UNVERIFIED"
     assert not await session.scalar(select(func.count(NodeRun.id)))
     assert not await session.scalar(select(func.count(ProviderOperation.id)))
+
+
+_FL2VA = "@contract/sglang-h3-fl2va-v1"
+_FRAME_STORY = (
+    "# 第1集：灯会\n## 场景1：河岸\n### 镜头1：远景\n画面：小林走向水边。\n时长：5"
+)
+
+
+def _pair_film(image, video, saved_tail, *, duration: int = 5):
+    draft = {"scene_number": 1, "shot_number": 1}
+    prompt = "小林走向水边。"
+    rule = "approved_plan_technical_selection_v1"
+    return CompleteFilmPlanInput.model_validate({
+        "title": "灯会", "episodes": [{
+            "episode_number": 1, "title": "灯会", "story_markdown": _FRAME_STORY,
+            "clips": [{"source": {"kind": "generated_media", "generation_key": "motion"},
+                       "duration_seconds": 5}],
+            "generations": [
+                {
+                    "key": "start", "draft_shot": draft, "selection_rule": rule,
+                    "execution": {"stage": "image_keyframe", "mode_id": "text_to_image",
+                                  "prompt": prompt, "requested_binding_id": image.id,
+                                  "output": {"aspect_ratio": "9:16"}},
+                },
+                {
+                    "key": "motion", "draft_shot": draft, "selection_rule": rule,
+                    "execution": {"stage": "video", "mode_id": "first_last_frame",
+                                  "prompt": prompt, "requested_binding_id": video.id,
+                                  "output": {"aspect_ratio": "9:16",
+                                             "duration_seconds": duration}},
+                    "first_frame": {"generation_key": "start"},
+                    "last_frame": {
+                        "binding_id": saved_tail.id, "binding_version": saved_tail.version,
+                    },
+                },
+            ],
+        }],
+    })
+
+
+@pytest.mark.parametrize(
+    "change", [None, "binding_version", "source_revoked", "receiver", "order", "transport"],
+)
+async def test_saved_first_last_frames_through_approved_plan_to_wire(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+    offline_approved_h3_contract: None, change: str | None,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from app.access.project_data_policy import ProjectDataPolicy
+    from app.assets.models import Shot
+    from app.assets.script_import import import_script
+    from app.director.business_flow_models import DirectorBusinessFlowInstance
+    from app.execution.product_path import execute_media_node_run
+    from app.production.shot_reference_bindings import (
+        BindingCreate,
+        BindingUpdate,
+        ShotReferenceService,
+    )
+    from app.providers import egress as provider_egress
+    from app.shared.errors import AppError
+    from production_harness import agnes_image_binding, install_fake_agnes, png
+    from tests.formal_fixture import approve_candidate
+
+    plain_network = AsyncMock(side_effect=AssertionError("unmocked synthetic network"))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", plain_network)
+    image_requests = install_fake_agnes(monkeypatch, colors=["green"])
+    fake_agnes = provider_egress.guarded_provider_transport
+    sent: list[dict[str, object]] = []
+
+    def receive(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.agnes-ai.cn":
+            return fake_agnes().handler(request)
+        assert request.url.host == "127.0.0.1"
+        assert request.method == "POST" and request.url.path == "/v1/videos"
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "offline-two-frames", "status": "queued"})
+
+    monkeypatch.setattr(provider_egress, "guarded_provider_transport", lambda **_: httpx.MockTransport(
+        receive,
+    ))
+    project, actor, thread = await seed_master_run_project(session, work_type="single_comic")
+    turn = await seed_master_run_turn(session, project, actor, thread)
+    await select_access_scope(
+        session, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+    )
+    await ProjectDataPolicy(session, actor=actor, project=project).set_allow_external_cloud(
+        allow_external_cloud=True,
+    )
+    still = await agnes_image_binding(session, project=project, owner=actor)
+    workspace = await session.get(Workspace, project.workspace_id)
+    image_connection = await session.get(ProviderConnection, still.connection_id)
+    assert workspace is not None and image_connection is not None
+    await DestinationService(session, actor=actor, workspace=workspace).declare(
+        binding_ref=str(still.id), expected_revision=0,
+        expected_configuration_hash=destination_configuration_hash(still, image_connection),
+        processing_location="external", purposes=["image_generation"],
+    )
+    await select_project_media(session, project.id, still)
+    motion, revision, destination = await _h3(
+        session, project=project, actor=actor, catalog_model=_FL2VA,
+    )
+    imported = await import_script(
+        session, project_id=project.id, actor_id=actor.id, actor=actor,
+        filename="synthetic.md", text=_FRAME_STORY, authored_by_owner=True,
+    )
+    [shot_id] = imported.shot_ids
+    shot = await session.get(Shot, shot_id)
+    assert shot is not None
+    tail_bytes = png("blue")
+    tail_asset, tail, tail_member = await _image(
+        session, project=project, actor=actor, kind="scene", name="保存的河岸尾帧",
+        order=0, data=tail_bytes,
+    )
+    bindings = ShotReferenceService(session)
+    reference = await bindings.create_binding(
+        project_id=project.id, shot_id=shot.id, actor=actor,
+        body=BindingCreate(
+            asset_id=tail_asset.id, resolution_mode="current_formal", stage="video",
+            purpose="last_frame", label="河岸尾帧",
+        ),
+    )
+    film = _pair_film(still, motion, reference)
+    if change is None:
+        # The same real saved binding is unavailable before this Shot is adopted.
+        with pytest.raises(ValidationAppError) as missing_shot:
+            await FilmProduction(session).preview_generation(
+                project_id=project.id, actor_id=actor.id, generation=film.episodes[0].generations[1],
+                known_shot_id=None,
+            )
+        assert missing_shot.value.details["code"] == "COMPLETE_FILM_LAST_FRAME_NOT_READY"
+        extra = await bindings.create_binding(
+            project_id=project.id, shot_id=shot.id, actor=actor,
+            body=BindingCreate(artifact_id=tail.id, resolution_mode="direct_artifact",
+                               purpose="last_frame", stage="video"),
+        )
+        with pytest.raises(ValidationAppError) as ambiguous:
+            await FilmProduction(session).preview_generation(
+                project_id=project.id, actor_id=actor.id, generation=film.episodes[0].generations[1],
+                known_shot_id=shot.id,
+            )
+        assert ambiguous.value.details["code"] == "COMPLETE_FILM_LAST_FRAME_NOT_READY"
+        await bindings.delete_binding(project_id=project.id, binding_id=extra.id, actor=actor)
+    service = MasterRunService(
+        session, actor=actor, project=project, film_production=FilmProduction(session),
+        run_production=ProductionRunFacts(session),
+    )
+    run = await service.create_for_origin_turn(turn_id=turn.id, goal="按已保存首尾帧制作视频")
+    plan, proposal_id = await service.propose_complete_film(
+        turn, film=film, source_basis=AgentSourceBasis(), max_provider_calls=2,
+    )
+    preview = await service.complete_film_preview(plan)
+    assert preview.new_provider_calls == 2
+    facts = preview.episodes[0].generation_facts["motion"]
+    assert facts.reference_scope is not None and facts.wire_fingerprint is None
+    assert facts.egress.payload_summary.reference_count == 2
+    assert facts.egress.destination_revision_id == destination.id
+    assert facts.connection_revision_id == revision.id and facts.reference_scope.transport == "bytes"
+    pinned = facts.reference_scope.last_frame
+    assert pinned is not None
+    assert (pinned.selection.binding_id, pinned.selection.binding_version, pinned.shot_id) == (
+        reference.id, reference.version, shot.id,
+    )
+    assert (pinned.artifact_id, pinned.fingerprint, pinned.asset_version_reference_id) == (
+        tail.id, sha256(tail_bytes).hexdigest(), tail_member["asset_version_reference_id"],
+    )
+    assert not await session.scalar(select(func.count(NodeRun.id)))
+    assert not sent and not image_requests and shot.formal_keyframe_artifact_id is None
+    approvals = ProposalService(
+        session, actor=actor, film_production=FilmProduction(session),
+        run_production=ProductionRunFacts(session),
+    )
+    result = await approvals.partial_apply(
+        project=project, proposal_id=proposal_id, apply_input=PartialApplyInput(
+            decisions=[ProposalDecision(item_id=plan.decision_ref, decision="accepted")],
+        ),
+    )
+    assert not result.failed and result.accepted == [plan.decision_ref]
+    flows = service._flows()
+    instances = {item.flow_key: item for item in await flows.list_for_run(run.id)}
+
+    async def advance(instance: DirectorBusinessFlowInstance):
+        await _advance_complete_film(
+            session, actor=actor, project=project, service=flows, instance=instance,
+            execute_step=execute_complete_film_step, film_production=FilmProduction(session),
+        )
+        return await flows.complete_film_receipts(instance.id)
+
+    await advance(instances[STORY_FLOW_KEY])
+    frame_flow, movie_flow = (instances[film_media_key(1, key)] for key in ("start", "motion"))
+    frame_receipts = await advance(frame_flow)
+    assert "generate_media" not in (await advance(movie_flow))
+    assert not sent and not image_requests
+    store = InMemoryObjectStore()
+    await store.put_bytes(object_key=tail.object_key, data=tail_bytes, mime_type=tail.mime_type)
+    image = await execute_media_node_run(
+        session, node_run_id=UUID(str(frame_receipts["generate_media"]["node_run_id"])),
+        store=store, before_planned_dispatch=require_node_run_dispatch,
+    )
+    first = await session.get(Artifact, image.artifact_id)
+    assert first is not None and len(image_requests) == 1 and not sent
+    await select_access_scope(
+        session, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+    )
+    reviewed = await approve_candidate(session, shot=shot, artifact=first, actor_id=actor.id)
+    review = await session.get(NodeRun, reviewed.review_node_run_id)
+    assert review is not None
+    review.input_snapshot = {
+        **review.input_snapshot, "upstream_node_run_id": str(first.produced_by_run_id),
+    }
+    await session.flush()
+    adopted = (await advance(frame_flow))["adopt_media"]
+    assert adopted["artifact_id"] == str(first.id)
+    assert shot.formal_keyframe_artifact_id == first.id
+    receipt = (await advance(movie_flow))["generate_media"]
+    node = await session.get(NodeRun, UUID(str(receipt["node_run_id"])))
+    assert node is not None and node.status == "queued"
+    assert not sent
+    frozen = node.input_snapshot["workbench_plan"]
+    assert [
+        (ref["role"], ref["artifact_id"], ref["fingerprint"], ref["binding_id"])
+        for ref in frozen["planned_references"]
+    ] == [
+        ("first_frame", str(first.id), first.content_hash, None),
+        ("last_frame", str(tail.id), tail.content_hash, str(reference.id)),
+    ]
+    assert frozen["expected_shot_version"] == shot.version == adopted["shot_version"]
+
+    async def unexpected_grant(*_, **__):
+        pytest.fail("a saved two-frame film plan must never sign a public link")
+
+    monkeypatch.setattr(
+        "app.providers.reference_delivery.issue_artifact_reference", unexpected_grant,
+    )
+    if change == "binding_version":
+        await bindings.update_binding(
+            project_id=project.id, binding_id=reference.id, actor=actor,
+            body=BindingUpdate(expected_version=reference.version, label="edited"),
+        )
+    if change == "source_revoked":
+        await SourceUseService(session, project=project, actor=actor).declare(
+            artifact_id=tail.id, allowed_uses=["creation", "export"],
+            statement="Synthetic consent withdrawal", request_key="synthetic-revocation",
+        )
+    if change == "receiver":
+        connection = await session.get(ProviderConnection, motion.connection_id)
+        workspace = await session.get(Workspace, project.workspace_id)
+        assert connection is not None and workspace is not None
+        await DestinationService(session, actor=actor, workspace=workspace).declare(
+            binding_ref=str(motion.id), expected_revision=destination.revision,
+            expected_configuration_hash=destination_configuration_hash(motion, connection),
+            processing_location="local", purposes=["video_generation"],
+        )
+    if change == "order":
+        frozen = {**frozen, "planned_references": list(reversed(frozen["planned_references"]))}
+        node.input_snapshot = {**node.input_snapshot, "workbench_plan": frozen}
+    if change == "transport":
+        monkeypatch.setattr(OpenAICompatibleVideoCompiler, "reference_transport", "public_url")
+    await session.flush()
+
+    async def prepare():
+        return await prepare_media_submission(
+            session, project=project, run=node, node_type="video", snap=node.input_snapshot,
+            obj_store=store, prompt=facts.effective_prompt, canonical_image_bytes=None,
+            has_canonical_binding=False, canonical_artifact=None, frozen_identity=None,
+            workbench_plan=WorkbenchExecutionPlan.model_validate(frozen), op=None,
+            now=datetime.now(UTC), before_planned_dispatch=require_node_run_dispatch,
+        )
+
+    if change is not None:
+        with pytest.raises(AppError):
+            await prepare()
+        assert not await session.scalar(select(ProviderOperation.id).where(
+            ProviderOperation.node_run_id == node.id,
+        ))
+        assert not sent
+    else:
+        prepared = await prepare()
+        assert isinstance(prepared.compiled, CompiledVideoRequest)
+        assert prepared.compiled.reference_artifact_ids == [first.id, tail.id]
+        assert prepared.compiled.reference_fingerprints == [first.content_hash, tail.content_hash]
+        assert prepared.compiled.wire_request["task"] == "fl2va"
+        assert prepared.compiled.wire_request["conditions"] == [
+            {"type": "image", "role": "keyframe", "frame_index": index,
+             "uri": f"data:image/png;base64,{b64encode(data).decode()}"}
+            for index, data in ((0, png("green")), (-1, tail_bytes))
+        ]
+        response = await prepared.runtime.submit_video(prepared.compiled)
+        assert response.remote_task_id == "offline-two-frames"
+        assert sent == [prepared.compiled.wire_request]
+    plain_network.assert_not_awaited()

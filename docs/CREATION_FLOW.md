@@ -28,6 +28,10 @@ This chain describes media production. Research, independent published knowledge
 模式、能力、模型绑定和引用在预览时冻结。模式切换不自动替换模型；不兼容时预检和
 计划失败。所有模式的候选视频都须经过 Review 与显式 Formal 选择。
 
+完整影片方案可组合已批准的同镜正式首帧前驱和该镜头唯一的已保存项目尾帧。确认时冻结尾帧具体绑定、
+内容与模型接收方，视频生成前再核对双帧，不发公开图片链接。全新镜头没有保存尾帧时，须先采用故事并
+为该镜头保存尾帧再确认，不能由执行任务擅自创建尾帧绑定或降级为单首帧。
+
 ## Frontend routes
 
 机构版目标补充：人物/场景与独立图片、视频、配音素材可在真实Asset目标下进入同一Production链，

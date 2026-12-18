@@ -63,7 +63,7 @@ class CompleteFilmDraftOutput(BaseModel):
 class CompleteFilmDraftExecution(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
     stage: Literal["video"]
-    mode_id: Literal["text_to_video", "first_frame", "omni_reference"]
+    mode_id: Literal["text_to_video", "first_frame", "first_last_frame", "omni_reference"]
     prompt: str = Field(min_length=1, max_length=20000)
     requested_binding_id: UUID
     output: CompleteFilmDraftOutput
@@ -180,6 +180,34 @@ class CompleteFilmPinnedImageReference(BaseModel):
     asset_ai_permission_revision: int
 
 
+class CompleteFilmSavedLastFrame(BaseModel):
+    """The exact video-tail binding read from this real, already-saved shot."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    binding_id: UUID
+    binding_version: int = Field(strict=True, ge=1)
+
+
+class CompleteFilmSavedLastFrameProof(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    selection: CompleteFilmSavedLastFrame
+    shot_id: UUID
+    binding_owner_id: UUID
+    stage: Literal["video", "both"]
+    resolution_mode: Literal["direct_artifact", "current_formal", "pinned_version"]
+    artifact_id: UUID
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    mime_type: str = Field(pattern=r"^image/[a-zA-Z0-9.+-]+$", max_length=100)
+    label: str
+    asset_id: UUID | None = None
+    asset_version_id: UUID | None = None
+    asset_version_number: int | None = None
+    asset_version_reference_id: UUID | None = None
+    asset_ai_permission_revision: int | None = None
+
+
 class CompleteFilmDraftGeneration(CompleteFilmGenerationScope):
     draft_shot: CompleteFilmDraftShot
     execution: (
@@ -188,14 +216,20 @@ class CompleteFilmDraftGeneration(CompleteFilmGenerationScope):
         | CompleteFilmDraftVoiceExecution
     )
     first_frame: CompleteFilmFirstFrame | None = None
+    last_frame: CompleteFilmSavedLastFrame | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     image_references: tuple[CompleteFilmImageReference, ...] | None = Field(
         default=None, max_length=12, exclude_if=lambda value: not value,
     )
 
     @model_validator(mode="after")
     def validate_first_frame(self) -> Self:
-        if (self.execution.mode_id == "first_frame") != (self.first_frame is not None):
-            raise ValueError("首帧图生视频必须绑定一个已批准的关键帧生成槽。")
+        mode_id = self.execution.mode_id
+        if (mode_id in {"first_frame", "first_last_frame"}) != (self.first_frame is not None):
+            raise ValueError("使用首帧的视频必须明确绑定一个正式关键帧来源。")
+        if (mode_id == "first_last_frame") != (self.last_frame is not None):
+            raise ValueError("首尾帧视频必须明确选择同一已保存镜头的一张尾帧。")
         images = self.image_references or ()
         if (self.execution.mode_id == "omni_reference") != bool(images):
             raise ValueError("多参考视频必须明确选定本项目已采用的参考图片。")
@@ -215,6 +249,9 @@ class CompleteFilmFirstFrameApproval(CompleteFilmFirstFrame):
     transport: Literal["bytes", "public_url"]
     source_verified_at: Literal["materialization"] = "materialization"
     model_native_options: dict[str, object]
+    last_frame: CompleteFilmSavedLastFrameProof | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 class CompleteFilmGenerationPreview(BaseModel):
@@ -257,6 +294,12 @@ class CompleteFilmGenerationPreview(BaseModel):
             raise ValueError("旁白的文本、配音身份与用途须和冻结段落一致。")
         if self.reference_scope is not None and self.pinned_image_references:
             raise ValueError("未来首帧和多参考图片不是同一种媒体输入方式。")
+        if self.reference_scope is not None and self.reference_scope.last_frame is not None and (
+            self.reference_scope.transport != "bytes"
+            or self.egress.purpose != "video_generation"
+            or self.egress.payload_summary.reference_count != 2
+        ):
+            raise ValueError("首尾帧必须冻结现有字节合同和两张图的处理范围。")
         return self
 
 
