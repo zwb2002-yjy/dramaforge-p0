@@ -6819,6 +6819,8 @@ export interface components {
             retained_delivery?: components["schemas"]["DeliveredEpisodeEvidence"] | null;
             /** Story Additions */
             story_additions?: (components["schemas"]["FilmSceneAddition-Output"] | components["schemas"]["FilmShotAddition-Output"])[];
+            /** Expression Evidence */
+            expression_evidence?: components["schemas"]["FilmExpressionView"][];
         };
         /** CompleteFilmFirstFrame */
         CompleteFilmFirstFrame: {
@@ -9054,6 +9056,40 @@ export interface components {
             /** Duration Seconds */
             duration_seconds: string;
             text: components["schemas"]["ShotStoryText"];
+        };
+        /**
+         * FilmExpressionView
+         * @description Sources are exposed only as existing citation links, never private receipt JSON.
+         */
+        FilmExpressionView: {
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "planned" | "applied" | "delivered";
+            /** Phrase */
+            phrase: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "cited" | "artistic" | "uncertain";
+            /**
+             * Field
+             * @enum {string}
+             */
+            field: "visual_description" | "dialogue" | "narration";
+            /** Scene Number */
+            scene_number?: number | null;
+            /** Shot Number */
+            shot_number?: number | null;
+            /** Segment Key */
+            segment_key?: string | null;
+            /** Script Version */
+            script_version?: number | null;
+            /** Receipt Id */
+            receipt_id?: string | null;
+            citation?: components["schemas"]["LibraryCitation"] | null;
         };
         /** FilmRevisionBase */
         FilmRevisionBase: {

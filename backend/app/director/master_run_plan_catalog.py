@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 from math import gcd
 from typing import Literal, cast
 from uuid import UUID
@@ -74,6 +75,8 @@ from app.director.delivered_film import (
     delivery_from_receipt,
     retained_film_deliveries,
 )
+from app.director.film_expression_views import film_expression_views
+from app.director.film_expressions import read_film_expression_plan
 from app.director.film_revision import (
     FilmPlanSectionInput,
     FilmPlanSectionRead,
@@ -574,6 +577,7 @@ class MasterRunPlanCatalog:
         recorded = {(instance.flow_key, step.step_key): (instance, step, attempt)
                     for instance, step, attempt in rows}
         stale_reasons, stale_episodes = await self._film_input_staleness(plan, film, recorded)
+        expressions = read_film_expression_plan(plan.plan_data, film)
         definitions = {item.definition_key: item for item in complete_film_definitions()}
         specs = validate_plan_flows(plan.plan_data["flows"])
         generation_facts = cast(dict[str, object], plan.plan_data["generation_facts"])
@@ -626,6 +630,14 @@ class MasterRunPlanCatalog:
         if story is None and isinstance(before := plan.plan_data.get("story_before"), dict):
             story = before
         story_episodes = cast(dict[str, dict[str, object]], story["episodes"]) if story else {}
+        applied_step = recorded.get((STORY_FLOW_KEY, "apply_story"))
+        applied_story = (
+            applied_step[2].receipt_ref if applied_step and applied_step[1].status == "succeeded"
+            and applied_step[2] is not None else carried.get(STORY_FLOW_KEY, {}).get("apply_story")
+        )
+        applied_episodes = (
+            cast(dict[str, dict[str, object]], applied_story["episodes"]) if applied_story else {}
+        )
         story_updates = [FilmStoryUpdatePreview.model_validate(change) for change in cast(
             list[object], plan.plan_data.get("story_update_previews", []),
         )]
@@ -673,8 +685,21 @@ class MasterRunPlanCatalog:
                 "update" if updates or additions else "retain" if str(number) in story_episodes
                 else "create"
             )
+            delivery_step = recorded.get((episode_key, "deliver"))
+            delivery = (
+                delivery_step[2].receipt_ref
+                if delivery_step and delivery_step[1].status == "succeeded"
+                and delivery_step[2] is not None else None
+            )
+            expression_evidence = await film_expression_views(
+                self._session, plan=plan, project=self._project, actor=self._actor,
+                number=number, own_frozen=expressions,
+                draft_hash=sha256(episode.story_markdown.encode()).hexdigest(),
+                story=applied_episodes.get(str(number)), delivered=delivery,
+            )
             episodes.append(CompleteFilmEpisodePreview(
                 **episode.model_dump(),
+                expression_evidence=expression_evidence,
                 outputs=("mp4", "srt") if episode.expects_subtitles else ("mp4",),
                 render_frame=frame, source_facts=source_facts,
                 generation_facts={

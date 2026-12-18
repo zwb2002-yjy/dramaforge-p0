@@ -32,6 +32,7 @@ from app.contracts.production_film import (
     CompleteFilmNarrationApproval,
     CompleteFilmNarrationGeneration,
 )
+from app.director.agent_source_basis import read_source_basis
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.complete_film_inputs import (
     require_complete_film_episode_input,
@@ -58,6 +59,11 @@ from app.director.delivered_film import (
     delivered_render_media,
     retained_film_deliveries,
 )
+from app.director.film_expression_receipts import (
+    record_film_expressions,
+    require_film_expression_receipt,
+)
+from app.director.film_expressions import read_film_expression_plan, require_film_expression_sources
 from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.planned_dispatch import require_planned_execution
 from app.director.proposal_commands import (
@@ -115,6 +121,12 @@ from app.production.planned_selection import (
 )
 from app.production.series_delivery import verify_delivery_target
 from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.production_source_evidence import PLAN_SOURCE_BASIS
+from app.shared.story_expression import (
+    FILM_EXPRESSION_PLAN,
+    FILM_EXPRESSION_PROOF,
+    FilmExpressionPlan,
+)
 from app.workbench.shot_service import ShotDesignService
 from app.workers.render_context import freeze_planned_render_context
 
@@ -223,7 +235,8 @@ async def _apply_story(
     actor: User,
     project: Project,
     film: CompleteFilmPlanInput,
-    command_key: str,
+    scope: PlannedExecution,
+    expressions: FilmExpressionPlan | None,
 ) -> dict[str, object]:
     story_markdown = film.combined_story
     episodes = (
@@ -249,7 +262,7 @@ async def _apply_story(
             brief="",
             filename="approved-film.md",
             draft_text=story_markdown,
-            idempotency_key=command_key,
+            idempotency_key=scope.command_key,
         )
         if any(
             item.command
@@ -273,13 +286,13 @@ async def _apply_story(
         )
         if result.failed or result.accepted != [decision.item_id for decision in decisions]:
             raise _stale("方案剧本未完整采用")
-        script_id = await session.scalar(
-            select(ScriptDocument.id).where(
+        script = await session.scalar(
+            select(ScriptDocument).where(
                 ScriptDocument.project_id == project.id,
                 ScriptDocument.content_hash == sha256(story_markdown.encode()).hexdigest(),
             )
         )
-        if script_id is None:
+        if script is None:
             raise _stale("无法确认采用后的剧本和分集")
         created = dict(
             (
@@ -300,8 +313,12 @@ async def _apply_story(
                 session,
                 project_id=project.id,
                 episode_id=created[item.episode_number],
-                script_id=script_id,
+                script_id=script.id,
             )
+            if expressions is not None and (proof := await record_film_expressions(
+                session, scope=scope, document=script, frozen=expressions, story=receipt,
+            )):
+                receipt[FILM_EXPRESSION_PROOF] = proof.model_dump(mode="json")
             evidence[str(item.episode_number)] = {
                 **receipt,
                 "episode_draft_hash": sha256(item.story_markdown.encode()).hexdigest(),
@@ -1175,6 +1192,11 @@ async def execute_complete_film_step(
     if step_key == "apply_story":
         if episode_number is not None or generation_key is not None:
             raise _invalid("剧本方案必须按作品一次采用")
+        expressions = read_film_expression_plan(plan.plan_data, film)
+        if expressions is not None and (
+            film.story_updates or film.story_additions or "prior_story" in receipts
+        ):
+            raise _invalid("旧稿和局部改稿不能凭新计划继承逐点证据。")
         if film.story_updates or film.story_additions:
             story_before = plan.plan_data.get("story_before")
             if not isinstance(story_before, dict) or "prior_story" in receipts:
@@ -1197,12 +1219,13 @@ async def execute_complete_film_step(
                 ):
                     raise _stale("此方案剧本与原采用回执不一致")
             return previous_story
+        if expressions is not None:
+            await require_film_expression_sources(
+                session, project=project, actor=actor, frozen=expressions,
+                sources=read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS)),
+            )
         return await _apply_story(
-            session,
-            actor=actor,
-            project=project,
-            film=film,
-            command_key=command_key,
+            session, actor=actor, project=project, film=film, scope=scope, expressions=expressions,
         )
     episode = next((item for item in film.episodes if item.episode_number == episode_number), None)
     if episode is None:
@@ -1215,6 +1238,11 @@ async def execute_complete_film_step(
     ):
         raise _stale("本集步骤与剧本采用回执不一致")
     await require_complete_film_episode_input(session, plan=plan, story=story)
+    if FILM_EXPRESSION_PLAN in plan.plan_data:
+        require_film_expression_receipt(
+            story, FilmExpressionPlan.model_validate(plan.plan_data[FILM_EXPRESSION_PLAN]),
+            plan_id=plan.id, plan_revision=plan.revision, plan_hash=plan.plan_hash,
+        )
     if step_key in {"generate_media", "adopt_media"}:
         generation = next(
             (item for item in episode.generations if item.key == generation_key), None

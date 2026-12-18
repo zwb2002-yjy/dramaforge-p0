@@ -67,6 +67,7 @@ from app.director.delivered_film import (
     retained_film_deliveries,
 )
 from app.director.film_character_impact import FilmCharacterImpactReader
+from app.director.film_expressions import freeze_film_expressions, require_film_expression_sources
 from app.director.film_revision import (
     FilmRevisionBase,
     FilmRevisionDiff,
@@ -106,6 +107,7 @@ from app.director.plan_retirement import (
     is_retired_film_plan,
     retired_film_plan,
 )
+from app.director.story_expression import current_direction_expressions
 from app.director.turn_models import DirectorTurn
 from app.editing.models import EditSession
 from app.editing.timeline_schema import timeline_hash
@@ -114,6 +116,7 @@ from app.shared.production_source_evidence import (
     PLAN_SOURCE_BASIS,
     RENDER_PLAN_CONTEXT_SOURCES,
 )
+from app.shared.story_expression import FILM_EXPRESSION_PLAN
 
 
 class MasterRunFilmCandidate:
@@ -567,8 +570,15 @@ class MasterRunFilmCandidate:
             )
         ):
             carried[STORY_FLOW_KEY] = {"apply_story": story}
+        expression_plan = None
         if story_before is None and STORY_FLOW_KEY not in carried:
             await require_empty_story(self._session, self._project.id)
+            if direction := await current_direction_expressions(self._session, run.project_id):
+                expression_plan = freeze_film_expressions(film, direction)
+                await require_film_expression_sources(
+                    self._session, project=self._project, actor=self._actor,
+                    frozen=expression_plan, sources=sources,
+                )
 
         profile = inputs.get("creative_profile")
         if isinstance(profile, dict) and profile.get("forbidden_phrases"):
@@ -629,6 +639,8 @@ class MasterRunFilmCandidate:
             "generation_facts": generation_facts,
             PLAN_SOURCE_BASIS: sources.model_dump(mode="json"),
         }
+        if expression_plan is not None:
+            data[FILM_EXPRESSION_PLAN] = expression_plan.model_dump(mode="json")
         if revision_diff is not None:
             calls = revision_diff.provider_calls.model_copy(
                 update={"after_total": total_calls, "after_new": new_calls},

@@ -8,6 +8,7 @@ import { FinalFilmPlayback } from "../editing/FinalFilmPlayback";
 import { replayRecoveryItem } from "../maintenance/api";
 import { HumanReviewDecisionPanel } from "../review";
 import { filmStepNames, filmStepWaitReasons, filmVoiceMismatchText } from "./completeFilmLabels";
+import { FilmStoryExpressions } from "./FilmStoryExpressions";
 import { FilmStoryUpdates } from "./FilmStoryUpdates";
 import "./complete-film-plan.css";
 
@@ -177,6 +178,7 @@ function FilmDelivery({
         </p>
       )}
       {!receipt && retained && <p>保留本集原来交付的成片。</p>}
+      <FilmStoryExpressions projectId={projectId} expressions={episode.expression_evidence} />
       <FinalFilmPlayback
         projectId={projectId}
         artifactId={artifactId}
@@ -344,6 +346,15 @@ export function CompleteFilmPlanCard({
                 : "创建本集剪辑。"}
           </p>
           <FilmStoryUpdates updates={episode.story_updates} />
+          {!episode.retained_delivery &&
+            !episode.steps.some(
+              (step) => step.key === "deliver" && step.status === "succeeded",
+            ) && (
+              <FilmStoryExpressions
+                projectId={projectId}
+                expressions={episode.expression_evidence}
+              />
+            )}
           {!!episode.story_additions?.length && (
             <Disclosure title="新增场景与镜头" compact>
               <ul>

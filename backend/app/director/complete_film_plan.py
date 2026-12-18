@@ -65,6 +65,7 @@ from app.contracts.production_film import (
     ProductionFilmPort,
 )
 from app.director.complete_film_inputs import CompleteFilmInputChange
+from app.director.film_expression_views import FilmExpressionView
 from app.editing.timeline_schema import (
     ClipSource,
     normalize_timeline_for_save,
@@ -338,6 +339,7 @@ class CompleteFilmEpisodePreview(CompleteFilmEpisodeInput):
     story_updates: list[FilmStoryUpdatePreview]
     retained_delivery: DeliveredEpisodeEvidence | None = None
     story_additions: list[FilmStoryAddition] = Field(default_factory=list)
+    expression_evidence: list[FilmExpressionView] = Field(default_factory=list)
 
 
 class CompleteFilmPreview(BaseModel):

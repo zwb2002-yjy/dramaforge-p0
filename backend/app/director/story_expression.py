@@ -27,6 +27,7 @@ from app.shared.story_expression import (
     StoryExpressionItem,
     StoryExpressionPoint,
     StoryExpressionReceipt,
+    StoryNarrationLocation,
     StoryPointLocation,
 )
 
@@ -132,26 +133,35 @@ def _range(text: str, phrase: str) -> int | None:
 
 def _unmapped() -> ValidationAppError:
     return ValidationAppError(
-        "每个已确认表达点必须在剧本的一个画面或对白字段中原样出现一次。",
+        "每个已确认表达点必须在剧本允许的画面、对白或旁白中原样出现一次。",
         details={"code": "STORY_EXPRESSION_UNMAPPED"},
     )
 
 
-def freeze_story_expressions(
+def map_expression_points(
     draft: str, episodes: Sequence[ParsedScript], direction: DirectionExpressionSnapshot,
-) -> dict[str, StoryExpressionItem]:
-    """Map only exact approved phrases, including visible uncertainty/art markers."""
-    grouped: dict[str, list[StoryPointLocation]] = {}
+    *, include_narration: bool = False,
+) -> tuple[StoryPointLocation | StoryNarrationLocation, ...]:
+    """The one exact mapping rule for ordinary and complete-film stories."""
+    results: list[StoryPointLocation | StoryNarrationLocation] = []
     for point in direction.points:
         expected = point.manuscript_phrase
-        raw_start = _range(draft, expected)
-        if raw_start is None or (
-            point.kind == "cited"
-            and draft[:raw_start].rstrip().endswith(("【艺术创作】", "【待核实】"))
-        ):
-            raise _unmapped()
-        binding: StoryPointLocation | None = None
+        binding: StoryPointLocation | StoryNarrationLocation | None = None
         for episode in episodes:
+            if include_narration:
+                for key, value in episode.narration:
+                    # Keep the approved spoken phrase unchanged. Its creation
+                    # or uncertainty classification belongs to metadata only.
+                    start = _range(value, point.phrase)
+                    if start is None:
+                        continue
+                    if binding is not None:
+                        raise _unmapped()
+                    binding = StoryNarrationLocation(
+                        point=point, episode_number=episode.episode_number,
+                        segment_key=key, field_hash=text_hash(value),
+                        char_start=start, char_end=start + len(point.phrase),
+                    )
             for scene in episode.scenes:
                 for shot in scene.shots:
                     fields: tuple[tuple[StoryField, str], ...] = (
@@ -170,6 +180,25 @@ def freeze_story_expressions(
                             char_start=start, char_end=start + len(expected),
                         )
         if binding is None:
+            raise _unmapped()
+        anchor = point.phrase if isinstance(binding, StoryNarrationLocation) else expected
+        raw_start = _range(draft, anchor)
+        if raw_start is None or (
+            point.kind == "cited"
+            and draft[:raw_start].rstrip().endswith(("【艺术创作】", "【待核实】"))
+        ):
+            raise _unmapped()
+        results.append(binding)
+    return tuple(results)
+
+
+def freeze_story_expressions(
+    draft: str, episodes: Sequence[ParsedScript], direction: DirectionExpressionSnapshot,
+) -> dict[str, StoryExpressionItem]:
+    """The ordinary Story proposal only has real Shot commands."""
+    grouped: dict[str, list[StoryPointLocation]] = {}
+    for binding in map_expression_points(draft, episodes, direction):
+        if not isinstance(binding, StoryPointLocation):
             raise _unmapped()
         key = f"shot:{binding.episode_number}.{binding.scene_number}.{binding.shot_number}"
         grouped.setdefault(key, []).append(binding)
