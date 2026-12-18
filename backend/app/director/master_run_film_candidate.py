@@ -722,7 +722,11 @@ class MasterRunFilmCandidate:
                     retained_deliveries=set(retained_deliveries),
                     retained_edits={
                         episode.episode_number for episode in film.episodes
-                        if "save_edit" in carried.get(film_episode_key(episode.episode_number), {})
+                        # A prior Save alone is the version check for a new Save.
+                        # The worker retains a Save receipt only with its queued export.
+                        if {"save_edit", "queue_export"} <= carried.get(
+                            film_episode_key(episode.episode_number), {},
+                        ).keys()
                     },
                     provider_calls={
                         episode.episode_number: sum(

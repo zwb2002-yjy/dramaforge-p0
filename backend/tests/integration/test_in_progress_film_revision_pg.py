@@ -1336,6 +1336,8 @@ async def test_delivered_series_new_goal_changes_only_second_caption(revision_wo
     assert retained["mp4_content_hash"] == first["mp4_content_hash"]
     assert retained["srt_content_hash"] == first["srt_content_hash"]
     assert changed["changes"]["editing"] == "replace" and changed["changes"]["story"] == "retain"
+    edit_fields = ("episode_id", "edit_session_id", "timeline_version", "timeline_hash")
+    assert changed["changes"]["prior_edit"] == {key: second[key] for key in edit_fields}
     assert changed["clips"][0]["subtitle"] == caption
     assert changed["source_facts"] == original["complete_film"]["episodes"][1]["source_facts"]
     assert await _state(world) == before
@@ -1355,7 +1357,10 @@ async def test_delivered_series_new_goal_changes_only_second_caption(revision_wo
 
     revised = await _drain(successor, pending["id"], set(flows), second_delivered)
     assert (await _goal(successor))["status"] == "succeeded"
+    saved = _receipt(revised, film_episode_key(2), "save_edit")
     current = _receipt(revised, film_episode_key(2), "deliver")
+    assert saved is not None and current is not None
+    assert saved == {key: current[key] for key in edit_fields}  # New receipt, not retained.
     assert current["episode_id"] == second["episode_id"]
     assert current["edit_session_id"] == second["edit_session_id"]
     assert current["timeline_version"] == second["timeline_version"] + 1
