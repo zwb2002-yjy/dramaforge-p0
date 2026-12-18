@@ -65,6 +65,14 @@ async def read_creative_admission_facts(
         "scene": ContentStage.STORYBOARD,
         "shot": ContentStage.SHOT,
     }.get(thread.scope_type)
+    work_method_ids = [method.skill_key for method in WORK_METHODS]
+    if has_source:
+        work_method_ids = ["research-source-basis-v1"]
+        if request.intent == "create_goal":
+            # Research alone cannot authorize production. These methods only shape its draft.
+            work_method_ids.extend((
+                "build-film-story-v1", "plan-visual-continuity-v1", "plan-cut-delivery-v1",
+            ))
     try:
         skills = build_agent_skill_context(
             selected_skill_ids=profile.selected_skill_ids if profile else [],
@@ -73,11 +81,7 @@ async def read_creative_admission_facts(
             stage=stage,
             project_context=creative_values,
             available_context=required_context,
-            work_method_ids=(
-                ["research-source-basis-v1"]
-                if has_source
-                else [method.skill_key for method in WORK_METHODS]
-            ),
+            work_method_ids=work_method_ids,
         )
     except ValueError as exc:
         raise ValidationAppError(

@@ -300,7 +300,7 @@ class ContextAssembler:
                     in {"creative_skill_prepare", "creative_skill_run", "creative_skill_list"}
                     or (
                         request.intent == "create_goal"
-                        and spec.name == "project_delivery_plan_propose"
+                        and spec.name in {"film_materials_list", "project_delivery_plan_propose"}
                     )
                 ]
             except AppError as exc:
