@@ -3093,15 +3093,16 @@ async def test_queued_revision_without_its_frozen_pending_basis_never_calls_text
     assert result.stop_reason == "context_stale" and not model.calls
 
 
+@pytest.mark.parametrize("use_methods", [False, True], ids=["direct", "composed"])
 async def test_long_pending_plan_can_be_read_and_revised_without_resending_it(
-    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch,
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch, use_methods: bool,
 ) -> None:
-    import json
     from hashlib import sha256
 
     from app.assets.models import ScriptDocument
     from app.director.business_flow_models import DirectorBusinessFlowInstance
     from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
+    from app.director.master_runs import MasterRunService
 
     world = agent_world
     paragraph = "The lantern lanterns illuminate the reflections below the bridge. "
@@ -3151,7 +3152,10 @@ async def test_long_pending_plan_can_be_read_and_revised_without_resending_it(
             self.calls.append(kwargs)
             messages = kwargs["messages"]
             assert paragraph * 2 not in str(messages)
-            tool_results = [item for item in messages if item.role == "tool"]
+            tool_results = {
+                item.tool_call_id: json.loads(item.content)
+                for item in messages if item.role == "tool"
+            }
             if not tool_results:
                 system = [
                     json.loads(item.content) for item in messages
@@ -3168,18 +3172,49 @@ async def test_long_pending_plan_can_be_read_and_revised_without_resending_it(
                         "base": base, "section": "clips", "episode_number": 1, "clip_ordinal": 0,
                     },
                 )])
-            receipt = json.loads(tool_results[-1].content)
+            receipt = tool_results["read-clip"]
             page = receipt["data"]
             assert receipt["ok"] and page["next_cursor"] is None
             [row] = page["items"]
             clip = json.loads(row["fragment"])
             assert clip["subtitle"] == "灯起"
+            subtitle = "灯照桥面。"
+            if use_methods:
+                if "prepare-clip-revision" not in tool_results:
+                    return AgentModelResponse(tool_calls=[AgentToolCall(
+                        call_id="prepare-clip-revision", name="creative_skill_run", arguments={
+                            "methods": [
+                                {
+                                    "skill_id": "plan-cut-delivery-v1",
+                                    "draft_outputs": {
+                                        "cut_outline": "不改变原片段顺序和时长。",
+                                        "subtitle_plan": "  灯照桥面。  ",
+                                    },
+                                },
+                                {
+                                    "skill_id": "plan-storyboard-coverage-v1",
+                                    "draft_inputs": {"scene_beats": "灯光亮起，镜头留在石桥。"},
+                                    "draft_outputs": {
+                                        "coverage_sequence": "保留现有石桥镜头。",
+                                        "continuity_checks": "不更换桥面素材。",
+                                    },
+                                },
+                            ],
+                        },
+                    )])
+                methods = tool_results["prepare-clip-revision"]
+                assert methods["ok"], methods
+                fields = {row["field"]: row["value"] for row in methods["data"]["outputs"]}
+                assert fields["cut_outline"] == "不改变原片段顺序和时长。"
+                assert fields["continuity_checks"] == "不更换桥面素材。"
+                # Only consume the normalized subtitle; none of the draft text grants Apply.
+                subtitle = fields["subtitle_plan"]
             return AgentModelResponse(tool_calls=[AgentToolCall(
                 call_id="revise-clip", name="project_delivery_plan_propose", arguments={
                     "revision": {"base": page["base"], "changes": [{
                         "kind": "replace_clip", "episode_number": 1, "clip_ordinal": 0,
                         "expected_hash": row["item_hash"],
-                        "clip": {**clip, "subtitle": "灯照桥面。"},
+                        "clip": {**clip, "subtitle": subtitle},
                     }]},
                 },
             )])
@@ -3194,16 +3229,43 @@ async def test_long_pending_plan_can_be_read_and_revised_without_resending_it(
         model=model,
     )
     assert revised.status == "completed" and revised.plan_id not in {None, draft.plan_id}
-    assert len(model.calls) == 2
+    assert len(model.calls) == (3 if use_methods else 2)
+    if use_methods:
+        methods = await world.service.read_skill_product(revised.turn_id, "prepare-clip-revision")
+        assert methods.product.skill_ids == ["plan-cut-delivery-v1", "plan-storyboard-coverage-v1"]
+        assert methods.product.observed_versions[f"project:{world.service.project_id}"] == 1
     async with world.factory() as session:
         run = await session.get(DirectorMasterRun, draft.master_run_id)
+        original = await session.get(DirectorMasterRunPlan, draft.plan_id)
         plan = await session.get(DirectorMasterRunPlan, revised.plan_id)
-        assert run is not None and run.current_plan_id is None and plan is not None
+        assert run is not None and run.status == "planning" and run.current_plan_id is None
+        assert plan is not None and original is not None and plan.plan_hash != original.plan_hash
+        original_item = await session.get(DirectorProposalItem, original.decision_ref)
+        proposed_item = await session.get(DirectorProposalItem, plan.decision_ref)
+        assert original_item is not None and original_item.status == "stale"
+        assert proposed_item is not None and proposed_item.status == "pending"
+        [before] = original.plan_data["complete_film"]["episodes"][0]["clips"]
+        assert before["subtitle"] == "灯起"
         episode = plan.plan_data["complete_film"]["episodes"][0]
         assert episode["story_markdown"] == script
-        assert episode["clips"][0]["subtitle"] == "灯照桥面。"
-        assert await session.scalar(select(func.count(DirectorBusinessFlowInstance.id))) == 0
-        assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+        assert episode["clips"] == [{**before, "subtitle": "灯照桥面。"}]
+        diff = plan.plan_data["film_revision"]
+        assert diff["base"]["plan_id"] == str(original.id)
+        [change] = diff["changes"]
+        assert (change["kind"], change["episode_number"], change["clip_ordinal"]) == (
+            "replace_clip", 1, 0,
+        )
+        assert json.loads(change["before"]["summary"]) == {"字幕": "灯起"}
+        assert json.loads(change["after"]["summary"]) == {"字幕": "灯照桥面。"}
+        project = await session.get(Project, world.service.project_id)
+        actor = await session.get(User, world.service.actor_id)
+        assert project is not None and actor is not None
+        planner = MasterRunService(session, actor=actor, project=project)
+        preview = await planner.complete_film_preview(plan)
+        assert preview is not None and preview.new_provider_calls == 0
+        assert preview.episodes[0].clips[0].subtitle == "灯照桥面。"
+        for model_type in (DirectorBusinessFlowInstance, NodeRun, ProviderOperation):
+            assert await session.scalar(select(func.count()).select_from(model_type)) == 0
 
 
 def test_agent_request_intent_contract_rejects_inconsistent_bindings() -> None:
