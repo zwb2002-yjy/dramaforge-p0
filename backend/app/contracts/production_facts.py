@@ -14,10 +14,13 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Protocol, Self, get_args
+from typing import TYPE_CHECKING, Literal, Protocol, Self, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+if TYPE_CHECKING:
+    from app.contracts.production_film import CompleteFilmSavedLastFrame
 
 NodeRunStatus = Literal[
     "queued",
@@ -275,6 +278,10 @@ class ShotMediaCandidateReadPort(Protocol):
 
 
 class ProductionRunPort(ShotMediaCandidateReadPort, Protocol):
+    async def saved_video_last_frame(
+        self, *, project_id: UUID, actor_id: UUID, shot_id: UUID,
+    ) -> CompleteFilmSavedLastFrame | None: ...
+
     async def diagnostics(
         self, *, scope: DiagnosticScope, request: ExecutionDiagnosticsInput,
     ) -> ExecutionDiagnosticsRead: ...

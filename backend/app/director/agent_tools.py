@@ -40,7 +40,11 @@ from app.contracts.film_story_updates import (
     ShotStoryText,
     film_story_text_hash,
 )
-from app.contracts.production_facts import ExecutionDiagnosticsInput, ExecutionDiagnosticsRead
+from app.contracts.production_facts import (
+    ExecutionDiagnosticsInput,
+    ExecutionDiagnosticsRead,
+    ProductionRunPort,
+)
 from app.contracts.production_film import CompleteFilmSavedLastFrame
 from app.director.agent_facts import (
     DirectorLedgerRead,
@@ -798,7 +802,10 @@ def _shot_read(row: Shot, episode_id: UUID) -> ShotRead:
         image_prompt=row.image_prompt, video_prompt=row.video_prompt,
     )
     return ShotRead.model_validate({
-        **{key: getattr(row, key) for key in ShotRead.model_fields if key != "formal_story_member"},
+        **{
+            key: getattr(row, key) for key in ShotRead.model_fields
+            if key not in {"formal_story_member", "saved_last_frame"}
+        },
         "formal_story_member": FilmStoryMember(
             kind="shot", episode_id=episode_id, scene_id=row.scene_id, shot_id=row.id,
             version=row.version, text_hash=film_story_text_hash(text),
@@ -817,6 +824,7 @@ class ToolExecutor:
         registry: ToolRegistry | None = None,
         *,
         model_tools: ModelToolsPort | None = None,
+        run_production_factory: Callable[[AsyncSession], ProductionRunPort] | None = None,
         skill_snapshot: object = None,
         allowed_tools: frozenset[str] = frozenset(),
         film_plan_reader: FilmPlanReader | None = None,
@@ -830,6 +838,7 @@ class ToolExecutor:
     ) -> None:
         self._factory = factory
         self._model_tools = model_tools
+        self._run_production_factory = run_production_factory
         self.registry = registry or ToolRegistry(include_model_tools=model_tools is not None)
         self._skill_snapshot = skill_snapshot
         self._allowed_tools = allowed_tools
@@ -1280,22 +1289,12 @@ class ToolExecutor:
                 containing_scene = await reader.scene(shot.scene_id)
                 observe("scene", containing_scene.id, containing_scene.version)
                 result = _shot_read(shot, containing_scene.episode_id)
-                from app.access.models import User
-                from app.production.shot_reference_bindings import ShotReferenceService
-
-                actor = await session.get(User, context.actor_id)
-                if actor is None:
-                    raise _failure("ToolPermissionDenied", "Owner is outside the current scope.")
-                saved = await ShotReferenceService(session).saved_video_last_frame(
-                    project_id=project.id, shot_id=shot.id, actor=actor,
-                )
-                if saved is not None:
-                    binding, _ = saved
-                    result = result.model_copy(update={
-                        "saved_last_frame": CompleteFilmSavedLastFrame(
-                            binding_id=binding.id, binding_version=binding.version,
-                        ),
-                    })
+                if self._run_production_factory is not None:
+                    saved = await self._run_production_factory(session).saved_video_last_frame(
+                        project_id=project.id, shot_id=shot.id, actor_id=context.actor_id,
+                    )
+                    if saved is not None:
+                        return result.model_copy(update={"saved_last_frame": saved})
                 return result
             if definition.name == "assets_list" and isinstance(inputs, PageInput):
                 assets = await reader.assets(limit=inputs.limit + 1, offset=inputs.offset)

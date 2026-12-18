@@ -618,6 +618,7 @@ class ProposalBridge:
             self._sessions.factory,
             self._registry,
             model_tools=self._model_tools,
+            run_production_factory=self._film.run_production_factory,
             film_plan_reader=read_film,
             history_reader=read_history,
             formal_story_reader=read_story,
