@@ -27,6 +27,7 @@ from app.config import get_settings
 from app.director.agent_proposals import DeliveryPlanProposalInput
 from app.director.agent_sources import AgentSourceBasis
 from app.director.agent_tools import ToolContext, ToolExecutor
+from app.director.asset_sources import asset_reads, require_asset_reads
 from app.director.business_flow_worker import _advance_complete_film
 from app.director.complete_film_plan import (
     STORY_FLOW_KEY,
@@ -292,7 +293,7 @@ async def test_ordinary_film_keeps_two_dialogue_speakers_and_independent_narrati
         assert ambiguous.ok and ambiguous.data and "saved_dialogue_speaker" not in ambiguous.data
 
     await _save_cast(session, project, actor, thread, shots, characters, {1: {0}, 2: {1}})
-    speakers = {}
+    speakers, speaker_sources = {}, {}
     for shot, member in zip(shots, characters, strict=True):
         observed = await tool.execute(
             name="shot_get", arguments={"shot_id": str(shot.id)},
@@ -304,6 +305,12 @@ async def test_ordinary_film_keeps_two_dialogue_speakers_and_independent_narrati
         assert speaker["asset_version_id"] == member["asset_version_id"]
         assert speaker["version_number"] == 1
         speakers[shot.shot_number] = speaker
+        receipt = observed.model_dump(mode="json")
+        exact_asset = UUID(member["asset_id"])
+        [read] = asset_reads("shot_get", receipt, turn_id=context.turn_id)
+        assert read.asset_id == exact_asset and read.origin_turn_id == context.turn_id
+        speaker_sources[shot.shot_number] = (read,)
+        await require_asset_reads(session, project.id, (read,))
 
     if not overlong:
         # Negative fixtures model private/revoked or obsolete saved identities,
@@ -314,11 +321,16 @@ async def test_ordinary_film_keeps_two_dialogue_speakers_and_independent_narrati
         assert local_asset is not None
         local_asset.allow_ai = False
         await session.commit()
+        # The old, valid receipt must also fail at the shared model-source recheck.
+        with pytest.raises(ValidationAppError) as revoked:
+            await require_asset_reads(session, project.id, speaker_sources[1])
+        assert revoked.value.details["code"] == "SOURCE_USE_AI_DISABLED"
         hidden = await tool.execute(
             name="shot_get", arguments={"shot_id": str(saved_role.id)},
             call_id="hidden-speaker", context=context,
         )
         assert hidden.ok and hidden.data and "saved_dialogue_speaker" not in hidden.data
+        assert not asset_reads("shot_get", hidden.model_dump(mode="json"), turn_id=context.turn_id)
         human = await FilmProduction(session).describe_dialogue_speakers(
             project_id=project.id, version_ids={UUID(characters[0]["asset_version_id"])},
         )

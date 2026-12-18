@@ -11,7 +11,7 @@ from app.assets.models import Asset
 from app.assets.source_permissions import ai_disabled
 from app.shared.errors import ValidationAppError
 
-ASSET_READ_TOOLS = frozenset({"asset_get", "assets_list"})
+ASSET_READ_TOOLS = frozenset({"asset_get", "assets_list", "shot_get"})
 
 
 class AssetSourceRead(BaseModel):
@@ -32,13 +32,20 @@ def asset_reads(
     if name not in ASSET_READ_TOOLS or receipt.get("ok") is not True:
         return ()
     data, observed = receipt.get("data"), receipt.get("observed_versions")
-    rows = data.get("items") if isinstance(data, dict) and name == "assets_list" else [data]
-    if not isinstance(rows, list) or not isinstance(observed, dict):
-        raise ValidationAppError(
-            "无法核对素材读取来源", details={"code": "CONTEXT_SOURCE_UNPROVEN"},
-        )
     try:
-        identities = tuple(UUID(str(row["id"])) for row in rows)
+        if not isinstance(data, dict) or not isinstance(observed, dict):
+            raise TypeError("missing read evidence")
+        if name == "shot_get":
+            speaker = data.get("saved_dialogue_speaker")
+            # Earlier receipts and shots without one visible speaker disclose no asset.
+            if speaker is None:
+                return ()
+            identities = (UUID(str(speaker["asset_id"])),)
+        else:
+            rows = data.get("items") if name == "assets_list" else [data]
+            if not isinstance(rows, list):
+                raise TypeError("missing asset rows")
+            identities = tuple(UUID(str(row["id"])) for row in rows)
         return tuple(sorted({AssetSourceRead(
             asset_id=key, asset_version=observed[f"asset:{key}"], origin_turn_id=turn_id,
         ) for key in identities}, key=asset_source_key))

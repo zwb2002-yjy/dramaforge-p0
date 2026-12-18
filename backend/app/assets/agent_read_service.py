@@ -107,11 +107,14 @@ class AgentReadService:
         )
         return list(rows)
 
-    async def asset_is_visible(self, asset_id: UUID) -> bool:
+    async def visible_asset_version(self, asset_id: UUID) -> int | None:
         await self.project()
         return await self._session.scalar(
-            self._visible_assets().where(Asset.id == asset_id).with_only_columns(Asset.id),
-        ) is not None
+            self._visible_assets().where(Asset.id == asset_id).with_only_columns(Asset.version),
+        )
+
+    async def asset_is_visible(self, asset_id: UUID) -> bool:
+        return await self.visible_asset_version(asset_id) is not None
 
     async def asset(self, asset_id: UUID) -> dict[str, object]:
         if not await self.asset_is_visible(asset_id):

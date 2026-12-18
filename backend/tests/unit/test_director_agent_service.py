@@ -2418,6 +2418,99 @@ async def test_scope_denial_skips_reads_or_halts_proposals_and_preserves_receipt
         assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
 
 
+@pytest.mark.parametrize("revoke", [False, True])
+async def test_saved_speaker_rechecks_asset_permission_before_next_model_call(
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch, revoke: bool,
+) -> None:
+    from app.access.guard import select_access_scope
+    from app.assets.models import Asset
+    from app.director.proposal_bridge import ProposalBridge
+    from app.director.workflows.character_participation import (
+        DialogueRole,
+        ShotCharacterParticipation,
+        ShotParticipationPlan,
+        participation_director_state,
+    )
+    from app.production.application.run_facts import ProductionRunFacts
+    from app.storage.minio_store import InMemoryObjectStore
+    from tests.fixtures.film_narration import seed_narration_still
+
+    world = agent_world
+    original = world.service
+    world = replace(world, service=DirectorAgentService(
+        world.factory, actor_id=original.actor_id, workspace_id=original.workspace_id,
+        project_id=original.project_id, run_production_factory=ProductionRunFacts,
+    ))
+    marker = "仅用于声源撤权测试的角色名"
+    async with world.factory.begin() as session:
+        project = await session.get(Project, world.service.project_id)
+        actor = await session.get(User, world.service.actor_id)
+        shot = await session.get(Shot, world.shot_id)
+        assert project is not None and actor is not None and shot is not None
+        await select_access_scope(
+            session, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+        )
+        source = await seed_narration_still(
+            session, project, actor, InMemoryObjectStore(),
+            key="protected-speaker", name=marker, kind="character",
+        )
+        asset_id = UUID(source["asset_id"])
+        shot.dialogue = "夜里的石桥很安静。"
+        shot.director_state = participation_director_state(ShotParticipationPlan(participations=[
+            ShotCharacterParticipation(
+                asset_id=asset_id, asset_version_id=UUID(source["asset_version_id"]),
+                dialogue_role=DialogueRole.SPEAKING,
+            ),
+        ]))
+
+    original_step = ProposalBridge.tool_step
+
+    async def revoke_after_durable_read(self, context, lease, call, step):
+        receipt = await original_step(self, context, lease, call, step)
+        if call.call_id == "protected-speaker":
+            assert receipt["ok"] and receipt["data"]["saved_dialogue_speaker"] == {
+                "asset_id": str(asset_id), "asset_version_id": source["asset_version_id"],
+                "display_name": marker, "version_number": 1,
+            }
+            if revoke:
+                async with world.factory.begin() as session:
+                    asset = await session.get(Asset, asset_id)
+                    assert asset is not None
+                    asset.allow_ai = False
+                    asset.ai_permission_revision += 1
+        return receipt
+
+    monkeypatch.setattr(ProposalBridge, "tool_step", revoke_after_durable_read)
+    thread = await world.service.open_thread(AgentThreadCreate())
+    model = ScriptedModel(
+        read_shot(world.shot_id, call_id="protected-speaker"),
+        AgentModelResponse(text="已核对当前对白。"),
+    )
+    result = await submit(world, thread.id, AgentRequest(
+        content="读取当前镜头的台词和说话人", request_key="saved-speaker-source",
+    ), model=model)
+    async with world.factory() as session:
+        calls = list(await session.scalars(select(DirectorInvocation).where(
+            DirectorInvocation.turn_id == result.turn_id,
+        )))
+        turn = await session.get(DirectorTurn, result.turn_id)
+        assert turn is not None
+        [read] = turn.response_summary["tool_source_bases"][
+            "protected-speaker"
+        ]["source_basis"]["asset_reads"]
+        assert read["asset_id"] == str(asset_id)
+        assert len(calls) == (1 if revoke else 2)
+        assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+    if revoke:
+        assert result.stop_reason == "context_stale" and len(model.calls) == 1
+        assert marker not in str(model.calls)
+        assert source["asset_version_id"] not in str(model.calls)
+    else:
+        assert result.status == "completed" and len(model.calls) == 2
+        assert marker in str(model.calls[1]["messages"])
+        assert source["asset_version_id"] in str(model.calls[1]["messages"])
+
+
 async def test_director_metrics_count_checkpoint_evidence_once(agent_world: AgentWorld) -> None:
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())

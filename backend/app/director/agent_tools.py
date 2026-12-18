@@ -1309,8 +1309,12 @@ class ToolExecutor:
                         project_id=project.id, shot_id=result.id, shot_version=result.version,
                         actor_id=context.actor_id,
                     )
-                    if speaker is not None and not await reader.asset_is_visible(speaker.asset_id):
-                        speaker = None
+                    if speaker is not None:
+                        asset_version = await reader.visible_asset_version(speaker.asset_id)
+                        if asset_version is None:
+                            speaker = None
+                        else:
+                            observe("asset", speaker.asset_id, asset_version)
                     return result.model_copy(update={
                         "saved_last_frame": saved, "saved_dialogue_speaker": speaker,
                     })
