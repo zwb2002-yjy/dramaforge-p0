@@ -28,6 +28,33 @@ async def _pin(world, thread, key, quote, *, ui=None, **relationship):
     ])))
 
 
+async def test_changed_focus_rejects_memory_update_but_keeps_answer(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate(
+        scope_type="shot", scope_entity_id=world.shot_id,
+    ))
+    quote = "本镜只听风声"
+
+    class EditShotWhileAnswering(ScriptedModel):
+        async def generate(self, **kwargs):
+            async with world.factory.begin() as session:
+                shot = await session.get(Shot, world.shot_id)
+                shot.version += 1
+            return await super().generate(**kwargs)
+
+    result = await submit(world, thread.id, AgentRequest(
+        content=quote, request_key="late-scoped-note",
+    ), model=EditShotWhileAnswering(_memory_reply("收到。", [
+        _note("constraint", "current_user", quote),
+    ])))
+
+    assert result.status == "completed" and result.memory_status == "invalid"
+    async with world.factory() as session:
+        message = await session.get(DirectorMessage, result.assistant_message_id)
+        assert message.content == "收到。"
+        assert "conversation_memory" not in message.metadata_json
+
+
 async def _forget(world, thread, identity):
     text = "请忘记钟声的限制"
     result = await submit(world, thread.id, AgentRequest(

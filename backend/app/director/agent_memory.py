@@ -53,6 +53,7 @@ from app.director.memory_records import (
     _turn_versions,
     _utc,
     _versions_match,
+    memory_focus_versions_match,
     read_local_record,
     suppression_order,
     thread_stability_allowed,
@@ -250,18 +251,9 @@ class MemorySelectionCache:
         assert turn is not None
         snapshot = turn.intent_snapshot
         strict_versions = bool(snapshot.get("question_message_id"))
-        # These versions were read at acceptance, not inferred from today's UI selection.
-        focus_versions = snapshot.get("memory_focus_versions")
-        if focus_versions is not None:
-            reader = AgentReadService(
-                session, actor_id=actor_id, workspace_id=project.workspace_id,
-                project_id=project.id,
-            )
-            if not isinstance(focus_versions, dict) or not await _versions_match(
-                session, reader=reader, versions=focus_versions,
-                project_id=project.id, profile_version=None, check_profile=False,
-            ):
-                raise ConflictError("Conversation focus changed", details={"code": "CONTEXT_STALE"})
+        # A choice depends on the admitted focus even when it has no active notes.
+        if strict_versions and not await memory_focus_versions_match(session, turn, project):
+            raise ConflictError("Conversation focus changed", details={"code": "CONTEXT_STALE"})
         if (not strict_versions and self.turn_id == turn_id
                 and self.selection is not None and scope_type == "project"
                 and not self.selection.sources.has_sources and self.selection.focus == focus
@@ -580,6 +572,8 @@ async def complete_memory(
         versions = await _turn_versions(session, turn)
         if versions[f"project:{project.id}"] != project.version:
             raise ConflictError("Project changed", details={"code": "CONTEXT_STALE"})
+        if not await memory_focus_versions_match(session, turn, project):
+            raise MemoryRejection("observed_versions_invalid")
         skills = turn.intent_snapshot.get("skills")
         profile_version = skills.get("profile_version") if isinstance(skills, dict) else None
         for forgotten in update.forget:

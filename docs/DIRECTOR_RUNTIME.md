@@ -76,6 +76,8 @@ paged history and task roots respect the same restrictions.
 Guards recheck relevant parent notes and the active sources before further processing,
 including recovery and settlement. Responses arriving after revocation stay on the original
 invocation. They cannot publish an answer, authorize another request or replace a decision.
+Memory updates also recheck the focus versions recorded at admission. A proposal checks its
+own target version and exposes a retry if that target changes.
 
 Every request tells the model the current UTC time, frozen with the turn, and when its
 retained earlier turns started and ended. A search

@@ -97,13 +97,14 @@ def _identity(root: DirectorMessage) -> dict[str, str]:
 async def _find_root(
     session: AsyncSession, *, turn: DirectorTurn, root_id: UUID, project_id: UUID,
 ) -> DirectorMessage | None:
-    return await session.scalar(select(DirectorMessage).where(
+    root: DirectorMessage | None = await session.scalar(select(DirectorMessage).where(
         DirectorMessage.id == root_id,
         DirectorMessage.project_id == project_id,
         DirectorMessage.thread_id == turn.thread_id,
         DirectorMessage.created_by == turn.actor_id,
         DirectorMessage.role == "user", DirectorMessage.ordinal == 0,
     ))
+    return root
 
 
 async def bind_task_root(

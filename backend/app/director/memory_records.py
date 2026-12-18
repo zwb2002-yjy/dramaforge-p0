@@ -457,6 +457,24 @@ async def _versions_match(
     return True
 
 
+async def memory_focus_versions_match(
+    session: AsyncSession, turn: DirectorTurn, project: Project,
+) -> bool:
+    """Check the objects observed at admission before consuming a choice or storing notes."""
+    versions = turn.intent_snapshot.get("memory_focus_versions")
+    if versions is None:
+        return True
+    if not isinstance(versions, dict):
+        return False
+    reader = AgentReadService(
+        session, actor_id=turn.actor_id, workspace_id=project.workspace_id, project_id=project.id,
+    )
+    return await _versions_match(
+        session, reader=reader, versions=versions, project_id=project.id,
+        profile_version=None, check_profile=False,
+    )
+
+
 async def _root_dependencies(
     session: AsyncSession, root: MemoryRoot, *, project: Project, actor_id: UUID, thread_id: UUID,
     direct_user: bool = False,
