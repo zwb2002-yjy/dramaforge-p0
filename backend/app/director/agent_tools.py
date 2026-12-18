@@ -67,7 +67,10 @@ from app.director.agent_proposals import (
 )
 from app.director.agent_sources import formal_story_source_basis, read_formal_story_refs
 from app.director.creative_capabilities.agent_skills import (
+    SKILL_OUTPUT_CONFLICT,
+    SKILL_OUTPUT_CONFLICT_MESSAGE,
     SkillMethodSelection,
+    SkillOutputConflict,
     SkillProduct,
     SkillProductTooLarge,
     compile_skill_product,
@@ -1366,6 +1369,13 @@ class ToolExecutor:
                 allowed_tools=tools,
                 source_context_hash=source_hash,
             )
+        except SkillOutputConflict as exc:
+            raise _ToolFailure(ToolError(
+                code=SKILL_OUTPUT_CONFLICT,
+                message=SKILL_OUTPUT_CONFLICT_MESSAGE,
+                recoverable=False,
+                details={"conflict": exc.evidence.model_dump(mode="json")},
+            )) from exc
         except SkillProductTooLarge as exc:
             raise _failure(
                 "SkillProductTooLarge",

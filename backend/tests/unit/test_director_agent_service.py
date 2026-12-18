@@ -3417,6 +3417,138 @@ async def test_composed_work_methods_persist_output_without_selected_styles(agen
     assert saved.product.observed_versions[f"project:{world.service.project_id}"] == 1
     assert len(saved.result_hash) == 64 and len(saved.product.output_hash) == 64
 
+
+@pytest.mark.parametrize(
+    "revoked", [False, True], ids=["live-source", "revoked-before-publication"],
+)
+async def test_skill_output_conflict_waits_without_proposing_or_producing(
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch, revoked: bool,
+) -> None:
+    from app.access.models import ProjectCreativeProfile
+    from app.director import context_assembler
+    from app.director.business_flow_models import DirectorBusinessFlowInstance
+    from app.director.creative_capabilities.contracts import CreativeOutputField
+    from app.director.creative_capabilities.registry import build_skill_registry
+    from app.director.creative_capabilities.skill_library import BASELINE_SKILLS, WORK_METHODS
+    from app.director.master_run_models import DirectorMasterRunPlan
+    from app.director.proposal_bridge import ProposalBridge
+
+    world = agent_world
+    permissions = _selected_research_fixture(monkeypatch)
+    field = CreativeOutputField(field="subtitle_plan", description="冲突测试字幕")
+    methods = [
+        spec.model_copy(update={
+            "skill_version": str(index + 2),
+            "required_context": ["source_material"],
+            "input_contract": [],
+            "output_contract": [field],
+        })
+        for index, spec in enumerate(BASELINE_SKILLS[:2])
+    ]
+    fixture_registry = build_skill_registry([*BASELINE_SKILLS, *WORK_METHODS, *methods])
+    build_snapshot = context_assembler.build_agent_skill_context
+    monkeypatch.setattr(
+        context_assembler, "build_agent_skill_context",
+        lambda **kwargs: build_snapshot(**kwargs, registry=fixture_registry),
+    )
+    async with world.factory.begin() as session:
+        session.add(ProjectCreativeProfile(
+            project_id=world.service.project_id,
+            selected_skill_ids=[method.skill_key for method in methods],
+        ))
+    if revoked:
+        run_tool = ProposalBridge.tool_step
+
+        async def withdraw_before_publish(self, context, lease, call, step):
+            result = await run_tool(self, context, lease, call, step)
+            if call.name == "creative_skill_run":
+                permissions.allowed = False
+            return result
+
+        monkeypatch.setattr(ProposalBridge, "tool_step", withdraw_before_publish)
+
+    alternatives = ["桥头先听水声。", "桥头先听夜钟。"]
+    model = ScriptedModel(AgentModelResponse(tool_calls=[
+        AgentToolCall(call_id="conflicting-methods", name="creative_skill_run", arguments={
+            "methods": [
+                {"skill_id": spec.skill_key, "draft_outputs": {"subtitle_plan": f" {value} "}}
+                for spec, value in zip(methods, alternatives, strict=True)
+            ],
+        }),
+        AgentToolCall(
+            call_id="must-not-propose", name="project_delivery_plan_propose", arguments={},
+        ),
+    ]))
+    thread = await world.service.open_thread(AgentThreadCreate())
+    result = await submit(
+        world, thread.id, AgentRequest(
+            content="为石桥短片拟字幕", request_key="conflicting-methods", intent="create_goal",
+            research_ref=ResearchDiscussionRef(
+                result_id=uuid4(), revision_id=uuid4(), content_hash="a" * 64,
+            ),
+        ),
+        model=model,
+    )
+
+    async with world.factory() as session:
+        receipts = list(await session.scalars(
+            select(DirectorToolCall).where(DirectorToolCall.turn_id == result.turn_id)
+        ))
+        [receipt] = [row for row in receipts if row.call_id == "conflicting-methods"]
+        assert receipt.result["ok"] is False
+        assert receipt.result["data"] is None
+        error = receipt.result["error"]
+        assert error["code"] == "SkillOutputConflict"
+        assert error["retry_class"] == "none"
+        assert len(receipts) == 1, "the unopened user choice must stop subsequent tools"
+        evidence = error["details"]["conflict"]
+        saved_turn = await session.get(DirectorTurn, result.turn_id)
+        assert saved_turn is not None
+        frozen_context = saved_turn.intent_snapshot["skills"]["context_hash"]
+        assert evidence["source_context_hash"] == frozen_context
+        [origin] = saved_turn.response_summary["source_basis"]["origins"]
+        assert origin["kind"] == "research" and origin["turn_id"] == str(result.turn_id)
+        assert receipt.result["observed_versions"][f"project:{world.service.project_id}"] == 1
+        [conflict] = evidence["fields"]
+        assert conflict["field"] == "subtitle_plan"
+        assert [
+            (row["skill_id"], row["skill_version"], row["contract_hash"], row["value"])
+            for row in conflict["alternatives"]
+        ] == [
+            (spec.skill_key, spec.skill_version, spec.contract_hash, value)
+            for spec, value in zip(methods, alternatives, strict=True)
+        ]
+        for entity in (
+            DirectorProposal, DirectorProposalItem, DirectorMasterRunPlan,
+            DirectorBusinessFlowInstance, NodeRun, ProviderOperation,
+        ):
+            assert await session.scalar(select(func.count()).select_from(entity)) == 0
+
+    public = await world.service.read_tools(result.turn_id)
+    assert public["tools"][0]["error"]["details"] == {}
+    assert all(value not in str(public) for value in alternatives)
+    assert len(model.calls) == 1 and not result.proposal_ids and result.plan_id is None
+    visible = (await world.service.read_thread(thread.id))["messages"]
+    if revoked:
+        assert result.status == "stale" and result.assistant_message_id is None
+        assert all(value not in str(visible) for value in alternatives)
+    else:
+        assert result.status == "completed" and result.assistant_message_id is not None
+        answer = visible[-1]
+        assert answer["id"] == result.assistant_message_id
+        assert answer["question"] is not None and len(answer["question"].options) == 2
+        assert all(value in answer["content"] for value in alternatives)
+        follow = await submit(
+            world, thread.id, AgentRequest(
+                content=answer["question"].options[0], request_key="ordinary-skill-choice",
+                question_message_id=answer["id"], intent="conversation",
+            ),
+            model=ScriptedModel(AgentModelResponse(text="已记下草稿选择，继续讨论。")),
+        )
+        assert follow.status == "completed"
+        assert follow.master_run_id is None and follow.plan_id is None and not follow.proposal_ids
+
+
 async def test_project_turns_follow_verified_scope_and_never_copy_parent_notes(agent_world):
     world = agent_world
     project = await world.service.open_thread(AgentThreadCreate())
