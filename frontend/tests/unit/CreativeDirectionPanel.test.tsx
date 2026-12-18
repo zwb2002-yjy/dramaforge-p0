@@ -610,6 +610,78 @@ describe("CreativeDirectionPanel", () => {
     },
   );
 
+  it("shows a stopped film proposal's source-permission guidance and does not replay it", async () => {
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    const intent = "用这张静图做宣传片，配中文旁白";
+    const writes: string[] = [];
+    let requestKey = "";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = new URL(String(input), "http://local.test").pathname;
+        if (path.endsWith("/auth/me")) return json({ id: "owner" });
+        if (path.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+        if (path.endsWith("/threads"))
+          return json(requestKey || init?.method === "POST" ? thread : null);
+        const turn = {
+          id: "turn",
+          turn_id: "turn",
+          thread_id: thread.id,
+          status: "stale",
+          wait_reason: "context_stale",
+          stop_reason: "context_stale",
+          transport_status: "succeeded",
+          request_key: requestKey,
+        };
+        if (init?.method === "POST") {
+          writes.push(path);
+          expect(path.endsWith("/threads/thread/messages")).toBe(true);
+          const body = JSON.parse(String(init.body));
+          expect(body).toMatchObject({ intent: "create_goal", content: intent });
+          requestKey = body.request_key;
+          return json({ ...turn, status: "queued" }, 202);
+        }
+        if (path.endsWith("/director/turns/turn")) return json(turn);
+        if (path.endsWith("/requests"))
+          return json({
+            acceptance: { request_key: requestKey, thread_id: thread.id, turn_id: turn.id },
+            turn: {
+              ...turn,
+              proposal_ids: [],
+              plan_id: null,
+              retry_candidate: false,
+              next_step: "请先核对资料版本和本次用途许可，再重新发起。",
+            },
+          });
+        if (path.endsWith("/threads/thread"))
+          return json({
+            ...thread,
+            messages: requestKey
+              ? [{ id: "input", turn_id: turn.id, role: "user", content: intent }]
+              : [],
+          });
+        return json(null);
+      }),
+    );
+    const panel = renderPanel();
+    const composer = screen.getByRole("textbox", { name: "给导演的想法" });
+    fireEvent.change(composer, { target: { value: intent } });
+    const makePlan = screen.getByRole("button", { name: "制定完整制作方案" });
+    await waitFor(() => expect(makePlan).toBeEnabled());
+    fireEvent.click(makePlan);
+
+    const guidance = "无法核对本轮所用内容的版本或许可。请先核对资料及本次用途，再重新发起。";
+    expect(await screen.findByText(guidance)).toHaveAttribute("role", "alert");
+    expect(composer).toHaveValue(intent);
+    expect(screen.queryByText(/要修改的内容已更新/)).not.toBeInTheDocument();
+    panel.unmount();
+
+    renderPanel();
+    expect(await screen.findByText(guidance)).toHaveAttribute("role", "alert");
+    expect(screen.queryByRole("button", { name: /重新发起/ })).not.toBeInTheDocument();
+    expect(writes).toEqual([`/api/v1/projects/${PROJECT}/director/threads/thread/messages`]);
+  });
+
   it("continues an unfinished plan in the same goal without confirming or creating another goal", async () => {
     const messages: Array<Record<string, unknown>> = [];
     const writes: string[] = [];

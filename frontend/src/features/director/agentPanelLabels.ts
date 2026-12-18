@@ -60,6 +60,7 @@ const largeRequest = "这条要求较长。请聚焦一个场景或镜头，其�
 const reconnect = "导演暂时连不上所选模型。请稍后再试，或到模型设置查看连接。";
 const errors: Record<string, string> = {
   context_limit: largeRequest,
+  context_stale: "无法核对本轮所用内容的版本或许可。请先核对资料及本次用途，再重新发起。",
   DIRECTOR_CONTEXT_TOO_LARGE: largeRequest,
   DIRECTOR_CREATIVE_CONTEXT_TOO_LARGE: largeRequest,
   DIRECTOR_TOKEN_CONTEXT_LIMIT: largeRequest,

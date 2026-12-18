@@ -491,9 +491,8 @@ function AgentPanelScope({
       {status === "completed" && !submissionUnknown && receiptTurn && (
         <DirectorMemoryOutcome turn={receiptTurn} messages={thread.data?.messages ?? []} />
       )}
-      {status === "failed" && !submissionUnknown && (
-        <p role="alert">{agentTurnFailureMessage(stopReason)}</p>
-      )}
+      {(status === "failed" || (status === "stale" && stopReason === "context_stale")) &&
+        !submissionUnknown && <p role="alert">{agentTurnFailureMessage(stopReason)}</p>}
       {Boolean(error || receipt.isError || turns.isError) && (
         <p role="alert">{agentErrorMessage(error ?? receipt.error ?? turns.error)}</p>
       )}

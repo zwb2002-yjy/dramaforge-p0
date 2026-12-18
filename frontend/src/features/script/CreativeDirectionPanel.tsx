@@ -909,6 +909,8 @@ function ProjectDiscussion({
         if (original) setQuestion((current) => (current.trim() === original.trim() ? "" : current));
       } else if (state === "failed") {
         setError(agentTurnFailureMessage(receipt.data?.turn.stop_reason));
+      } else if (state === "stale" && receipt.data?.turn.stop_reason === "context_stale") {
+        setError(agentTurnFailureMessage("context_stale"));
       } else if (state === "stale" || state === "cancelled" || state === "rejected") {
         setError(
           state === "stale"
@@ -1257,7 +1259,10 @@ function ProjectDiscussion({
   const hasSavedReply = messages.some(
     (item) => item.role === "assistant" && item.turn_id === streamTurnId,
   );
-  const nextStep = turnSummary?.next_step;
+  const observedStopReason = turnSummary?.stop_reason ?? observed?.wait_reason;
+  const staleContext =
+    (turnSummary?.status ?? observed?.status) === "stale" && observedStopReason === "context_stale";
+  const nextStep = staleContext ? null : turnSummary?.next_step;
   const visibleProposalIds = [
     ...new Set([
       ...shotProposalIds,
@@ -2338,11 +2343,10 @@ function ProjectDiscussion({
           </article>
         )}
         {!compactMediaContext && currentMediaCard}
-        {!pendingRequest && !error && observed?.status === "failed" && !indeterminate && (
-          <p role="alert">
-            {agentTurnFailureMessage(turnSummary?.stop_reason ?? observed.wait_reason)}
-          </p>
-        )}
+        {!pendingRequest &&
+          !error &&
+          (observed?.status === "failed" || staleContext) &&
+          !indeterminate && <p role="alert">{agentTurnFailureMessage(observedStopReason)}</p>}
         {indeterminate && (
           <section className="studio-context-card director-action-card" aria-label="请求结果待核对">
             <p role="status">
