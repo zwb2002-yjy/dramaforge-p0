@@ -1443,6 +1443,41 @@ async def test_in_progress_revision_keeps_unknown_provider_slot_without_another_
     before = await _state(world)
     original_video = next(item for item in before["media"] if item[2] == "video.generate")
     assert original_video[3] == "unknown_submission" and original_video[4] is None
+    flow_key = film_media_key(1, "video")
+    flow_id = (await _flows(world, world.original_plan["id"]))[flow_key]
+    await director.execute_business_flow({}, str(flow_id))
+
+    async def ask_why_waiting(request):
+        body = json.loads(request.content)
+        assert "project_delivery_plan_propose" not in {
+            item["function"]["name"] for item in body["tools"]
+        }
+        if body["messages"][-1]["role"] != "tool":
+            return _chat_tool(
+                request, "goal_execution_get", {"master_run_id": str(world.original_goal)},
+            )
+        receipt = json.loads(body["messages"][-1]["content"])
+        assert receipt["ok"], receipt
+        active = next(item for item in receipt["data"]["items"] if "current_blocker" in item)
+        assert active["plan_id"] == world.original_plan["id"]
+        assert active["episode_number"] == 1 and active["generation_key"] == "video"
+        blocker = active["current_blocker"]
+        assert blocker["next_step"] == "check_original_submission_do_not_resubmit"
+        assert blocker["original_node_run_id"] == str(original_video[1])
+        return _chat_text(
+            request, "Episode 1 is waiting for verification of the original video task.",
+        )
+
+    world.agent.chat.handle = ask_why_waiting
+    accepted = await _accept(world.agent, world.thread, {
+        "content": "Why is the current video waiting?", "request_key": "read-original-unknown",
+        "intent": "continue_goal", "purpose": "discussion",
+        "master_run_id": str(world.original_goal),
+    })
+    inspected = (await _settle(world.agent, world.thread, accepted))["turn"]
+    assert inspected["status"] == "completed", await _turn_failure(world.agent, inspected)
+    assert inspected["plan_id"] is None and inspected["proposal_ids"] == []
+    assert [item["kind"] for item in world.media.media_calls] == ["image", "video"]
     async with world.agent.factory() as db:
         await _agent_scope(world.agent, db)
         node = await db.get(NodeRun, original_video[1])

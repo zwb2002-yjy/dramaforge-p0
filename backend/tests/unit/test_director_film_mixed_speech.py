@@ -21,10 +21,13 @@ from app.access.guard import select_access_scope
 from app.access.projects import ProjectService
 from app.api.v1.director import router as director_router
 from app.api.v1.production import router as production_router
-from app.assets.models import Asset, Shot
+from app.assets.models import Asset, Episode, Scene, ScriptDocument, Shot
 from app.assets.script_import import import_script
 from app.config import get_settings
+from app.contracts.agent import AgentModelResponse, AgentToolCall
+from app.director.agent_contracts import AgentRequest
 from app.director.agent_proposals import DeliveryPlanProposalInput
+from app.director.agent_service import DirectorAgentService
 from app.director.agent_sources import AgentSourceBasis
 from app.director.agent_tools import ToolContext, ToolExecutor
 from app.director.asset_sources import asset_reads, require_asset_reads
@@ -35,9 +38,12 @@ from app.director.complete_film_plan import (
     film_episode_key,
     film_media_key,
 )
+from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import MasterRunService
 from app.director.proposal_creation import ProposalItemDraft, create_proposal
+from app.director.proposal_models import DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
+from app.director.story_proposal import create_story_proposal
 from app.director.workflows.character_participation import (
     DialogueRole,
     ShotCharacterParticipation,
@@ -63,10 +69,12 @@ from app.storage import minio_store
 from app.workers.complete_film import execute_complete_film_step
 from app.workers.planned_dispatch import require_planned_node_run
 from fastapi import FastAPI
+from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.fixtures.director_master_runs import seed_master_run_project, seed_master_run_turn
 from tests.fixtures.film_narration import SPEECH_ORIGIN, seed_local_narrator, seed_narration_still
+from tests.unit.test_director_agent_service import ScriptedModel
 
 
 @dataclass(frozen=True)
@@ -88,6 +96,11 @@ STORY = (
     "## Scene 1 — 古桥 / night\n"
     f"### Shot 1 — wide\nVisual: 小舟指向石桥。\nDialogue: {TAKES[0].text}\nDuration: 2\n"
     f"### Shot 2 — wide\nVisual: 阿岚举起灯笼。\nDialogue: {TAKES[2].text}\nDuration: 2"
+)
+OTHER_STORY = (
+    "# Episode 2 – Across the bridge\n"
+    "## Scene 1 – River / day\n"
+    "### Shot 1 – wide\nVisual: The river is still.\nDuration: 2"
 )
 RATE = 16_000
 
@@ -219,6 +232,129 @@ async def _confirm_in_director(
         assert replayed.status_code == 200 and replayed.json() == accepted.json()
 
 
+async def _preview_timing_repair(session, *, project, actor, thread, run, plan, retained) -> None:
+    """A normal revise request locates the clip only from its actual failure and frozen plan."""
+    factory = async_sessionmaker(session.bind, expire_on_commit=False)
+    service = DirectorAgentService(
+        factory, actor_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+        film_production_factory=FilmProduction, run_production_factory=ProductionRunFacts,
+    )
+    failures = []
+
+    def call(name, arguments):
+        return AgentModelResponse(tool_calls=[AgentToolCall(
+            name=name, call_id=name, arguments=arguments,
+        )])
+
+    class TimingRepair(ScriptedModel):
+        async def generate(self, **kwargs):
+            self.calls.append(kwargs)
+            messages = kwargs["messages"]
+            try:
+                return self.reply(messages)
+            except (AssertionError, KeyError, ValueError) as exc:
+                failures.append(str(exc))
+                raise
+
+        def reply(self, messages):
+            results = {
+                row.tool_call_id: json.loads(row.content)
+                for row in messages if row.role == "tool"
+            }
+            if "goal_execution_get" not in results:
+                return call("goal_execution_get", {"master_run_id": str(run.id), "limit": 1})
+            result = results["goal_execution_get"]
+            assert result["ok"], result
+            data = result["data"]
+            [attempt] = data["items"]
+            assert attempt["current_plan"] and attempt["plan_id"] == str(plan.id)
+            blocker = attempt["current_blocker"]
+            assert blocker["code"] == "COMPLETE_FILM_VOICE_DURATION_MISMATCH"
+            assert blocker["next_step"] == "preview_clip_timing_with_existing_shot_voice"
+            target = blocker["clip_timing_target"]
+            assert target == {
+                "clip_ordinal": 0, "generation_key": TAKES[0].key, "audio_kind": "shot_voice",
+            }
+            scope = {
+                "episode_number": attempt["episode_number"], "clip_ordinal": target["clip_ordinal"],
+            }
+            base = next(
+                item for message in messages if message.role == "system"
+                and message.content.startswith("{")
+                for item in json.loads(message.content).get("recorded_facts", {}).get(
+                    "film_revision_bases", [],
+                )
+                if item["plan_id"] == data["current_plan_id"]
+            )
+            if "project_film_plan_section_get" not in results:
+                return call("project_film_plan_section_get", {
+                    "base": base, "section": "clips", **scope,
+                })
+            section = results["project_film_plan_section_get"]
+            assert section["ok"], section
+            [item] = section["data"]["items"]
+            clip = json.loads(item["fragment"])
+            assert clip["audio_source"]["generation_key"] == target["generation_key"]
+            clip["duration_seconds"] = blocker["voice_duration_mismatch"]["voice_duration_seconds"]
+            return call("project_delivery_plan_propose", {
+                "revision": {"base": base, "changes": [{
+                    "kind": "replace_clip", "expected_hash": item["item_hash"],
+                    "clip": clip, **scope,
+                }]},
+                "max_provider_calls": 0,
+            })
+
+    await session.refresh(run)
+    old_id, old_hash, run_id, expected_revision = plan.id, plan.plan_hash, run.id, run.revision
+    prior_nodes = set(await session.scalars(select(NodeRun.id)))
+    prior_operations = set(await session.scalars(select(ProviderOperation.id)))
+    await session.commit()
+    model = TimingRepair()
+    accepted, created = await service.accept(thread.id, AgentRequest(
+        content="Fix only the clip held by the voice timing mismatch. Keep the approved audio.",
+        request_key="repair-original-clip-timing", intent="revise_goal",
+        master_run_id=run_id, expected_run_revision=expected_revision,
+    ), model=model)
+    assert created
+    result = await service.execute_queued(accepted.turn_id, model=model, checkpointer=MemorySaver())
+    assert result.status == "completed", (result.stop_reason, failures)
+    assert result.plan_id is not None
+    assert len(model.calls) == 3
+
+    async with factory() as db:
+        current = await db.get(DirectorMasterRun, run_id)
+        revised = await db.get(DirectorMasterRunPlan, result.plan_id)
+        original = await db.get(DirectorMasterRunPlan, old_id)
+        assert current is not None and current.status == "paused"
+        assert current.current_plan_id == old_id
+        assert original is not None and original.plan_hash == old_hash
+        assert revised is not None and revised.plan_data["new_provider_calls"] == 0
+        decision = await db.get(DirectorProposalItem, revised.decision_ref)
+        assert decision is not None and decision.status == "pending"
+        await select_access_scope(
+            db, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+        )
+        review = await MasterRunService(
+            db, actor=actor, project=project, film_production=FilmProduction(db),
+            run_production=ProductionRunFacts(db),
+        ).complete_film_preview(revised)
+        assert review is not None and review.new_provider_calls == 0
+        assert [episode.episode_number for episode in review.episodes] == [1, 2]
+        assert [part.duration_seconds for part in review.episodes[0].clips] == [3, 2, 2]
+        before, *unaffected = original.plan_data["complete_film"]["episodes"]
+        after, *retained_episodes = revised.plan_data["complete_film"]["episodes"]
+        assert len(unaffected) == 1 and retained_episodes == unaffected
+        assert after["clips"][0] == {**before["clips"][0], "duration_seconds": 3}
+        assert after["clips"][1:] == before["clips"][1:]
+        assert after["generations"] == before["generations"]
+        carried = revised.plan_data["carried_receipts"]
+        assert carried[film_episode_key(2)]["save_edit"] == retained
+        assert set(await db.scalars(select(NodeRun.id))) == prior_nodes
+        assert set(await db.scalars(select(ProviderOperation.id))) == prior_operations
+        for take in TAKES:
+            assert "adopt_media" in carried[film_media_key(1, take.key)]
+
+
 def _verify_mixed_export(mp4: Path, srt: Path) -> None:
     expected = "\n\n".join(
         f"{index + 1}\n00:00:{2 * index:02},000 --> 00:00:{2 * index + 2:02},000\n{take.text}"
@@ -254,15 +390,45 @@ async def test_ordinary_film_keeps_two_dialogue_speakers_and_independent_narrati
     public_network = AsyncMock(side_effect=AssertionError("unmocked upstream"))
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", public_network)
 
-    project, actor, thread = await seed_master_run_project(session, work_type="single_comic")
+    project, actor, thread = await seed_master_run_project(
+        session, work_type="serial_comic" if overlong else "single_comic",
+    )
+    if overlong:
+        # Synthetic text only. The established voice destination still resolves locally.
+        project.allow_external_cloud = True
+        project.planned_episode_count = 2
     await select_access_scope(session, user_id=actor.id, workspace_id=project.workspace_id,
                               project_id=project.id)
-    imported = await import_script(
-        session, project_id=project.id, actor_id=actor.id, filename="synthetic-comic.md",
-        text=STORY, actor=actor, authored_by_owner=True,
-    )
-    shots = (await session.scalars(select(Shot).where(
-        Shot.id.in_(imported.shot_ids), Shot.project_id == project.id,
+    if overlong:
+        # An existing exact serial plan must use a single approved formal storyline.
+        combined = f"{STORY}\n\n{OTHER_STORY}"
+        draft = await create_story_proposal(
+            session, project_id=project.id, actor=actor, brief="", filename="pilot.md",
+            draft_text=combined, idempotency_key="approved-two-episode-fixture",
+        )
+        accepted = await ProposalService(session, actor=actor).partial_apply(
+            project=project, proposal_id=draft.proposal.id,
+            apply_input=PartialApplyInput(decisions=[
+                ProposalDecision(item_id=item.id, decision="accepted") for item in draft.items
+            ]),
+        )
+        assert not accepted.failed
+        episode_id = await session.scalar(select(Episode.id).where(
+            Episode.project_id == project.id, Episode.episode_number == 1,
+        ))
+        script_document_id = await session.scalar(select(ScriptDocument.id).where(
+            ScriptDocument.project_id == project.id,
+            ScriptDocument.content_hash == sha256(combined.encode()).hexdigest(),
+        ))
+        assert episode_id is not None and script_document_id is not None
+    else:
+        imported = await import_script(
+            session, project_id=project.id, actor_id=actor.id, filename="synthetic-comic.md",
+            text=STORY, actor=actor, authored_by_owner=True,
+        )
+        episode_id, script_document_id = imported.episode_id, imported.script_document_id
+    shots = (await session.scalars(select(Shot).join(Scene, Scene.id == Shot.scene_id).where(
+        Scene.episode_id == episode_id, Shot.project_id == project.id,
     ).order_by(Shot.shot_number))).all()
     assert [shot.dialogue for shot in shots] == [TAKES[0].text, TAKES[2].text]
     characters = [
@@ -392,6 +558,11 @@ async def test_ordinary_film_keeps_two_dialogue_speakers_and_independent_narrati
     monkeypatch.setattr("app.execution.voice_path.get_voice_adapter", isolated_adapter)
     pictures = (characters[0], scene, characters[1])
     proposed = _draft(config.binding_id, pictures, speakers)
+    if overlong:
+        proposed["complete_film"]["episodes"].append({
+            "episode_number": 2, "title": "Across the bridge", "story_markdown": OTHER_STORY,
+            "clips": [{"source": scene, "duration_seconds": 2, "subtitle": "A still river."}],
+        })
     production = FilmProduction(session)
     run_production = ProductionRunFacts(session)
     service = MasterRunService(session, actor=actor, project=project,
@@ -431,6 +602,10 @@ async def test_ordinary_film_keeps_two_dialogue_speakers_and_independent_narrati
             assert facts.dialogue_speaker.model_dump(mode="json") == speakers[take.shot_number]
     assert await session.scalar(select(NodeRun.id)) is None and not requests
 
+    # The fixture created the original typed plan directly; only the replacement comes
+    # through an ordinary Director turn. Treat the original planning turn as settled.
+    turn.status = "completed"
+    turn.wait_reason = "completed"
     await session.commit()
     await _confirm_in_director(
         session, project_id=project.id, workspace_id=project.workspace_id, actor_id=actor.id,
@@ -450,7 +625,7 @@ async def test_ordinary_film_keeps_two_dialogue_speakers_and_independent_narrati
         return await flows.complete_film_receipts(instances[key].id)
 
     adopted_story = (await advance(STORY_FLOW_KEY))["apply_story"]["episodes"]["1"]
-    assert UUID(adopted_story["script_document_id"]) == imported.script_document_id
+    assert UUID(adopted_story["script_document_id"]) == script_document_id
     assert adopted_story["narration_segments"] == {
         TAKES[1].key: sha256(TAKES[1].text.encode()).hexdigest(),
     }
@@ -470,7 +645,7 @@ async def test_ordinary_film_keeps_two_dialogue_speakers_and_independent_narrati
         selection = (await advance(flow))["adopt_media"]["voice_selection"]
         if take.shot_number is None:
             assert "shot_id" not in selection and "shot_id" not in node.input_snapshot
-            assert selection["narration_target"]["episode_id"] == str(imported.episode_id)
+            assert selection["narration_target"]["episode_id"] == str(episode_id)
             assert selection["narration_target"]["approval"]["clip_ordinal"] == 2
         else:
             assert selection["shot_id"] == str(shots[take.shot_number - 1].id)
@@ -511,5 +686,11 @@ async def test_ordinary_film_keeps_two_dialogue_speakers_and_independent_narrati
 
     for key in instances:
         await advance(key)
+    if overlong:
+        saved = await flows.complete_film_receipts(instances[film_episode_key(2)].id)
+        await _preview_timing_repair(
+            session, project=project, actor=actor, thread=thread, run=run, plan=plan,
+            retained=saved["save_edit"],
+        )
     assert requests == [take.key for take in reversed(TAKES)]
     public_network.assert_not_called()

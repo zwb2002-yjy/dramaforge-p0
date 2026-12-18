@@ -144,6 +144,16 @@ class CompleteFilmNarrationApproval(BaseModel):
     duration_policy: Literal["fit_fixed_clip"] = "fit_fixed_clip"
 
 
+class FilmClipTimingTarget(BaseModel):
+    """The zero-based plan clip and already generated audio behind a timing failure."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    clip_ordinal: int = Field(strict=True, ge=0, le=2147483647)
+    generation_key: FilmGenerationKey
+    audio_kind: Literal["shot_voice", "narration"]
+
+
 class FilmNarrationTarget(BaseModel):
     """An immutable episode/story-document identity for one adopted narration segment."""
 
