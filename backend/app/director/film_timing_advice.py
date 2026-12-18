@@ -226,7 +226,8 @@ def _method_product(
             SkillDraftInvocation(skill_id=_REVIEW, draft_outputs={
                 "review_observations": (
                     f"第 {number} 集第 {ordinal + 1} 段，已有对白 "
-                    f"{timing.voice_duration_seconds:g} 秒，原画面 {timing.clip_duration_seconds:g} 秒。"
+                    f"{timing.voice_duration_seconds:g} 秒，"
+                    f"原画面 {timing.clip_duration_seconds:g} 秒。"
                 ),
                 "review_uncertainties": "这里只核对音轨和静态画面时长，未审看成片质量。",
             }),

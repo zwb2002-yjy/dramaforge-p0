@@ -61,11 +61,13 @@ class TurnSources:
     ) -> None:
         if turn.intent_snapshot.get("intent") != "revise_goal":
             return
-        rows = await session.execute(select(DirectorToolCall.call_id, DirectorToolCall.result).where(
-            DirectorToolCall.project_id == project.id, DirectorToolCall.turn_id == turn.id,
-            DirectorToolCall.tool_name == "goal_execution_get",
-            DirectorToolCall.status == "completed",
-        ))
+        rows = await session.execute(
+            select(DirectorToolCall.call_id, DirectorToolCall.result).where(
+                DirectorToolCall.project_id == project.id, DirectorToolCall.turn_id == turn.id,
+                DirectorToolCall.tool_name == "goal_execution_get",
+                DirectorToolCall.status == "completed",
+            ),
+        )
         for call_id, receipt in rows:
             if receipt.get("ok") is True and timing_drafts(receipt.get("data")):
                 await self.checked_tool_sources(
