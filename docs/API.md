@@ -269,10 +269,13 @@ validated server-side; a disabled button is never the only guard.
 机构审片的新判断仅接受 `approved`、`rejected`。历史 `demo_confirmed` 可读，表示演练，始终不满足 Formal 或真实媒体放行。工程验收不在普通审片页面提供新的演练写入。
 
 从指定素材审片进入修复时，`POST …/repair-plan` 接收 Artifact ID、审片阶段及预期镜头版本（有已知哈希时一并核对）。
-预览只取绑定到该 Artifact 的开放批注，返回服务端冻结的 `target` 和资料范围对应的 v2 `plan_hash`。
-`POST …/repairs` 确认时原样提交该 `target`，服务端在原确认锁内复查镜头版本、产物哈希和计划，
-无匹配批注或证据变化不会回退为整镜头修复。未指定目标的镜头级 v1 预览和历史回执保留；精确审片对象
-只限定问题证据，不替换生成素材，也不代替本步执行、外发、预算或采用确认。
+预览只取绑定到该 Artifact 的开放批注，并可复用该产物最新、可按原证据核对的人工驳回，
+不另写批注。返回服务端冻结的 `target` 和 v2 `plan_hash`；哈希包含驳回决定的身份与原证据摘要。
+`POST …/repairs` 确认时原样提交 `target`，服务端在原确认锁内复查镜头版本、产物哈希和计划。
+无法核对批注或驳回不会回退为整镜头修复；由驳回触发的计划在第一次新生成前还要核对原驳回。
+未指定目标的镜头级 v1 预览和历史回执保留。精确审片对象只限定问题证据，不替换生成素材，
+也不代替本步执行、外发、预算或采用确认。普通审片驳回后可保留已通过的正式版本、查看其他候选或
+主动预览修复；重新判断须写新理由，修复生成的新产物仍要独立审片和显式采用。
 
 `GET …/batch-production/preview` is side-effect free. It classifies every Shot in scope as
 `ready`, `skipped` (`ALREADY_FORMAL`, `STAGE_ALREADY_ACTIVE`, `CANDIDATE_AWAITING_REVIEW`,

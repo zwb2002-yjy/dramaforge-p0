@@ -26,8 +26,10 @@ from app.production.execution_plan import WorkbenchExecutionPlan
 from app.production.models import RepairRequest, RepairStep
 from app.production.repair_target import (
     FrozenRepairArtifactTarget,
+    FrozenRepairRejection,
     RepairArtifactTarget,
     freeze_repair_artifact_target,
+    read_current_repair_rejection,
 )
 from app.production.review_gate import evaluate_artifact_admission
 from app.production.workbench_execution import (
@@ -81,6 +83,7 @@ class RepairPlanRead(BaseModel):
     steps: list[str]
     cost_estimate_note: str
     target: FrozenRepairArtifactTarget | None = None
+    rejection: FrozenRepairRejection | None = None
 
 
 class RepairStepRead(BaseModel):
@@ -127,12 +130,18 @@ class RepairRequestRead(BaseModel):
     next_action: str
     next_step_ordinal: int | None
     target: FrozenRepairArtifactTarget | None = None
+    rejection: FrozenRepairRejection | None = None
 
 
 def _stored_repair_target(request: RepairRequest) -> FrozenRepairArtifactTarget | None:
     if request.plan_schema_version == _ARTIFACT_PLAN_SCHEMA_VERSION:
         return FrozenRepairArtifactTarget.model_validate(request.annotation_summary.get("target"))
     return None
+
+
+def _stored_repair_rejection(request: RepairRequest) -> FrozenRepairRejection | None:
+    raw = request.annotation_summary.get("rejection")
+    return FrozenRepairRejection.model_validate(raw) if raw is not None else None
 
 
 def _canonical_hash(payload: object) -> str:
@@ -159,7 +168,7 @@ class RepairService:
         target: RepairArtifactTarget | FrozenRepairArtifactTarget | None = None,
         lock_target: bool = False,
     ) -> RepairPlanRead:
-        """Derive a shot-level or exact Artifact repair plan from open annotations."""
+        """Use open annotations and, for an exact target, its current verified rejection."""
         lock_target = target is not None and lock_target
         shot = await self._require_shot(project=project, shot_id=shot_id, lock=lock_target)
         frozen = (
@@ -172,9 +181,15 @@ class RepairService:
             project=project, shot_id=shot_id,
             artifact_id=frozen.artifact_id if frozen else None, lock=lock_target,
         )
-        if frozen and not annotations:
+        rejection = (
+            await read_current_repair_rejection(
+                self._session, shot=shot, target=frozen, lock=lock_target,
+            )
+            if frozen else None
+        )
+        if frozen and not annotations and rejection is None:
             raise ConflictError(
-                "当前素材没有待处理的批注，未创建修复计划。",
+                "当前素材没有待处理的批注或可核对的人工驳回，未创建修复计划。",
                 details={"code": "REPAIR_TARGET_NO_OPEN_ANNOTATIONS"},
             )
         schema_version = _ARTIFACT_PLAN_SCHEMA_VERSION if frozen else PLAN_SCHEMA_VERSION
@@ -188,7 +203,7 @@ class RepairService:
         )
         has_keyframe = shot.formal_keyframe_artifact_id is not None
 
-        if has_video_range:
+        if has_video_range or (rejection and frozen and frozen.stage == "formal_keyframe"):
             suggested: RepairOption = "regenerate_keyframe_then_video"
             affected = ["keyframe", "video"]
             retained: list[str] = []
@@ -248,6 +263,7 @@ class RepairService:
                     {"project_id": str(project.id), "target": frozen.model_dump(mode="json")}
                     if frozen else {}
                 ),
+                **({"rejection": rejection.model_dump(mode="json")} if rejection else {}),
             }
         )
         return RepairPlanRead(
@@ -263,6 +279,7 @@ class RepairService:
             plan_schema_version=schema_version,
             steps=list(STEP_STAGE_BY_OPTION[suggested].values()),
             target=frozen,
+            rejection=rejection,
             cost_estimate_note=(
                 "修复执行会真实调用已绑定的媒体模型；具体金额取决于所选模型与时长，"
                 "此处不做确定性报价。执行前需要本次操作的正数预算授权。"
@@ -350,6 +367,9 @@ class RepairService:
                 "affected_nodes": plan.affected_nodes,
                 "retained_assets": plan.retained_assets,
                 **({"target": plan.target.model_dump(mode="json")} if plan.target else {}),
+                **(
+                    {"rejection": plan.rejection.model_dump(mode="json")} if plan.rejection else {}
+                ),
             },
             source_formal_artifact_id=(
                 shot.formal_video_artifact_id
@@ -495,6 +515,7 @@ class RepairService:
             ordinal=ordinal,
             service=service,
             accept_approximations=accept_approximations,
+            lock_rejection=True,
         )
         plan = await service.build_plan(project=project, execution_input=execution_input)
         if plan.plan_fingerprint != expected_plan_fingerprint:
@@ -543,8 +564,26 @@ class RepairService:
         ordinal: int,
         service: WorkbenchExecutionService,
         accept_approximations: bool = False,
+        lock_rejection: bool = False,
     ) -> WorkbenchExecutionInput:
-        shot = await self._require_shot(project=project, shot_id=request.shot_id)
+        expected = _stored_repair_rejection(request) if ordinal == 1 else None
+        shot = await self._require_shot(
+            project=project, shot_id=request.shot_id, lock=lock_rejection and expected is not None,
+        )
+        if expected is not None:
+            stored_target = _stored_repair_target(request)
+            assert stored_target is not None
+            frozen_target = await freeze_repair_artifact_target(
+                self._session, shot=shot, target=stored_target, lock=lock_rejection,
+            )
+            current = await read_current_repair_rejection(
+                self._session, shot=shot, target=frozen_target, lock=lock_rejection,
+            )
+            if current != expected:
+                raise ConflictError(
+                    "人工驳回或证据已变化，未提交生成；请重新审片和规划修复。",
+                    details={"code": "REPAIR_TARGET_STALE"},
+                )
         image = STEP_STAGE_BY_OPTION[request.option][ordinal] == "keyframe_regenerate"
         if not image and shot.formal_keyframe_artifact_id is None:
             raise ValidationAppError(
@@ -831,6 +870,7 @@ class RepairService:
             next_action=next_action,
             next_step_ordinal=ordinal,
             target=_stored_repair_target(request),
+            rejection=_stored_repair_rejection(request),
         )
 
     @staticmethod

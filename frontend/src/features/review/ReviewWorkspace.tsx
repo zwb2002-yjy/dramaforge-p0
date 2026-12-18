@@ -27,11 +27,17 @@ import { fetchProjectShots } from "../shots/api";
 import { queryKeys } from "../../lib/queryKeys";
 import { fetchShotWorkbench } from "../shots/api";
 import { isConfirmableShotCandidate, parseShotCandidates } from "../shots/shotCandidates";
-import { readRepair } from "./repairApi";
-import { parseReviewTarget, type ReviewOrigin, type ReviewTargetSearch } from "./reviewTarget";
+import { readRepair, type RepairArtifactTarget } from "./repairApi";
+import {
+  parseReviewTarget,
+  type ReviewOrigin,
+  type ReviewTarget,
+  type ReviewTargetSearch,
+} from "./reviewTarget";
 import { HumanReviewDecisionPanel } from "./HumanReviewDecisionPanel";
 import { MediaReviewCanvas, type NormalizedRegion } from "./MediaReviewCanvas";
 import { ReviewEvidenceStrip } from "./ReviewEvidenceStrip";
+import { RejectedArtifactNextSteps } from "./RejectedArtifactNextSteps";
 import { RepairPlanPanel } from "./RepairPlanPanel";
 import { VideoReviewTimeline, type VideoAnnotation } from "./VideoReviewTimeline";
 import "./review-workbench.css";
@@ -99,6 +105,7 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [repairOpen, setRepairOpen] = useState(false);
+  const [repairSelection, setRepairSelection] = useState<RepairArtifactTarget | null>(null);
   const [evidenceTime, setEvidenceTime] = useState<number | null>(null);
   const shots = useQuery({
     queryKey: queryKeys.shot.review(projectId),
@@ -113,6 +120,7 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
   useEffect(() => {
     setNote("");
     setRepairOpen(false);
+    setRepairSelection(null);
     setEvidenceTime(target?.frameTimeMs === undefined ? null : Number(target.frameTimeMs) / 1000);
   }, [shotId, target?.frameTimeMs]);
 
@@ -212,6 +220,38 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
           ...(previewHash ? { artifact_hash: previewHash } : {}),
         }
       : undefined;
+  const planTarget = repairSelection ?? repairTarget;
+  function rejectedActions(artifactId: string, stage: ReviewTarget["stage"]) {
+    if (!shot) return undefined;
+    const video = stage === "formal_video";
+    const activeShot = shot;
+    return (
+      <RejectedArtifactNextSteps
+        projectId={projectId}
+        shotId={activeShot.id}
+        stage={stage}
+        rejectedId={artifactId}
+        formalId={
+          video ? activeShot.formal_video_artifact_id : activeShot.formal_keyframe_artifact_id
+        }
+        candidates={candidates}
+        origin={origin}
+        onPlanRepair={() => {
+          const hash = candidates.find(
+            (candidate) => candidate.artifactId === artifactId,
+          )?.contentHash;
+          setRepairSelection({
+            artifact_id: artifactId,
+            stage,
+            expected_shot_version: activeShot.version,
+            ...(hash ? { artifact_hash: hash } : {}),
+          });
+          setRepairOpen(true);
+        }}
+      />
+    );
+  }
+
   function attachReviewFrames(hash: string, times: (number | null)[]) {
     if (!showAttachment || !shot || !previewId || !/^[0-9a-f]{64}$/.test(hash)) return;
     showAttachment({
@@ -449,6 +489,7 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
                 stage="formal_keyframe"
                 shotVersion={shot.version}
                 title="关键帧身份审查"
+                rejectionActions={rejectedActions(keyframeId, "formal_keyframe")}
               />
             ) : !explicitTarget ? (
               <p className="muted" data-testid="review-keyframe-missing">
@@ -464,6 +505,7 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
                 stage="formal_video"
                 shotVersion={shot.version}
                 title="视频漂移审查"
+                rejectionActions={rejectedActions(videoId, "formal_video")}
               />
             )}
           </section>
@@ -514,16 +556,19 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
             <Button
               type="button"
               data-testid="review-open-repair"
-              onClick={() => setRepairOpen((open) => !open)}
+              onClick={() => {
+                setRepairSelection(null);
+                setRepairOpen((open) => !open);
+              }}
               disabled={!shotId || (explicitTarget && !repairTarget)}
             >
               {repairOpen ? "收起修复计划" : "创建修复计划"}
             </Button>
-            {repairOpen && shotId && (!explicitTarget || repairTarget) && (
+            {repairOpen && shotId && (!explicitTarget || planTarget) && (
               <RepairPlanPanel
                 projectId={projectId}
                 shotId={shotId}
-                target={repairTarget}
+                target={planTarget}
                 linkedRepairId={target?.repairRequestId}
                 onClose={() => setRepairOpen(false)}
               />

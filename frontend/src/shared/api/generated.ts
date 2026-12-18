@@ -9928,6 +9928,21 @@ export interface components {
             /** Artifact Hash */
             artifact_hash: string;
         };
+        /**
+         * FrozenRepairRejection
+         * @description Existing latest human rejection as issue evidence, not as production authority.
+         */
+        FrozenRepairRejection: {
+            /**
+             * Decision Id
+             * Format: uuid
+             */
+            decision_id: string;
+            /** Subject Fingerprint */
+            subject_fingerprint: string;
+            /** Reason */
+            reason: string;
+        };
         /** GatewayConfigurationRead */
         GatewayConfigurationRead: {
             /** Base Url */
@@ -13050,6 +13065,7 @@ export interface components {
             /** Cost Estimate Note */
             cost_estimate_note: string;
             target?: components["schemas"]["FrozenRepairArtifactTarget"] | null;
+            rejection?: components["schemas"]["FrozenRepairRejection"] | null;
         };
         /** RepairRequestRead */
         RepairRequestRead: {
@@ -13090,6 +13106,7 @@ export interface components {
             /** Next Step Ordinal */
             next_step_ordinal: number | null;
             target?: components["schemas"]["FrozenRepairArtifactTarget"] | null;
+            rejection?: components["schemas"]["FrozenRepairRejection"] | null;
         };
         /** RepairStepExecuteBody */
         RepairStepExecuteBody: {
