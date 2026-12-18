@@ -440,19 +440,20 @@ async def require_delivered_render_media(
         observation = saved.get("selection_snapshot", {})
         keyframe = binding.source_kind == "shot_formal_keyframe"
         stage = "image_keyframe" if keyframe else "video"
-        shot = shots.get(binding.shot_id) if binding.shot_id is not None else None
+        shot_id = binding.shot_id
+        shot = shots.get(shot_id) if shot_id is not None else None
         proof = next((item for item in proofs if (
-            item.shot_id == binding.shot_id and item.stage == stage
+            item.shot_id == shot_id and item.stage == stage
             and item.artifact_id == binding.artifact_id
             and item.artifact_hash == binding.artifact_hash
             and item.execution.project_id == project_id and item.execution.actor_id == actor_id
         )), None)
         if (
-            shot is None or proof is None
+            shot_id is None or shot is None or proof is None
             or (shot.formal_keyframe_artifact_id if keyframe else shot.formal_video_artifact_id)
             != binding.artifact_id
             or (source.get("kind"), source.get("shot_id"), source.get("artifact_id"))
-            != (binding.source_kind, str(binding.shot_id), str(binding.artifact_id))
+            != (binding.source_kind, str(shot_id), str(binding.artifact_id))
             or observation.get("artifact_hash") != binding.artifact_hash
         ):
             raise ConflictError(
@@ -464,7 +465,7 @@ async def require_delivered_render_media(
         ):
             raise ConflictError("原作素材的制作或导出许可已变化。",
                                 details={"code": "SOURCE_USE_BLOCKED"})
-        result[(binding.shot_id, stage)] = proof
+        result[(shot_id, stage)] = proof
     return tuple(result.values())
 
 

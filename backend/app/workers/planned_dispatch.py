@@ -513,12 +513,12 @@ async def require_planned_node_run(
             .execution_options(populate_existing=True)
         )
         live = {row.command_key: row for row in evidence}
-        for proof, raw in proofs:
-            row = live.get(proof.execution.command_key)
+        for selection, raw in proofs:
+            row = live.get(selection.execution.command_key)
             if (
                 row is None
-                or row.plan_id != proof.execution.plan_id
-                or row.control_epoch != proof.execution.control_epoch
+                or row.plan_id != selection.execution.plan_id
+                or row.control_epoch != selection.execution.control_epoch
                 or (row.receipt_ref or {}).get("technical_selection") != raw
             ):
                 raise planned_execution_expired()

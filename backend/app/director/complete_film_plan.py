@@ -534,11 +534,13 @@ async def freeze_timeline(
             binding = (delivered_media or {}).get(source.generation_key)
             if binding is None:
                 raise ValidationAppError("成片片段没有绑定原作正式素材。")
-            if binding.source_kind in {"shot_voice", "episode_narration"}:
-                raise ValidationAppError("画面不能使用原作配音来源。")
-            source = ClipSource(
-                kind=binding.source_kind, shot_id=binding.shot_id, artifact_id=binding.artifact_id,
-            )
+            match binding.source_kind:
+                case "shot_formal" | "shot_formal_keyframe" as visual_kind:
+                    source = ClipSource(
+                        kind=visual_kind, shot_id=binding.shot_id, artifact_id=binding.artifact_id,
+                    )
+                case _:
+                    raise ValidationAppError("画面不能使用原作配音来源。")
         sources[index] = source
     draft: dict[str, object] = {
         "schema_version": 2,

@@ -894,13 +894,13 @@ async def _resolve_generated_clips(
             voice_duration = float(audio_artifact.duration_seconds)
             clip_duration = float(str(clip["duration_seconds"]))
             if isinstance(voice, PlannedNarrationSelection):
-                approved = voice.narration_target.approval
+                narration_scope = voice.narration_target.approval
                 subtitle = clip.get("subtitle")
                 if (
-                    clip["id"] != f"film-clip-{approved.clip_ordinal}"
-                    or clip_duration != approved.clip_duration_seconds
+                    clip["id"] != f"film-clip-{narration_scope.clip_ordinal}"
+                    or clip_duration != narration_scope.clip_duration_seconds
                     or not isinstance(subtitle, str)
-                    or sha256(subtitle.encode("utf-8")).hexdigest() != approved.text_hash
+                    or sha256(subtitle.encode("utf-8")).hexdigest() != narration_scope.text_hash
                 ):
                     raise _stale("旁白音轨不属于本集批准的片段和字幕。")
             if voice_duration > clip_duration + 0.001:
