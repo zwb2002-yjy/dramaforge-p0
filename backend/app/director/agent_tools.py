@@ -45,7 +45,7 @@ from app.contracts.production_facts import (
     ExecutionDiagnosticsRead,
     ProductionRunPort,
 )
-from app.contracts.production_film import CompleteFilmSavedLastFrame
+from app.contracts.production_film import CompleteFilmDialogueSpeaker, CompleteFilmSavedLastFrame
 from app.director.agent_facts import (
     DirectorLedgerRead,
     GoalExecutionRead,
@@ -352,6 +352,9 @@ class SceneRead(_Strict):
 
 
 class ShotRead(_Strict):
+    saved_dialogue_speaker: CompleteFilmDialogueSpeaker | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     saved_last_frame: CompleteFilmSavedLastFrame | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
@@ -477,7 +480,7 @@ _DEFINITIONS = (
     ),
     _Definition(
         "shot_get",
-        "Read one authorized shot and its exact saved video tail if uniquely resolved.",
+        "Read an authorized shot, its uniquely saved speaker version and video tail, if present.",
         ShotInput,
         ShotRead,
     ),
@@ -593,6 +596,10 @@ _DELIVERY_PLAN = _Definition(
     "member as purpose clothing alongside a separate identity image of the same adopted version. "
     "An outfit image guides generation; never promise clothing consistency or change other "
     "episodes without approval. Do not drop unsupported inputs or switch bindings silently. "
+    "For character dialogue, read each saved shot with shot_get. Copy the exact dialogue "
+    "and saved_dialogue_speaker.asset_version_id into a speech generation on that shot; choose "
+    "its voice and binding via voice_capabilities. When the saved speaker is missing or ambiguous, "
+    "ask who speaks and do not assign or guess a speaker. "
     "For Chinese narration, add one "
     "'旁白[key]：exact text' line after the episode heading, before scenes. Bind its unique clip "
     "audio_source and exact subtitle to a generation with the same key, stage voice, mode_id "
@@ -808,7 +815,7 @@ def _shot_read(row: Shot, episode_id: UUID) -> ShotRead:
     return ShotRead.model_validate({
         **{
             key: getattr(row, key) for key in ShotRead.model_fields
-            if key not in {"formal_story_member", "saved_last_frame"}
+            if key not in {"formal_story_member", "saved_last_frame", "saved_dialogue_speaker"}
         },
         "formal_story_member": FilmStoryMember(
             kind="shot", episode_id=episode_id, scene_id=row.scene_id, shot_id=row.id,
@@ -1294,11 +1301,17 @@ class ToolExecutor:
                 observe("scene", containing_scene.id, containing_scene.version)
                 result = _shot_read(shot, containing_scene.episode_id)
                 if self._run_production_factory is not None:
-                    saved = await self._run_production_factory(session).saved_video_last_frame(
+                    production = self._run_production_factory(session)
+                    saved = await production.saved_video_last_frame(
                         project_id=project.id, shot_id=shot.id, actor_id=context.actor_id,
                     )
-                    if saved is not None:
-                        return result.model_copy(update={"saved_last_frame": saved})
+                    speaker = await production.saved_dialogue_speaker(
+                        project_id=project.id, shot_id=result.id, shot_version=result.version,
+                        actor_id=context.actor_id,
+                    )
+                    return result.model_copy(update={
+                        "saved_last_frame": saved, "saved_dialogue_speaker": speaker,
+                    })
                 return result
             if definition.name == "assets_list" and isinstance(inputs, PageInput):
                 assets = await reader.assets(limit=inputs.limit + 1, offset=inputs.offset)

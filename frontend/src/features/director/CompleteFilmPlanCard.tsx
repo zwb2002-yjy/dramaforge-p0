@@ -448,6 +448,16 @@ export function CompleteFilmPlanCard({
               typeof savedTail.label === "string"
                 ? savedTail.label
                 : null;
+            const speaker = "dialogue_speaker" in facts ? facts.dialogue_speaker : null;
+            const speakerLabel =
+              speaker &&
+              typeof speaker === "object" &&
+              "display_name" in speaker &&
+              typeof speaker.display_name === "string" &&
+              "version_number" in speaker &&
+              typeof speaker.version_number === "number"
+                ? `${speaker.display_name}（角色版本 ${speaker.version_number}）`
+                : null;
             return (
               <Disclosure
                 key={generation.key}
@@ -463,10 +473,13 @@ export function CompleteFilmPlanCard({
                       </p>
                     ) : (
                       "draft_shot" in generation && (
-                        <p>
-                          第 {generation.draft_shot.scene_number} 场 · 第{" "}
-                          {generation.draft_shot.shot_number} 镜配音
-                        </p>
+                        <>
+                          <p>
+                            第 {generation.draft_shot.scene_number} 场 · 第{" "}
+                            {generation.draft_shot.shot_number} 镜配音
+                          </p>
+                          {speakerLabel && <p>说话人：{speakerLabel}</p>}
+                        </>
                       )
                     )}
                     <p>

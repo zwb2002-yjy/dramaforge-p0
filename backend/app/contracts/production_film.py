@@ -85,6 +85,17 @@ class CompleteFilmDraftImageExecution(BaseModel):
     output: CompleteFilmDraftImageOutput
 
 
+class CompleteFilmDialogueSpeaker(BaseModel):
+    """A saved shot role's exact, previously adopted character version."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    asset_id: UUID
+    asset_version_id: UUID
+    version_number: int = Field(ge=1)
+    display_name: str
+
+
 class CompleteFilmDraftVoiceExecution(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
     stage: Literal["voice"]
@@ -281,6 +292,11 @@ class CompleteFilmGenerationPreview(BaseModel):
     narration_scope: CompleteFilmNarrationApproval | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    # Display-only: derived from the exact speaker ID in the immutable command,
+    # not a second speaker identity or new authorization in the frozen facts.
+    dialogue_speaker: CompleteFilmDialogueSpeaker | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def validate_compiler_evidence(self) -> Self:
@@ -365,6 +381,10 @@ class ProductionFilmPort(Protocol):
         self, *, project_id: UUID, generation: CompleteFilmNarrationGeneration,
         approval: CompleteFilmNarrationApproval,
     ) -> CompleteFilmGenerationFacts: ...
+
+    async def describe_dialogue_speakers(
+        self, *, project_id: UUID, version_ids: set[UUID],
+    ) -> dict[UUID, CompleteFilmDialogueSpeaker]: ...
 
     async def materialize_generation(
         self,

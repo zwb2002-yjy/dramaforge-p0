@@ -322,7 +322,14 @@ describe("Complete film plan in the project conversation", () => {
                 duration_policy: "fit_fixed_clip" as const,
               },
             }
-          : {}),
+          : {
+              dialogue_speaker: {
+                asset_id: "speaker-card",
+                asset_version_id: "speaker-version",
+                display_name: "小舟",
+                version_number: 2,
+              },
+            }),
         voice_execution: {
           engine: "voice_model",
           voice: "narrator-a",
@@ -363,8 +370,10 @@ describe("Complete film plan in the project conversation", () => {
         expect(screen.getByText("含 1 段中文旁白，不绑定角色。")).toBeVisible();
         expect(screen.getByText(/中文旁白 · 第 1 段，/)).toBeVisible();
         expect(screen.queryByText("第 1 场 · 第 1 镜配音")).not.toBeInTheDocument();
+        expect(screen.queryByText(/说话人：/)).not.toBeInTheDocument();
       } else {
         expect(screen.getByText("第 1 场 · 第 1 镜配音")).toBeVisible();
+        expect(screen.getByText("说话人：小舟（角色版本 2）")).toBeVisible();
       }
       expect(screen.getByText("音色 narrator-a，语速调整 10%，输出 WAV。")).toBeVisible();
       expect(screen.getByText(episode.clips[0].subtitle, { selector: ".pre-wrap" })).toBeVisible();

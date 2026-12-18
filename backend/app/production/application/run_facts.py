@@ -6,9 +6,10 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.guard import require_project_scope
+from app.access.guard import ProjectAccessGuard, require_project_scope
 from app.access.models import Project, User
 from app.assets.agent_read_service import AgentReadService
+from app.assets.models import Shot
 from app.contracts.production_facts import (
     ACTIVE_NODE_RUN_STATUSES,
     IN_FLIGHT_PROVIDER_STATUSES,
@@ -21,7 +22,7 @@ from app.contracts.production_facts import (
     RunProductionScope,
     RunProductionStop,
 )
-from app.contracts.production_film import CompleteFilmSavedLastFrame
+from app.contracts.production_film import CompleteFilmDialogueSpeaker, CompleteFilmSavedLastFrame
 from app.execution.models import NodeRun, ProviderOperation
 from app.production.formal_selection import is_shot_media_candidate
 from app.production.run_control import ProductionRunControl
@@ -72,6 +73,18 @@ class ProductionRunFacts:
             self._session, project_id=project_id, shot_id=shot_id, artifact_id=artifact_id,
             keyframe=keyframe,
         )
+
+    async def saved_dialogue_speaker(
+        self, *, project_id: UUID, actor_id: UUID, shot_id: UUID, shot_version: int,
+    ) -> CompleteFilmDialogueSpeaker | None:
+        from app.production.film_voice import saved_shot_dialogue_speaker
+
+        require_project_scope(self._session, project_id)
+        await ProjectAccessGuard(self._session).project(project_id, actor_id)
+        shot = await self._session.scalar(select(Shot).where(
+            Shot.project_id == project_id, Shot.id == shot_id, Shot.version == shot_version,
+        ).execution_options(populate_existing=True))
+        return await saved_shot_dialogue_speaker(self._session, shot) if shot is not None else None
 
     async def saved_video_last_frame(
         self, *, project_id: UUID, actor_id: UUID, shot_id: UUID,

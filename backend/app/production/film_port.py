@@ -22,6 +22,7 @@ from app.contracts.egress_preview import EgressPreview
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
 from app.contracts.production_film import (
+    CompleteFilmDialogueSpeaker,
     CompleteFilmDraftExecution,
     CompleteFilmDraftGeneration,
     CompleteFilmDraftVoiceExecution,
@@ -1053,6 +1054,15 @@ class FilmProduction:
             raise _first_frame_unavailable()
         await require_film_first_frame(
             self._session, scope=proof.execution, shot_id=shot_id, receipt=receipt,
+        )
+
+    async def describe_dialogue_speakers(
+        self, *, project_id: UUID, version_ids: set[UUID],
+    ) -> dict[UUID, CompleteFilmDialogueSpeaker]:
+        from app.production.film_voice import read_dialogue_speakers
+
+        return await read_dialogue_speakers(
+            self._session, project_id=project_id, version_ids=version_ids,
         )
 
     async def describe_private_source(

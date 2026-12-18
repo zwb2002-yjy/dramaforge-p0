@@ -22,6 +22,8 @@ from app.contracts.delivered_film import (
     DeliveredMediaBinding,
 )
 from app.contracts.production_film import (
+    CompleteFilmDraftGeneration,
+    CompleteFilmDraftVoiceExecution,
     CompleteFilmGenerationPreview,
     ProductionFilmPort,
 )
@@ -581,6 +583,17 @@ class MasterRunPlanCatalog:
         definitions = {item.definition_key: item for item in complete_film_definitions()}
         specs = validate_plan_flows(plan.plan_data["flows"])
         generation_facts = cast(dict[str, object], plan.plan_data["generation_facts"])
+        dialogue_versions = {
+            (episode.episode_number, command.key): command.execution.speaker_asset_version_id
+            for episode in film.episodes for command in episode.generations
+            if isinstance(command, CompleteFilmDraftGeneration)
+            and isinstance(command.execution, CompleteFilmDraftVoiceExecution)
+        }
+        speakers = (
+            await self._film_production.describe_dialogue_speakers(
+                project_id=plan.project_id, version_ids=set(dialogue_versions.values()),
+            ) if self._film_production is not None and dialogue_versions else {}
+        )
         steps: dict[str, list[CompleteFilmStepPreview]] = {}
         for spec in specs:
             steps[spec.flow_key] = []
@@ -705,7 +718,11 @@ class MasterRunPlanCatalog:
                 generation_facts={
                     command.key: CompleteFilmGenerationPreview.model_validate(
                         generation_facts[film_media_key(number, command.key)],
-                    ) for command in episode.generations
+                    ).model_copy(update={
+                        "dialogue_speaker": speakers.get(version) if (
+                            (version := dialogue_versions.get((number, command.key))) is not None
+                        ) else None,
+                    }) for command in episode.generations
                 },
                 steps=[
                     *(step for command in episode.generations
