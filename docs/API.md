@@ -1283,7 +1283,7 @@ create_goal 在 202 受理事务内建立来源 Run，普通问答保持原有�
 | GET /master-runs/{r} | 无 | RunRead，只读。`last_verification` 返回核对来源、结果及逐项检查 |
 | GET /master-runs/{r}/plans | limit/offset | PlanRead列表，读取实际计划身份 |
 | GET /master-runs/{r}/plans/{plan} | 无 | PlanRead，含当前完整制作预览及输入失效原因 |
-| POST /master-runs/{r}/plans/complete-film | `expected_run_revision`、`film`、`base?` | 返回待确认 `PlanRead`。现有候选或已采用方案需要精确基线 `base` |
+| POST /master-runs/{r}/plans/complete-film | `expected_run_revision`、`film`、`base?`；或 `expected_run_revision`、精确 `base`、`model_choice={episode_number,generation_key,requested_binding_id}` | 返回待确认 `PlanRead`；单生成项改选仅适用于未开始的图片或视频，仍须确认新方案。已提交、未知、已完成或相关后续已执行的生成项不得切换，不修改项目默认模型或调用上限 |
 | POST /master-runs/{r}/retry-step | expected_revision、instance_id、step_key | RunRead，只重试符合当前状态的指定步骤 |
 | POST /master-runs/{r}/pause | {expected_revision:int>=1,reason?:string<=1000} | ControlReceipt，停止新推进并封锁旧epoch，已发远端任务仍需核对 |
 | POST /master-runs/{r}/resume | 同上 | 重新核对当前计划/授权，未知任务不重新Create |
