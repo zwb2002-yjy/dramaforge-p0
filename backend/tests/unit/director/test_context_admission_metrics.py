@@ -16,13 +16,13 @@ from app.director.agent_budget import (
 )
 from app.director.agent_context import DIRECTOR_PROMPT_VERSION
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
-from app.director.history_scope import admission_clock as _admission_clock
 from app.director.context_calibration import (
     calibration_samples,
     model_identity,
     sample_context_calibration,
 )
 from app.director.context_metrics import context_with_usage, measure_context
+from app.director.history_scope import admission_clock as _admission_clock
 from app.director.invocation_models import DirectorInvocation
 from app.director.turn_models import DirectorTurn
 from app.providers.contracts.text import TextContextBudgetReceipt, TextContextContract, TextMessage

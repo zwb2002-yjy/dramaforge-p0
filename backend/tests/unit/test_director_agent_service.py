@@ -72,7 +72,9 @@ async def test_long_turn_usage_advisory_is_reported_without_halting(agent_world)
     ), model=ScriptedModel(AgentModelResponse(
         text="完成。", usage={"prompt_tokens": 60_000, "completion_tokens": 50_000},
     )))
-    assert result.status == "completed", (result.stop_reason, result.model_usage, result.halt_receipt)
+    assert result.status == "completed", (
+        result.stop_reason, result.model_usage, result.halt_receipt,
+    )
     assert result.usage_advisory is not None
     assert result.usage_advisory.total_tokens == 110_000
     assert result.usage_advisory.model_calls == 1
