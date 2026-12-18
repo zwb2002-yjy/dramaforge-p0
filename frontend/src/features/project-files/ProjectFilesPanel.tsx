@@ -91,6 +91,9 @@ export function ProjectFilesPanel({
   });
   const [page, setPage] = useState<{ extraction: string; offset: number } | null>(null);
   const extractionId = revision.data?.extraction?.id ?? null;
+  const extractionLimitations = revision.data?.extraction?.coverage.limitations;
+  const speechNotDetected =
+    Array.isArray(extractionLimitations) && extractionLimitations.includes("no_speech_detected");
   const attachToDirector = useContext(AttachToProjectDirector);
   const offset = page?.extraction === extractionId ? page.offset : 0;
   const fragments = useQuery({
@@ -270,6 +273,7 @@ export function ProjectFilesPanel({
                       个处理单元未覆盖，原件仍可查看。
                     </p>
                   )}
+                {speechNotDetected && <p role="status">未识别到语音，未生成转写文本。</p>}
                 {selected.source_available &&
                   selected.status === "parsed" &&
                   capabilities.data?.auto_analysis?.enabled === true &&
