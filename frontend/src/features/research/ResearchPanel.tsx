@@ -1,6 +1,5 @@
 ﻿/** Project cultural research: typed findings, corrections and analysis acceptance. */
 
-import { EgressSummary } from "../../components/EgressSummary";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, useContext, useEffect } from "react";
 
@@ -47,6 +46,7 @@ import { bodyFromText, correctedBody, bodyText } from "./body";
 
 import { RevisionDetails } from "./ResearchContent";
 import { EventTimeComparison } from "./EventTimeComparison";
+import { ResearchAnalysisPreview } from "./ResearchAnalysisPreview";
 import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
 import { KnowledgeReferencePicker } from "../knowledge/KnowledgeReferencePicker";
 import {
@@ -56,11 +56,6 @@ import {
 
 function requestKey(prefix: string): string {
   return `${prefix}-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
-}
-
-function modelIdOf(preview: AnalysisPreviewRead): string {
-  const identity = preview.model_identity as { model_id?: string } | null | undefined;
-  return identity?.model_id ?? "不可用";
 }
 
 export function ResearchPanel({
@@ -735,29 +730,11 @@ export function ResearchPanel({
             分析预览
           </Button>
           {preview && (
-            <div aria-label="分析预览结果">
-              {preview.egress && <EgressSummary egress={preview.egress} />}
-              <MetadataList
-                items={[
-                  { label: "指纹", value: preview.preview_fingerprint.slice(0, 12) },
-                  { label: "模型", value: modelIdOf(preview) },
-                  { label: "最大调用", value: String(preview.max_model_calls) },
-                  {
-                    label: "缺失类别",
-                    value: preview.missing_categories.length
-                      ? preview.missing_categories.join("、")
-                      : "无",
-                  },
-                ]}
-              />
-              {preview.blockers.length > 0 ? (
-                <Alert type="warning" description={`阻断：${preview.blockers.join("、")}`} />
-              ) : (
-                <Button disabled={accept.isPending} onClick={() => accept.mutate()}>
-                  确认分析
-                </Button>
-              )}
-            </div>
+            <ResearchAnalysisPreview
+              preview={preview}
+              accepting={accept.isPending}
+              onConfirm={() => accept.mutate()}
+            />
           )}
           {analysisFlow.data?.wait_reason === "unknown_submission" && (
             <Alert type="warning" description="分析提交结果未知，系统保留原操作并等待确认。" />
