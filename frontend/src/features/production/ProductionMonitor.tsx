@@ -215,18 +215,6 @@ export function ProductionMonitor({
             </strong>
           </div>
         </div>
-        <p className="monitor-execution-status">
-          进行中 <strong data-testid="stat-running">{runFactsKnown ? runningRuns : "—"}</strong>
-          <span>
-            失败执行{" "}
-            <strong
-              className={runFactsKnown && failedRuns ? "status-bad" : undefined}
-              data-testid="stat-failed"
-            >
-              {runFactsKnown ? failedRuns : "—"}
-            </strong>
-          </span>
-        </p>
       </section>
 
       <section className="monitor-scenes" aria-labelledby="monitor-scenes-title">
@@ -348,6 +336,18 @@ export function ProductionMonitor({
         )}
       </section>
       <div className="monitor-details">
+        <p className="monitor-execution-status">
+          进行中 <strong data-testid="stat-running">{runFactsKnown ? runningRuns : "—"}</strong>
+          <span>
+            失败执行{" "}
+            <strong
+              className={runFactsKnown && failedRuns ? "status-bad" : undefined}
+              data-testid="stat-failed"
+            >
+              {runFactsKnown ? failedRuns : "—"}
+            </strong>
+          </span>
+        </p>
         <ProductionFlowOverview
           projectId={projectId}
           summary={summary}

@@ -86,6 +86,37 @@
   background: var(--df-control-background);
   border-radius: var(--df-radius-container);
 }
+
+/* Keep the next action and first scene above the fold in a compact tool dock. */
+@container production (max-width: 48rem) {
+  .production-monitor {
+    gap: var(--df-space-3);
+  }
+
+  .monitor-summary {
+    gap: var(--df-space-2);
+    padding: var(--df-space-2);
+  }
+
+  .monitor-overview > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--df-space-2);
+    padding: var(--df-space-1) var(--df-space-2);
+  }
+
+  .monitor-overview strong {
+    font-size: var(--df-font-size-body-lg);
+    line-height: var(--df-leading-normal);
+  }
+
+  .monitor-scenes {
+    padding-block-start: 0;
+  }
+}
+
 @container production (max-width: 29rem) {
   .monitor-overview {
     grid-template-columns: repeat(2, minmax(0, 1fr));
