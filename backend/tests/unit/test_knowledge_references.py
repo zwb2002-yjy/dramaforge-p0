@@ -11,7 +11,7 @@ from app.assets.knowledge_references import (
     KnowledgeReferenceConflictError,
     KnowledgeReferenceService,
 )
-from app.shared.errors import NotFoundError
+from app.shared.errors import NotFoundError, ValidationAppError
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ async def references(session):
         kind="person",
         title="古桥匠人",
         body={"schema_version": 1, "display_name": "张某"},
-        allowed_uses=["research", "creation"],
+        allowed_uses=["research", "creation", "external_processing"],
         public_source_notes=[],
         source_links=[],
         operation="publish",
@@ -134,14 +134,25 @@ async def test_reference_rejects_draft_or_withdrawn_knowledge(references):
     created, is_new = await service.create(
         knowledge_entry_id=references["entry_id"],
         knowledge_revision_id=references["revision_id"],
-        allowed_use="creation",
+        allowed_use="external_processing",
     )
     assert is_new is True and created.availability == "published"
+    original = await knowledge.read_revision(references["revision_id"])
+    ref = (created.id, original.id, original.content_hash)
+    _, body = await service.discussion_snapshot(*ref)
+    assert body == original.body
+
     await knowledge.withdraw(
         references["entry_id"], expected_version=2, request_key="ref-withdraw-1"
     )
     rows, total = await service.list(active=True)
     assert total == 1 and rows[0].availability == "withdrawn"
+    assert rows[0].id == created.id and rows[0].knowledge_revision_id == original.id
+    with pytest.raises(ValidationAppError) as unavailable:
+        await service.discussion_snapshot(*ref)
+    assert unavailable.value.details["code"] == "KNOWLEDGE_CONTEXT_STALE"
+    historical = await knowledge.read_revision(original.id)
+    assert historical == original
     with pytest.raises(KnowledgeReferenceConflictError) as withdrawn:
         await service.create(
             knowledge_entry_id=references["entry_id"],
