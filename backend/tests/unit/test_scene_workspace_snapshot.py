@@ -10,6 +10,7 @@ import pytest
 from app.access.models import Project, User, Workspace
 from app.assets.models import Asset, AssetVersion, Episode, Scene, Shot
 from app.assets.scene_service import SceneStructureService
+from app.director.turn_service import DirectorTurnService
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.models import ProductionGraph, ShotReferenceBinding
 from app.production.service import GraphService
@@ -266,7 +267,7 @@ async def test_historical_shot_model_fields_are_hidden_from_editing_and_preserve
     assert workbench["shot"]["director_state"] == draft
     assert workbench["prompt"]["director_state"] == draft
 
-    service = ShotDesignService(session)
+    service = ShotDesignService(session, save_effects_factory=DirectorTurnService)
     with pytest.raises(ValidationAppError, match="binding ID"):
         await service.update_shot_design(
             project_id=project.id, shot_id=shot.id, actor=user,
