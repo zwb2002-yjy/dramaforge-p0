@@ -7,8 +7,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+from app.model_registry import load_all_models
 from app.shared.base import Base
-from app.shared.model_registry import load_all_models
 
 
 def test_all_orm_models_are_registered_for_migrations() -> None:

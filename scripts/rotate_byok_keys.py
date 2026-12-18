@@ -26,9 +26,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "backend"))
 
 from app.config import get_settings  # noqa: E402
+from app.model_registry import load_all_models  # noqa: E402
 from app.security.byok_keyring import parse_keyring  # noqa: E402
 from app.security.credentials import rotate_credentials  # noqa: E402
-from app.shared.model_registry import load_all_models  # noqa: E402
 
 
 def _rotation_session_factory(

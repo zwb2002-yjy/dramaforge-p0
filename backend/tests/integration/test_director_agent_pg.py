@@ -43,8 +43,8 @@ from app.director.stream_emitter import TurnStreamEmitter, TurnStreamScope
 from app.director.stream_read import read_turn_stream_snapshot
 from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
+from app.model_registry import load_all_models
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
-from app.shared.model_registry import load_all_models
 from langgraph.checkpoint.memory import MemorySaver
 from pg_support import (
     _alembic,

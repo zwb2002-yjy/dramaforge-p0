@@ -43,8 +43,8 @@ async def _seed_film_projects() -> None:
     from app.assets.from_artifact_service import AssetFromArtifactRequest, AssetFromArtifactService
     from app.assets.source_use import SourceUseService
     from app.execution.models import Artifact
+    from app.model_registry import load_all_models
     from app.shared.db import get_session_factory
-    from app.shared.model_registry import load_all_models
     from app.storage.minio_store import MinioObjectStore
     from mock_llm_server import FILM_SHAPES, FILM_STILL
     from PIL import Image
@@ -104,6 +104,7 @@ async def _seed_film_gateway() -> None:
 
     from app.access.models import Project, Workspace
     from app.access.service import AccessService
+    from app.model_registry import load_all_models
     from app.providers.contracts.text import TextContextContract
     from app.providers.litellm_gateway.management import (
         GatewayManagementError,
@@ -117,7 +118,6 @@ async def _seed_film_gateway() -> None:
     from app.providers.model_profiles.slots import ModelSlot
     from app.providers.models import ProviderConnection
     from app.shared.db import get_session_factory
-    from app.shared.model_registry import load_all_models
     from mock_llm_server import FILM_MODEL, FILM_SHAPES
     from pydantic import SecretStr
     from sqlalchemy import select

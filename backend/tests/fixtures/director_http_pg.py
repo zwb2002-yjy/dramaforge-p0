@@ -28,6 +28,7 @@ from app.director.runtime import checkpoint
 from app.director.text_transport import content_hash
 from app.director.turn_models import DirectorTurn
 from app.main import create_app
+from app.model_registry import load_all_models
 from app.production.model_tools import DirectorModelTools
 from app.providers.destinations import DestinationService
 from app.providers.litellm_gateway.client import LiteLLMGatewayClient
@@ -37,7 +38,6 @@ from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.models import ProviderConnection
 from app.shared.db import get_session
 from app.shared.errors import AppError
-from app.shared.model_registry import load_all_models
 from app.shared.security import CSRF_HEADER, hash_password
 from cryptography.fernet import Fernet
 from langgraph.checkpoint.memory import MemorySaver
@@ -593,10 +593,9 @@ async def _public_vision_fixture(agent, store, png, case, tmp_path):
     from app.assets.public_assets import PublicAssetService, PublicDisplay
     from app.assets.source_use import SourceUseService
     from app.execution.models import Artifact
-    from PIL import Image
-
     from fixtures.public_asset_seed import _seed_asset, seed_generated_artifact_lineage
     from fixtures.reference_delivery_seed import seed_reference_result
+    from PIL import Image
 
     admin = create_async_engine(_async_url(agent.database.name))
     try:

@@ -183,7 +183,7 @@ def restore_stage(
     }
     if load_targets:
         if config.runtime_credential_ref:
-            from app.shared.model_registry import load_all_models
+            from app.model_registry import load_all_models
 
             load_all_models()
         report.update(restore_resources(target, manifest, config))
