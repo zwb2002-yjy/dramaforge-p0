@@ -1,6 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clapperboard, Film, LayoutTemplate, Upload } from "lucide-react";
-import { Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   AttachToProjectDirector,
   StudioModalSurfaceContext,
@@ -11,8 +20,13 @@ import {
 } from "../../components/workstation/StudioSelection";
 import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 import { Button, Drawer, PageHeader } from "../../components/ui";
+import {
+  getSelectedWorkspaceId,
+  subscribeSelectedWorkspaceId,
+} from "../../lib/navigationPreferences";
 import { queryKeys } from "../../lib/queryKeys";
 import { selectEditSession, type ProjectSearch } from "../../lib/workspaceRoutes";
+import { fetchCurrentUser } from "../access/api";
 import { fetchEditSession } from "../editing/api";
 import { ProjectToolContent } from "../project/ProjectToolContent";
 import { updateProject, type ProjectRead } from "../project/api";
@@ -23,12 +37,40 @@ import { fetchProjectShots, fetchShotWorkbench } from "../shots/api";
 import { ShotStrip } from "../shots/ShotStrip";
 import { CreativeDirectionPanel } from "../script/CreativeDirectionPanel";
 import { fetchScriptWorkspace } from "../script/api";
-import { ProjectScreeningRoom } from "./ProjectScreeningRoom";
+import {
+  ProjectScreeningRoom,
+  type ScreeningMode,
+  type ScreeningSelection,
+} from "./ProjectScreeningRoom";
 import "../../components/workstation/project-shell.css";
 import "../../components/workstation/project-shell-visual.css";
 import "./project-workbench.css";
 
 type ProjectTool = NonNullable<ProjectSearch["tool"]>;
+type ScreeningView = ScreeningSelection & { mode?: ScreeningMode };
+
+const emptyScreening: ScreeningView = {};
+function readScreeningView(key: string | null): ScreeningView {
+  if (!key) return emptyScreening;
+  try {
+    const view = JSON.parse(sessionStorage.getItem(key) ?? "null") as ScreeningView | null;
+    if (!view) return emptyScreening;
+    const { mode, candidate, film } = view;
+    return {
+      mode: mode === "film" || mode === "candidates" || mode === "storyboard" ? mode : undefined,
+      candidate:
+        typeof candidate?.shotId === "string" && typeof candidate.artifactId === "string"
+          ? { shotId: candidate.shotId, artifactId: candidate.artifactId }
+          : undefined,
+      film:
+        typeof film?.sessionId === "string" && typeof film.runId === "string"
+          ? { sessionId: film.sessionId, runId: film.runId }
+          : undefined,
+    };
+  } catch {
+    return emptyScreening;
+  }
+}
 
 const tools: Record<ProjectTool, string> = {
   script: "剧本精修",
@@ -80,13 +122,44 @@ function ProjectStudio({ project, search, onNavigate, onResume }: ProjectWorkben
   const [templateDraft, setTemplateDraft] = useState<{ id: number; text: string } | null>(null);
   const [planReady, setPlanReady] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [showFilm, setShowFilm] = useState(false);
-  const openStoryboard = search.focus === "storyboard";
-  const filmOpen = showFilm && !openStoryboard;
-  useEffect(() => {
-    if (openStoryboard) setShowFilm(false);
-  }, [openStoryboard]);
-  const [returnToDirector, setReturnToDirector] = useState(false);
+  const workspaceId = useSyncExternalStore(subscribeSelectedWorkspaceId, getSelectedWorkspaceId);
+  const { data: user } = useQuery({
+    queryKey: queryKeys.auth.currentUser(),
+    queryFn: fetchCurrentUser,
+    retry: false,
+  });
+  // Store only view mode and opaque selection IDs, not media, URLs or text.
+  // All restored IDs must still resolve in the currently authorized read models.
+  const screeningKey =
+    user && workspaceId === project.workspace_id
+      ? JSON.stringify(["df.screening", user.id, workspaceId, projectId])
+      : null;
+  const savedScreening = useMemo(() => readScreeningView(screeningKey), [screeningKey]);
+  const [screening, setScreening] = useState<{ key: string; value: ScreeningView }>();
+  const screeningView = screening?.key === screeningKey ? screening.value : savedScreening;
+  const updateScreening = useCallback(
+    (patch: Partial<ScreeningView>) => {
+      if (!screeningKey) return;
+      setScreening((current) => ({
+        key: screeningKey,
+        value: { ...(current?.key === screeningKey ? current.value : savedScreening), ...patch },
+      }));
+    },
+    [savedScreening, screeningKey],
+  );
+  useLayoutEffect(() => {
+    if (!screening || screening.key !== screeningKey) return;
+    try {
+      sessionStorage.setItem(screening.key, JSON.stringify(screening.value));
+    } catch {
+      // Current-view selections still work when browser storage is disabled.
+    }
+  }, [screening, screeningKey]);
+  const linkedMode =
+    search.focus === "storyboard" || search.focus === "candidates" ? search.focus : undefined;
+  const screeningMode = linkedMode ?? screeningView.mode ?? "storyboard";
+  const filmOpen = screeningMode === "film";
+  const returnToDirector = useRef(false);
   const shots = useQuery({
     queryKey: queryKeys.shot.list(projectId),
     queryFn: () => fetchProjectShots(projectId),
@@ -126,6 +199,15 @@ function ProjectStudio({ project, search, onNavigate, onResume }: ProjectWorkben
     ? selectedShot
     : (timeline.find((shot) => shot.scene_id === sceneId) ?? timeline[0]);
   const previewShotId = previewShot?.id;
+  useLayoutEffect(() => {
+    if (search.tool || !linkedMode) return;
+    updateScreening({
+      mode: linkedMode,
+      ...(linkedMode === "candidates" && previewShotId && search.artifactId
+        ? { candidate: { shotId: previewShotId, artifactId: search.artifactId } }
+        : {}),
+    });
+  }, [linkedMode, previewShotId, search.artifactId, search.tool, updateScreening]);
   const preview = useQuery({
     queryKey: queryKeys.shot.workbench(projectId, previewShotId),
     queryFn: () => fetchShotWorkbench(projectId, previewShotId!),
@@ -256,16 +338,35 @@ function ProjectStudio({ project, search, onNavigate, onResume }: ProjectWorkben
   const toolSettingsTrigger = useRef<HTMLButtonElement>(null);
   const restoreToolSettingsFocus = useRef(false);
   const toolBar = useRef<HTMLElement | null>(null);
-  const activeTool = useRef<ProjectTool | undefined>(tool);
-  const lastTool = useRef<ProjectTool | undefined>(tool);
-  activeTool.current = tool;
-  if (tool) lastTool.current = tool;
+  const workSurface = useRef<HTMLDivElement>(null);
+  const priorTool = useRef(tool);
   if (!tool || search.settings) restoreToolSettingsFocus.current = Boolean(tool && search.settings);
-  const openTool = (next: ProjectTool, patch?: Partial<ProjectSearch>, trigger?: HTMLElement) => {
-    const focused = trigger ?? document.activeElement;
-    if (!tool && focused instanceof HTMLElement && focused !== document.body) {
-      toolTrigger.current = focused;
+  useLayoutEffect(() => {
+    const previous = priorTool.current;
+    priorTool.current = tool;
+    if (tool || !previous) return;
+    const trigger = toolTrigger.current;
+    toolTrigger.current = null;
+    if (returnToDirector.current) {
+      returnToDirector.current = false;
+      focusProjectDirector();
+      return;
     }
+    // The preview is remounted after the tool closes. Restore its logical opener
+    // (not the detached DOM node); the left rail's opener stays mounted.
+    const previewTrigger = trigger?.dataset.screeningOpener;
+    const opener = trigger?.isConnected
+      ? trigger
+      : [
+          ...(workSurface.current?.querySelectorAll<HTMLElement>("[data-screening-opener]") ?? []),
+        ].find((button) => button.dataset.screeningOpener === previewTrigger);
+    const fallback = toolBar.current?.querySelector<HTMLElement>(
+      `[data-project-tool="${previous}"]`,
+    );
+    (opener ?? fallback)?.focus();
+  }, [tool]);
+  const openTool = (next: ProjectTool, patch?: Partial<ProjectSearch>, trigger?: HTMLElement) => {
+    if (trigger) toolTrigger.current = trigger;
     onNavigate({
       tool: next,
       focus: undefined,
@@ -277,7 +378,7 @@ function ProjectStudio({ project, search, onNavigate, onResume }: ProjectWorkben
   const closeTool = () => onNavigate({ tool: undefined, focus: undefined });
   function attachToDirector(value: StudioAttachment) {
     showAttachment?.(value);
-    setReturnToDirector(true);
+    returnToDirector.current = true;
     closeTool();
   }
 
@@ -288,30 +389,29 @@ function ProjectStudio({ project, search, onNavigate, onResume }: ProjectWorkben
       data-layout={expanded ? "expanded" : "initial"}
       className="project-studio"
     >
-      {/* The conversation surface owns the page's single h1; tool drawers use h2. */}
-      {!tool && <PageHeader title="项目工作台" className="df-visually-hidden" />}
-      <nav aria-label="项目工具" className="project-studio-tools" ref={toolBar}>
-        {(Object.entries(tools) as [ProjectTool, string][]).map(([value, label]) => (
-          <Button
-            key={value}
-            type="button"
-            tone="ghost"
-            aria-pressed={tool === value}
-            data-project-tool={value}
-            onClick={(event) => openTool(value, undefined, event.currentTarget)}
-          >
-            {label}
-          </Button>
-        ))}
-        {onResume && (
-          <Button type="button" tone="ghost" onClick={onResume}>
-            继续上次工作
-          </Button>
-        )}
-      </nav>
+      {(expanded || tool) && <PageHeader title="项目工作台" className="df-visually-hidden" />}
       <div className="project-studio-grid">
-        <div className="project-studio-conversation">
-          {!expanded && (
+        <nav aria-label="项目工具" className="project-studio-tools" ref={toolBar}>
+          {(Object.entries(tools) as [ProjectTool, string][]).map(([value, label]) => (
+            <Button
+              key={value}
+              type="button"
+              tone="ghost"
+              aria-pressed={tool === value}
+              data-project-tool={value}
+              onClick={(event) => openTool(value, undefined, event.currentTarget)}
+            >
+              {label}
+            </Button>
+          ))}
+          {onResume && (
+            <Button type="button" tone="ghost" onClick={onResume}>
+              继续上次工作
+            </Button>
+          )}
+        </nav>
+        <div className="project-studio-work" ref={workSurface}>
+          {!expanded && !tool && (
             <div className="project-studio-start" aria-label="开始创作">
               <h1>{project.name}</h1>
               <div className="project-studio-templates" role="group" aria-label="创作模板">
@@ -331,57 +431,81 @@ function ProjectStudio({ project, search, onNavigate, onResume }: ProjectWorkben
               {chooseTemplate.error && <p role="alert">{chooseTemplate.error.message}</p>}
             </div>
           )}
-          {search.shotId || search.sceneId ? (
-            <div className="project-studio-back">
-              <Button
-                type="button"
-                tone="ghost"
-                onClick={() =>
-                  onNavigate({
-                    sceneId: undefined,
-                    shotId: undefined,
-                    episodeId: undefined,
-                    focus: "director",
-                  })
+          {/* Only one live media work surface; the observation above survives its unmount. */}
+          {expanded && !tool && (
+            <div className="project-studio-preview">
+              <ProjectScreeningRoom
+                projectId={projectId}
+                shot={previewShot}
+                workbench={preview.data}
+                loading={preview.isFetching}
+                failed={preview.isError}
+                sessionId={search.sessionId}
+                selection={screeningView}
+                onSelect={(selection) => updateScreening(selection)}
+                mode={screeningMode}
+                onModeChange={(mode) => {
+                  updateScreening({ mode });
+                  if (mode === "candidates" || linkedMode) {
+                    onNavigate({
+                      focus: mode === "candidates" ? "candidates" : undefined,
+                      artifactId: undefined,
+                    });
+                  }
+                }}
+                onEdit={(trigger, sessionId) =>
+                  openTool("editing", sessionId ? { sessionId } : undefined, trigger)
                 }
-              >
-                返回项目讨论
-              </Button>
-              {((search.shotId && shots.isSuccess && !selectedShot) || preview.isError) && (
-                <span role="status">无法读取所选镜头。</span>
+                onOpenScene={(trigger) =>
+                  openTool(
+                    "production",
+                    {
+                      focus: "structure",
+                      sceneId: previewShot?.scene_id ?? sceneId,
+                    },
+                    trigger,
+                  )
+                }
+                onOpenShot={(focus, trigger) =>
+                  openTool(
+                    "production",
+                    {
+                      focus,
+                      sceneId: previewShot?.scene_id,
+                      shotId: previewShot?.id,
+                      // Keep the clip the creator came from so 返回剪辑 returns to it.
+                      clipId: search.clipId,
+                    },
+                    trigger,
+                  )
+                }
+                onFormalChange={refreshShots}
+                onSelectSession={(sessionId) => onNavigate(selectEditSession(sessionId))}
+              />
+              {shots.isError && <p role="alert">镜头列表加载失败。</p>}
+              {timeline.length > 0 && (
+                <ShotStrip
+                  projectId={projectId}
+                  shots={timeline}
+                  selectedShotId={search.shotId ?? null}
+                  label="镜头时间轴"
+                  showProgress
+                  onSelectShot={(shotId) => {
+                    const next = shots.data?.find((item) => item.id === shotId);
+                    if (!next) return;
+                    if (screeningMode === "film") updateScreening({ mode: "storyboard" });
+                    onNavigate({
+                      sceneId: next.scene_id,
+                      shotId: next.id,
+                      artifactId: undefined,
+                      episodeId: scenes.data?.find((item) => item.id === next.scene_id)?.episode_id,
+                      focus: screeningMode === "candidates" ? "candidates" : "director",
+                    });
+                  }}
+                />
               )}
             </div>
-          ) : null}
-          <StudioSubjectContext.Provider value={subject}>
-            <CreativeDirectionPanel
-              projectId={projectId}
-              projectWorkspaceId={project.workspace_id}
-              shotScope={
-                !useEditSession && shotDetail
-                  ? {
-                      shot: shotDetail,
-                      // Unsaved design edits must block send and apply, so the scope
-                      // reports the state the scene workspace published.
-                      dirty: Boolean(subject.unsavedShot),
-                      onApplied: () => {
-                        void refreshShots();
-                        void preview.refetch();
-                        // The scene workspace holds the shot the editor is bound to; it
-                        // must re-read so a later conflict is detected, not silently kept.
-                        if (sceneId)
-                          void client.invalidateQueries({
-                            queryKey: queryKeys.scene.workspace(projectId, sceneId),
-                          });
-                      },
-                    }
-                  : null
-              }
-              onOpenModelSettings={() => onNavigate({ settings: "models", settingsProject: true })}
-              focusOnAttachment={!tool && search.focus === "director"}
-              onPlanReadyChange={setPlanReady}
-              templateDraft={templateDraft}
-            />
-          </StudioSubjectContext.Provider>
+          )}
           {!tool && (
             <div
               className="project-studio-drop"
@@ -435,129 +559,95 @@ function ProjectStudio({ project, search, onNavigate, onResume }: ProjectWorkben
               ))}
             </div>
           )}
-        </div>
-        {/* The inline screening room and a tool drawer never mount together: the
-            drawer owns the work surface, so mounting both would duplicate the
-            canvas and the shot strip (two live media surfaces, duplicate ids). */}
-        {expanded && !tool && (
-          <div className="project-studio-right">
-            <ProjectScreeningRoom
-              projectId={projectId}
-              shot={previewShot}
-              workbench={preview.data}
-              loading={preview.isFetching}
-              failed={preview.isError}
-              sessionId={search.sessionId}
-              selectedArtifactId={search.artifactId}
-              mode={filmOpen ? "film" : search.focus === "candidates" ? "candidates" : "storyboard"}
-              onModeChange={(mode) => {
-                setShowFilm(mode === "film");
-                if (mode === "candidates" || search.focus === "candidates" || openStoryboard) {
-                  onNavigate({ focus: mode === "candidates" ? "candidates" : undefined });
-                }
-              }}
-              onEdit={() => openTool("editing")}
-              onOpenScene={() =>
-                openTool("production", {
-                  focus: "structure",
-                  sceneId: previewShot?.scene_id ?? sceneId,
-                })
+          <Drawer
+            open={Boolean(tool) && !search.settings}
+            title={tool ? tools[tool] : "项目工具"}
+            className="project-studio-tool-drawer"
+            testId="project-tool-drawer"
+            inPlace
+            onClose={closeTool}
+            onOpenComplete={() => {
+              if (restoreToolSettingsFocus.current) {
+                restoreToolSettingsFocus.current = false;
+                toolSettingsTrigger.current?.focus();
+                return;
               }
-              onOpenShot={(focus) =>
-                openTool("production", {
-                  focus,
-                  sceneId: previewShot?.scene_id,
-                  shotId: previewShot?.id,
-                  // Keep the clip the creator came from so 进入剪辑 returns to it.
-                  clipId: search.clipId,
-                })
-              }
-              onFormalChange={refreshShots}
-              onSelectSession={(sessionId) => onNavigate(selectEditSession(sessionId))}
-            />
-            {shots.isError && <p role="alert">镜头列表加载失败。</p>}
-            {timeline.length > 0 && (
-              <ShotStrip
-                projectId={projectId}
-                shots={timeline}
-                selectedShotId={search.shotId ?? null}
-                label="镜头时间轴"
-                showProgress
-                onSelectShot={(shotId) => {
-                  const next = shots.data?.find((item) => item.id === shotId);
-                  if (!next) return;
-                  setShowFilm(false);
-                  onNavigate({
-                    sceneId: next.scene_id,
-                    shotId: next.id,
-                    episodeId: scenes.data?.find((item) => item.id === next.scene_id)?.episode_id,
-                    focus: search.focus === "candidates" ? "candidates" : "director",
-                  });
-                }}
-              />
+              workSurface.current?.querySelector<HTMLButtonElement>(".ant-drawer-close")?.focus();
+            }}
+          >
+            {tool && (
+              <AttachToProjectDirector.Provider value={showAttachment ? attachToDirector : null}>
+                <Button
+                  ref={toolSettingsTrigger}
+                  type="button"
+                  tone="ghost"
+                  onClick={() => onNavigate({ settings: "account", settingsProject: undefined })}
+                >
+                  打开全局设置
+                </Button>
+                <Suspense fallback={<p role="status">正在打开项目工具…</p>}>
+                  <StudioModalSurfaceContext.Provider value>
+                    <ProjectToolContent project={project} search={search} onNavigate={onNavigate} />
+                  </StudioModalSurfaceContext.Provider>
+                </Suspense>
+              </AttachToProjectDirector.Provider>
             )}
-          </div>
-        )}
+          </Drawer>
+        </div>
+        <div className="project-studio-conversation">
+          {search.shotId || search.sceneId ? (
+            <div className="project-studio-back">
+              <Button
+                type="button"
+                tone="ghost"
+                onClick={() =>
+                  onNavigate({
+                    sceneId: undefined,
+                    shotId: undefined,
+                    episodeId: undefined,
+                    focus: "director",
+                  })
+                }
+              >
+                返回项目讨论
+              </Button>
+              {((search.shotId && shots.isSuccess && !selectedShot) || preview.isError) && (
+                <span role="status">无法读取所选镜头。</span>
+              )}
+            </div>
+          ) : null}
+          <StudioSubjectContext.Provider value={subject}>
+            <CreativeDirectionPanel
+              projectId={projectId}
+              projectWorkspaceId={project.workspace_id}
+              shotScope={
+                !useEditSession && shotDetail
+                  ? {
+                      shot: shotDetail,
+                      // Unsaved design edits must block send and apply, so the scope
+                      // reports the state the scene workspace published.
+                      dirty: Boolean(subject.unsavedShot),
+                      onApplied: () => {
+                        void refreshShots();
+                        void preview.refetch();
+                        // The scene workspace holds the shot the editor is bound to; it
+                        // must re-read so a later conflict is detected, not silently kept.
+                        if (sceneId)
+                          void client.invalidateQueries({
+                            queryKey: queryKeys.scene.workspace(projectId, sceneId),
+                          });
+                      },
+                    }
+                  : null
+              }
+              onOpenModelSettings={() => onNavigate({ settings: "models", settingsProject: true })}
+              focusOnAttachment={!tool && search.focus === "director"}
+              onPlanReadyChange={setPlanReady}
+              templateDraft={templateDraft}
+            />
+          </StudioSubjectContext.Provider>
+        </div>
       </div>
-      <Drawer
-        open={Boolean(tool) && !search.settings}
-        title={tool ? tools[tool] : "项目工具"}
-        size="wide"
-        // The conversation rail keeps working beside an open tool: creators edit a shot
-        // and ask the director in the same pass, so the drawer never masks the page.
-        modal={false}
-        onClose={closeTool}
-        onOpenComplete={() => {
-          if (!restoreToolSettingsFocus.current) return;
-          restoreToolSettingsFocus.current = false;
-          toolSettingsTrigger.current?.focus({ preventScroll: true });
-        }}
-        onRestoreFocus={() => {
-          if (activeTool.current) return;
-          const trigger = toolTrigger.current;
-          toolTrigger.current = null;
-          requestAnimationFrame(() => {
-            if (activeTool.current) return;
-            if (returnToDirector) {
-              setReturnToDirector(false);
-              focusProjectDirector();
-              return;
-            }
-            if (trigger?.isConnected && trigger.getClientRects().length) {
-              trigger.focus({ preventScroll: true });
-            } else if (lastTool.current) {
-              toolBar.current
-                ?.querySelector<HTMLElement>(`[data-project-tool="${lastTool.current}"]`)
-                ?.focus({ preventScroll: true });
-            } else if (
-              document.activeElement === null ||
-              document.activeElement === document.body
-            ) {
-              // A URL-opened tool has no remembered trigger; keep tab order sensible
-              // by giving the tool bar the focus the closed surface released.
-              toolBar.current?.focus({ preventScroll: true });
-            }
-          });
-        }}
-      >
-        {tool && (
-          <AttachToProjectDirector.Provider value={showAttachment ? attachToDirector : null}>
-            <Button
-              ref={toolSettingsTrigger}
-              type="button"
-              tone="ghost"
-              onClick={() => onNavigate({ settings: "account", settingsProject: undefined })}
-            >
-              打开全局设置
-            </Button>
-            <Suspense fallback={<p role="status">正在打开项目工具…</p>}>
-              <StudioModalSurfaceContext.Provider value>
-                <ProjectToolContent project={project} search={search} onNavigate={onNavigate} />
-              </StudioModalSurfaceContext.Provider>
-            </Suspense>
-          </AttachToProjectDirector.Provider>
-        )}
-      </Drawer>
     </section>
   );
 }

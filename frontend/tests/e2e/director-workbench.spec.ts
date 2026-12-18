@@ -165,7 +165,7 @@ test("shot collaboration history opens on demand beside the current project conv
   expect(writes).toEqual([]);
 });
 
-test("the timeline changes the left Director context and preserves its draft until an explicit send", async ({
+test("the timeline changes the project Director context and preserves its draft until an explicit send", async ({
   page,
 }) => {
   await installProfessionalMock(page);

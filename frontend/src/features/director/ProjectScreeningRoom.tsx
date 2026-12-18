@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import type { ComponentProps } from "react";
 import { Button, NoClickWave } from "../../components/ui";
 import { queryKeys } from "../../lib/queryKeys";
 import { fetchEditFinalFilms, fetchEditSessions } from "../editing/api";
@@ -7,11 +7,15 @@ import { EditingDeliverables } from "../editing/EditingDeliverables";
 import type { fetchShotWorkbench, ShotRead } from "../shots/api";
 import { CinematicCanvas } from "../shots/CinematicCanvas";
 import { ShotCandidateTray } from "../shots/ShotCandidateTray";
-import { parseShotCandidates, type ShotCandidate } from "../shots/shotCandidates";
+import { parseShotCandidates } from "../shots/shotCandidates";
 
-type ScreenMode = "storyboard" | "candidates" | "film";
+export type ScreeningMode = "storyboard" | "candidates" | "film";
+export type ScreeningSelection = {
+  candidate?: { shotId: string; artifactId: string };
+  film?: { sessionId: string; runId: string };
+};
 
-const screens: { value: ScreenMode; label: string }[] = [
+const screens: { value: ScreeningMode; label: string }[] = [
   { value: "storyboard", label: "分镜" },
   { value: "candidates", label: "候选对比" },
   { value: "film", label: "成片" },
@@ -23,13 +27,14 @@ type ProjectScreeningRoomProps = {
   workbench?: Awaited<ReturnType<typeof fetchShotWorkbench>>;
   loading: boolean;
   failed: boolean;
-  mode: ScreenMode;
+  mode: ScreeningMode;
   sessionId?: string;
-  selectedArtifactId?: string;
-  onModeChange: (mode: ScreenMode) => void;
-  onOpenShot: (focus: "prompts" | "generate") => void;
-  onOpenScene: () => void;
-  onEdit: () => void;
+  selection: ScreeningSelection;
+  onSelect: (selection: ScreeningSelection) => void;
+  onModeChange: (mode: ScreeningMode) => void;
+  onOpenShot: (focus: "prompts" | "generate", trigger: HTMLElement) => void;
+  onOpenScene: (trigger: HTMLElement) => void;
+  onEdit: (trigger: HTMLElement, sessionId?: string) => void;
   onFormalChange: () => Promise<unknown>;
   onSelectSession: (id: string) => void;
 };
@@ -42,7 +47,8 @@ export function ProjectScreeningRoom({
   failed,
   mode,
   sessionId,
-  selectedArtifactId,
+  selection,
+  onSelect,
   onModeChange,
   onOpenShot,
   onOpenScene,
@@ -73,21 +79,35 @@ export function ProjectScreeningRoom({
         <ProjectFilmScreen
           projectId={projectId}
           sessionId={sessionId}
+          selection={selection.film}
+          onSelect={onSelect}
           onSelectSession={onSelectSession}
           onEdit={onEdit}
         />
       ) : (
         <>
           <div className="project-screening-actions">
-            <Button type="button" onClick={onOpenScene}>
+            <Button
+              type="button"
+              data-screening-opener="scene"
+              onClick={(event) => onOpenScene(event.currentTarget)}
+            >
               场景编排
             </Button>
             {shot && (
               <>
-                <Button type="button" onClick={() => onOpenShot("prompts")}>
+                <Button
+                  type="button"
+                  data-screening-opener="prompts"
+                  onClick={(event) => onOpenShot("prompts", event.currentTarget)}
+                >
                   镜头提示词
                 </Button>
-                <Button type="button" onClick={() => onOpenShot("generate")}>
+                <Button
+                  type="button"
+                  data-screening-opener="generate"
+                  onClick={(event) => onOpenShot("generate", event.currentTarget)}
+                >
                   制作镜头
                 </Button>
               </>
@@ -111,7 +131,12 @@ export function ProjectScreeningRoom({
                   candidates={workbench.candidates}
                   trace={workbench.trace}
                   comparing={mode === "candidates"}
-                  selectedArtifactId={selectedArtifactId}
+                  selectedArtifactId={
+                    selection.candidate?.shotId === shot.id
+                      ? selection.candidate.artifactId
+                      : undefined
+                  }
+                  onSelect={onSelect}
                   onFormalChange={onFormalChange}
                 />
               )}
@@ -132,46 +157,43 @@ function ShotScreen({
   trace,
   comparing,
   selectedArtifactId,
+  onSelect,
   onFormalChange,
 }: Omit<ComponentProps<typeof CinematicCanvas>, "shot"> & {
   shot: NonNullable<ComponentProps<typeof CinematicCanvas>["shot"]>;
   comparing: boolean;
   selectedArtifactId?: string;
+  onSelect: (selection: ScreeningSelection) => void;
   onFormalChange: () => Promise<unknown>;
 }) {
-  const [candidate, setCandidate] = useState<ShotCandidate | null>(null);
-  // A thread link carries artifactId; the tray must show that candidate as selected
-  // so the discussion and the screened candidate never disagree after a reload. The
-  // URL value is applied once per distinct artifact, so the creator can still switch
-  // to another candidate without the effect snapping the selection back.
-  const appliedArtifactId = useRef<string | null>(null);
-  useEffect(() => {
-    if (!selectedArtifactId || appliedArtifactId.current === selectedArtifactId) return;
-    const match = parseShotCandidates(candidates).find(
-      (row) => row.artifactId === selectedArtifactId,
-    );
-    if (!match) return;
-    appliedArtifactId.current = selectedArtifactId;
-    setCandidate(match);
-  }, [candidates, selectedArtifactId]);
+  const candidate = selectedArtifactId
+    ? (parseShotCandidates(candidates).find((row) => row.artifactId === selectedArtifactId) ?? null)
+    : null;
+  const missingCandidate = comparing && Boolean(selectedArtifactId) && !candidate;
   return (
     <>
-      <CinematicCanvas
-        projectId={projectId}
-        shot={shot}
-        candidates={candidates}
-        trace={trace}
-        selectedCandidate={comparing ? candidate : null}
-      />
+      {missingCandidate ? (
+        <p role="status">所选候选暂不可用，请另选一个候选。</p>
+      ) : (
+        <CinematicCanvas
+          projectId={projectId}
+          shot={shot}
+          candidates={candidates}
+          trace={trace}
+          selectedCandidate={comparing ? candidate : null}
+        />
+      )}
       {comparing && (
         <ShotCandidateTray
           projectId={projectId}
           shot={shot}
           candidates={candidates}
           selectedCandidate={candidate}
-          onPreviewCandidate={setCandidate}
+          onPreviewCandidate={(candidate) =>
+            onSelect({ candidate: { shotId: shot.id, artifactId: candidate.artifactId } })
+          }
           onConfirmed={async () => {
-            setCandidate(null);
+            onSelect({ candidate: undefined });
             await onFormalChange();
           }}
         />
@@ -183,16 +205,23 @@ function ShotScreen({
 function ProjectFilmScreen({
   projectId,
   sessionId,
+  selection,
+  onSelect,
   onSelectSession,
   onEdit,
-}: Pick<ProjectScreeningRoomProps, "projectId" | "sessionId" | "onSelectSession" | "onEdit">) {
-  const [selection, setSelection] = useState<{ sessionId: string; runId: string } | null>(null);
+}: Pick<
+  ProjectScreeningRoomProps,
+  "projectId" | "sessionId" | "onSelect" | "onSelectSession" | "onEdit"
+> & {
+  selection: ScreeningSelection["film"];
+}) {
   const sessions = useQuery({
     queryKey: queryKeys.editing.sessions(projectId),
     queryFn: () => fetchEditSessions(projectId),
   });
-  const session = sessionId
-    ? sessions.data?.find((item) => item.id === sessionId)
+  const wantedSession = sessionId ?? selection?.sessionId;
+  const session = wantedSession
+    ? sessions.data?.find((item) => item.id === wantedSession)
     : sessions.data?.[0];
   const history = useQuery({
     queryKey: queryKeys.editing.films(projectId, session?.id, session?.version),
@@ -200,17 +229,25 @@ function ProjectFilmScreen({
     enabled: Boolean(session),
   });
   const records = history.data ?? [];
-  const selectedJob =
-    selection && selection.sessionId === session?.id
-      ? records.find((job) => job.node_run_id === selection.runId && job.result)
-      : undefined;
+  const chosenRun = selection?.sessionId === session?.id ? selection?.runId : undefined;
+  const film = chosenRun
+    ? (records.find((job) => job.node_run_id === chosenRun && job.result)?.result ?? null)
+    : (records.find((job) => job.result)?.result ?? null);
   return (
     <>
       <div className="project-screening-actions">
-        {session && (
+        {Boolean(sessions.data?.length) && (
           <label>
             剪辑版本所属会话
-            <select value={session.id} onChange={(event) => onSelectSession(event.target.value)}>
+            <select
+              value={session?.id ?? ""}
+              onChange={(event) => onSelectSession(event.target.value)}
+            >
+              {!session && (
+                <option value="" disabled>
+                  请选择版本所属会话
+                </option>
+              )}
               {sessions.data?.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.name}
@@ -219,7 +256,11 @@ function ProjectFilmScreen({
             </select>
           </label>
         )}
-        <Button type="button" onClick={onEdit}>
+        <Button
+          type="button"
+          data-screening-opener="editing"
+          onClick={(event) => onEdit(event.currentTarget, session?.id)}
+        >
           打开字幕与剪辑
         </Button>
       </div>
@@ -235,8 +276,11 @@ function ProjectFilmScreen({
       )}
       {sessions.isSuccess && !session && (
         <p className="project-screening-empty">
-          {sessionId ? "无法读取所选剪辑会话。" : "在字幕与剪辑中导出后，即可播放成片。"}
+          {wantedSession ? "无法读取所选剪辑会话。" : "在字幕与剪辑中导出后，即可播放成片。"}
         </p>
+      )}
+      {chosenRun && history.isSuccess && !film && (
+        <p role="status">所选成片版本暂不可用，请从成片历史另选一个版本。</p>
       )}
       {session && (
         <EditingDeliverables
@@ -246,8 +290,8 @@ function ProjectFilmScreen({
           failed={history.isError}
           refreshing={history.isFetching}
           onRefresh={() => void history.refetch()}
-          onSelect={(runId) => setSelection({ sessionId: session.id, runId })}
-          film={selectedJob?.result ?? records.find((job) => job.result)?.result ?? null}
+          onSelect={(runId) => onSelect({ film: { sessionId: session.id, runId } })}
+          film={film}
           currentVersion={session.version}
         />
       )}

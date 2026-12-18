@@ -27,6 +27,7 @@ export function Drawer({
   closeLabel = "关闭",
   className,
   inline = false,
+  inPlace = false,
   modal = true,
 }: {
   open: boolean;
@@ -43,6 +44,8 @@ export function Drawer({
   closeLabel?: string;
   className?: string;
   inline?: boolean;
+  /** A non-modal drawer in its parent layout, not over another column. */
+  inPlace?: boolean;
   /**
    * A modal drawer owns the whole surface. A non-modal one leaves the page behind it
    * operable, so the project conversation stays usable while a tool is open.
@@ -89,15 +92,37 @@ export function Drawer({
         if (visible) onOpenComplete?.();
         else onRestoreFocus?.();
       }}
-      getContainer={inline ? false : undefined}
-      rootStyle={inline ? { position: "fixed" } : undefined}
+      getContainer={inline || inPlace ? false : undefined}
+      rootStyle={
+        inPlace
+          ? { position: "relative", inset: "auto", zIndex: "auto" }
+          : inline
+            ? { position: "fixed" }
+            : undefined
+      }
+      {...(inPlace && {
+        "aria-modal": false,
+        autoFocus: false,
+        // No sliding across the neighboring conversation, even during open/close.
+        motion: { motionAppear: false, motionEnter: false, motionLeave: false },
+        push: false,
+        styles: {
+          wrapper: {
+            position: "relative",
+            inset: "auto",
+            width: "100%",
+            boxShadow: "none",
+            zIndex: "auto",
+          },
+        },
+      })}
       // The document listener above already covers Escape (including the case where
       // focus sits outside every drawer). Ant Design's own Escape handling would close
       // a focused drawer a second time for the same keystroke, so it stays off.
       keyboard={false}
-      mask={modal ? undefined : false}
+      mask={modal && !inPlace ? undefined : false}
       focusable={
-        modal
+        modal && !inPlace
           ? onRestoreFocus
             ? { trap: true, focusTriggerAfterClose: false }
             : { trap: true }
