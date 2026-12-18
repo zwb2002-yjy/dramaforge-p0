@@ -27,6 +27,13 @@ from app.director.agent_sources import (
 )
 from app.director.assistant_models import DirectorMessage, DirectorPersonalSkillRevision
 from app.director.invocation_models import DirectorInvocation
+from app.director.memory_audit import MemoryAuditReason as MemoryAuditReason
+from app.director.memory_audit import (
+    MemoryRejection,
+    MemoryUpdateResult,
+    invalid_memory_audit,
+    memory_selection_matches,
+)
 from app.director.memory_intent import (
     SourceLabel,
     _explicit_acceptance,
@@ -40,11 +47,9 @@ from app.director.memory_records import (
     MAX_RECORD_BYTES,
     MEMORY_KEY,
     DirectorMemoryRead,
-    MemoryAuditReason,
     MemoryEntry,
     MemoryRecord,
     MemoryRecovery,
-    MemoryRejection,
     MemoryRoot,
     MemorySelection,
     _hash,
@@ -406,12 +411,6 @@ def _root_for_quote(
     })
 
 
-@dataclass(frozen=True)
-class MemoryUpdateResult:
-    record: dict[str, object] | None
-    audit: dict[str, object]
-
-
 def memory_update_observation(selected: MemorySelection) -> dict[str, object]:
     return {"previous": selected.audit, "invalidated_reason": selected.invalidated_reasons}
 
@@ -520,16 +519,6 @@ def _check_replacement(
     )):
         return
     raise MemoryRejection("replacement_unavailable")
-
-
-def invalid_memory_audit(
-    reason: MemoryAuditReason, *, previous: dict[str, object] | None = None,
-) -> MemoryUpdateResult:
-    """Audit for a rejected or unavailable note update: no record, no private text."""
-    audit: dict[str, object] = {"status": "invalid", "reasons": [reason]}
-    if previous is not None:
-        audit["previous"] = previous
-    return MemoryUpdateResult(None, audit)
 
 
 async def complete_memory(
@@ -795,18 +784,6 @@ async def complete_memory(
         "producer_invocation_id": str(invocation.id),
         "recovery": recovery, "recovery_hash": _hash(recovery),
     })
-
-
-def memory_selection_matches(expected: object, current: object) -> bool:
-    if (
-        isinstance(expected, dict)
-        and "promotion_fingerprint" not in expected
-        and isinstance(current, dict)
-    ):
-        # Previously admitted turns/checkpoints did not freeze this digest.
-        # Their existing selected IDs, source/version and focus checks still apply.
-        current = {key: value for key, value in current.items() if key != "promotion_fingerprint"}
-    return expected == current
 
 
 def require_same_selection(expected: object, selected: MemorySelection) -> None:

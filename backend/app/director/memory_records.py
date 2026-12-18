@@ -29,6 +29,8 @@ from app.director.agent_sources import (
 )
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
+from app.director.memory_audit import MemoryAuditReason as MemoryAuditReason
+from app.director.memory_audit import MemoryRejection
 from app.director.memory_scope import MemoryFocus, Scope
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import AppError, ConflictError
@@ -36,44 +38,6 @@ from app.shared.errors import AppError, ConflictError
 MEMORY_KEY = "conversation_memory"
 MAX_MEMORY_BYTES = 8192
 MAX_RECORD_BYTES = 65536
-
-# Rejected updates expose bounded diagnosis codes and keep the public ``invalid`` status.
-MemoryAuditReason = Literal[
-    # The note update itself was rejected.
-    "thread_unavailable",
-    "invocation_unavailable",
-    "update_not_parsed",
-    "malformed_update",
-    "observed_versions_invalid",
-    "evidence_quote_invalid",
-    "forget_target_unavailable",
-    "forget_without_user_wording",
-    "historical_update_restricted",
-    "forgotten_source_reactivated",
-    "root_turn_unavailable",
-    "historical_facts_changed",
-    "production_fact_not_memory",
-    "preference_without_user_wording",
-    "acceptance_not_prior_suggestion",
-    "acceptance_not_explicit",
-    "replacement_without_current_user",
-    "replacement_unavailable",
-    "memory_budget_exceeded",
-    "scope_unconfirmed",
-    "exception_unconfirmed",
-    # Advisory bookkeeping could not run at all; the produced answer is unaffected.
-    "selection_unavailable",
-    "history_unavailable",
-]
-
-
-class MemoryRejection(ValueError):
-    """A note update that must not be stored, carrying only a bounded code."""
-
-    def __init__(self, code: MemoryAuditReason) -> None:
-        super().__init__(code)
-        self.code = code
-
 
 def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
