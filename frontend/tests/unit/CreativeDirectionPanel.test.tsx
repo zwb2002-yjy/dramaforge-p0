@@ -563,12 +563,14 @@ describe("CreativeDirectionPanel", () => {
     ]);
   });
 
-  it("sends an explicit interjection to the current turn and keeps one acceptance", async () => {
+  it("sends and retries an interjection with one identity on LAN HTTP", async () => {
     setSelectedWorkspaceId("studio");
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
     const writes: Array<{ target: string; body: Record<string, unknown> }> = [];
     const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
     let firstKey = "";
     let commandContent = "";
+    let lostResponse = false;
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -585,8 +587,12 @@ describe("CreativeDirectionPanel", () => {
         if (url.endsWith("/agent/turns/turn-1/interjections")) {
           const body = JSON.parse(String(init?.body));
           expect((init?.headers as Record<string, string>)["X-Workspace-Id"]).toBe("studio");
-          commandContent = body.content;
           writes.push({ target: "turn-1", body });
+          if (!lostResponse) {
+            lostResponse = true;
+            return Promise.reject(new TypeError("模拟网络断开"));
+          }
+          commandContent = body.content;
           return json(
             { turn_id: "turn-1", message_id: "command", sequence: 1, consumed: false },
             202,
@@ -622,9 +628,12 @@ describe("CreativeDirectionPanel", () => {
       const interject = await screen.findByRole("button", { name: "在本轮插话" });
       fireEvent.change(composer, { target: { value: "补充一下，只用一个人物" } });
       fireEvent.click(interject);
+      await screen.findByRole("alert");
+      expect(composer).toHaveValue("补充一下，只用一个人物");
+      fireEvent.click(interject);
       expect(await screen.findByText("运行中插话 · 等待导演读取")).toBeVisible();
       expect(composer).toHaveValue("");
-      expect(writes).toHaveLength(2);
+      expect(writes).toHaveLength(3);
       expect(writes[0]).toMatchObject({
         target: "new-turn",
         body: { content: "先制定灯会故事", intent: "conversation" },
@@ -636,7 +645,9 @@ describe("CreativeDirectionPanel", () => {
           thread_id: "thread",
         },
       });
+      expect(writes[1].body.request_key).toMatch(/^interject:[a-f0-9]{32}$/);
       expect(writes[1].body.request_key).not.toBe(firstKey);
+      expect(writes[2]).toEqual(writes[1]);
     } finally {
       panel.unmount();
       setSelectedWorkspaceId(null);

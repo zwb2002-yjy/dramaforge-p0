@@ -208,6 +208,14 @@ const indeterminateTransport = (status: unknown) =>
 // The Director reads "today" and "tomorrow" in the user's own clock.
 const userClock = () => ({ utc_offset_minutes: 0 - new Date().getTimezoneOffset() });
 
+function directorRequestKey(kind: "answer" | "direction" | "interject") {
+  // LAN HTTP supports getRandomValues, but not randomUUID.
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return `${kind}:${nonce}`;
+}
+
 function DirectionReplyActions({
   text,
   onCompare,
@@ -926,13 +934,8 @@ function ProjectDiscussion({
       const id = opened?.id ?? threadId!;
       setOpenedThread(id);
       if (opened) queryClient.setQueryData(["project-director-thread", projectId], opened);
-      // getRandomValues is available on LAN HTTP as well as HTTPS.
       const requestKey =
-        reuseKey ??
-        `${input.question_message_id ? "answer" : "direction"}:${Array.from(
-          crypto.getRandomValues(new Uint8Array(16)),
-          (b) => b.toString(16).padStart(2, "0"),
-        ).join("")}`;
+        reuseKey ?? directorRequestKey(input.question_message_id ? "answer" : "direction");
       sentText.current = input.question_message_id ? null : input.content;
       sessionStorage.setItem(pendingKey, requestKey);
       if (!reuseKey) {
@@ -1140,7 +1143,7 @@ function ProjectDiscussion({
     const request =
       previous?.scope === interjectionScope && previous.content === content
         ? previous
-        : { content, scope: interjectionScope, key: `interject:${crypto.randomUUID()}` };
+        : { content, scope: interjectionScope, key: directorRequestKey("interject") };
     lastInterjection.current = request;
     submitLock.current = true;
     interject.mutate(request);
