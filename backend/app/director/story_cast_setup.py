@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
+from app.access.project_intent import ProjectIntent, WorkType
 from app.assets.initial_asset import InitialAssetRegistration, insert_initial_asset
 from app.assets.models import Asset, AssetVersion, Episode, ScriptDocument, Shot
 from app.assets.script_import import ParsedScript, parse_script_markdown, parse_serial_draft
@@ -97,6 +98,8 @@ class StoryCastProposalInput(_Frozen):
 
 class FrozenStoryCast(_Frozen):
     story_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    work_type: WorkType
+    planned_episode_count: int | None
     cast: StoryCast
 
 
@@ -126,10 +129,29 @@ class StoryCastReceipt(_Frozen):
 
 
 def freeze_story_cast(
-    text: str, *, cast: StoryCast, serial: bool, episodes: Sequence[ParsedScript] | None = None,
+    text: str, *, cast: StoryCast, project: Project,
+    episodes: Sequence[ParsedScript] | None = None,
 ) -> FrozenStoryCast:
+    intent = ProjectIntent.model_validate(project)
+    if intent.work_type is None:
+        raise ValidationAppError("请先确认作品类型，再确认人物和故事。")
+    serial = intent.work_type == "serial_comic"
     if episodes is None:
         episodes = parse_serial_draft(text) if serial else [parse_script_markdown(text)]
+    numbers = {episode.episode_number for episode in episodes}
+    if (
+        len(numbers) != len(episodes)
+        or (not serial and numbers != {1})
+        or (numbers and intent.planned_episode_count is not None
+            and max(numbers) > intent.planned_episode_count)
+    ):
+        raise ValidationAppError("人物故事中的分集超出已确认的作品范围或重复。")
+    if any(
+        len({scene.scene_number for scene in ep.scenes}) != len(ep.scenes)
+        or any(len({shot.shot_number for shot in scene.shots}) != len(scene.shots)
+               for scene in ep.scenes) for ep in episodes
+    ):
+        raise ValidationAppError("人物故事包含重复的场次或镜头。")
     dialogue = {
         (episode.episode_number, scene.scene_number, shot.shot_number): shot.dialogue.strip()
         for episode in episodes for scene in episode.scenes for shot in scene.shots
@@ -140,7 +162,10 @@ def freeze_story_cast(
         raise ValidationAppError("角色故事须包含完整分集、场景和镜头。")
     if dialogue != {line.slot: line.dialogue for line in cast.lines}:
         raise ValidationAppError("每一句完整镜头对白须对应批准的唯一角色，旁白不能当作角色对白。")
-    return FrozenStoryCast(story_hash=sha256(text.encode()).hexdigest(), cast=cast)
+    return FrozenStoryCast(
+        story_hash=sha256(text.encode()).hexdigest(), work_type=intent.work_type,
+        planned_episode_count=intent.planned_episode_count, cast=cast,
+    )
 
 
 async def require_empty_cast_story(session: AsyncSession, project_id: UUID) -> None:

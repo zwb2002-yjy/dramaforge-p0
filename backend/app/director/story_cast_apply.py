@@ -79,8 +79,7 @@ async def begin_story_cast_apply(
     raw = document.payload.get("raw_text")
     if (
         not isinstance(raw, str) or document.payload.get("content_hash") != frozen.story_hash
-        or freeze_story_cast(raw, cast=frozen.cast, serial=project.work_type == "serial_comic")
-        != frozen
+        or freeze_story_cast(raw, cast=frozen.cast, project=project) != frozen
     ):
         raise ConflictError("人物和故事已与批准方案不一致。")
     turn = await session.scalar(select(DirectorTurn).where(

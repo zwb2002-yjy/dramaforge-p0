@@ -490,7 +490,7 @@ async def create_story_proposal(
             if authored_by_owner or expected_thread_id is None:
                 raise ValidationAppError("需经当前导演轮次提出明确的人物和故事方案。")
             frozen_cast = freeze_story_cast(
-                draft_text, cast=story_cast, serial=is_serial, episodes=episodes,
+                draft_text, cast=story_cast, project=project, episodes=episodes,
             )
             fingerprint[STORY_CAST_FIELD] = frozen_cast.model_dump(mode="json")
     request_hash = hashlib.sha256(json.dumps(
