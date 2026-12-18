@@ -338,6 +338,11 @@ class ProductionFilmPort(Protocol):
 
     async def require_selection(self, proof: dict[str, object]) -> None: ...
 
+    async def proved_image_consumption(
+        self, *, selection: dict[str, object], generation_receipt: dict[str, object],
+        facts: CompleteFilmGenerationFacts, episode_number: int, generation_key: str,
+    ) -> bool: ...
+
     async def require_retained_first_frame(
         self, *, project_id: UUID, run_id: UUID, actor_id: UUID, shot_id: UUID,
         receipt: dict[str, object],

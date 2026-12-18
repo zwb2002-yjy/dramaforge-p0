@@ -1621,7 +1621,24 @@ async def read_asset_adoption_eligibility(
     eligibility = await PublicAssetService(session, actor=user).adoption_eligibility(
         project_id, artifact_id=artifact_id, asset_version_id=asset_version_id,
     )
-    return AssetAdoptionEligibilityRead.model_validate(eligibility)
+    preview = AssetAdoptionEligibilityRead.model_validate(eligibility)
+    if asset_version_id is None:
+        return preview
+    from app.director.business_flows import BusinessFlowService
+    from app.director.film_character_impact import FilmCharacterImpactReader
+    from app.director.master_run_plan_catalog import MasterRunPlanCatalog
+    from app.production.film_port import FilmProduction
+
+    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    flows = BusinessFlowService(session, project=project, actor=user)
+    production = FilmProduction(session)
+    catalog = MasterRunPlanCatalog(
+        session, project=project, actor=user, flows=flows, film_production=production,
+    )
+    impact = await FilmCharacterImpactReader(
+        session, project=project, actor=user, catalog=catalog, flows=flows, production=production,
+    ).adoption(asset_version_id)
+    return preview.model_copy(update={"character_version_impact": impact})
 
 
 @router.get("/projects/{project_id}/assets/{asset_id}/card", response_model=AssetCardRead)

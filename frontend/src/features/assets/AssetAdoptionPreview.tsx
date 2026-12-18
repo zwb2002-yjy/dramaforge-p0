@@ -1,3 +1,4 @@
+import { FilmCharacterImpact } from "../../components/FilmCharacterImpact";
 import { Alert, Button, Field, Input, Textarea } from "../../components/ui";
 import { assetKindLabel } from "../../lib/assetLabels";
 import {
@@ -41,6 +42,9 @@ export function AssetAdoptionPreview({
         />
       )}
       {eligibility?.status === "private" && !pendingDisplay && <p>此版本只保存在当前项目。</p>}
+      {eligibility?.character_version_impact && (
+        <FilmCharacterImpact impacts={[eligibility.character_version_impact]} adoption />
+      )}
       {registration && (
         <>
           <p>库中登记可由你在同一账号的各个工作区查看。</p>

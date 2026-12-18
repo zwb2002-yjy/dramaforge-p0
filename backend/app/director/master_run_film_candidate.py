@@ -66,6 +66,7 @@ from app.director.delivered_film import (
     delivered_film_stale,
     retained_film_deliveries,
 )
+from app.director.film_character_impact import FilmCharacterImpactReader
 from app.director.film_revision import (
     FilmRevisionBase,
     FilmRevisionDiff,
@@ -255,8 +256,16 @@ class MasterRunFilmCandidate:
         film, changes, affected, preserved = revise_film_plan(original, revision)
         limit = cast(dict[str, int], base.plan_data["limits"])["max_provider_calls"]
         prior_new_calls = cast(int, base.plan_data["new_provider_calls"])
+        character_impacts = (
+            await FilmCharacterImpactReader(
+                self._session, project=self._project, actor=self._actor, catalog=self._catalog,
+                flows=self._flows, production=self._film_production,
+            ).revision(base, revision=revision, before=original, after=film, delivered=delivered)
+            if self._film_production is not None else None
+        )
         diff = FilmRevisionDiff(
             base=revision.base, changes=changes, affected_generation_keys=affected,
+            character_version_impacts=character_impacts,
             preserved_episode_numbers=preserved, provider_calls=FilmRevisionProviderCalls(
                 before_total=limit, before_new=prior_new_calls, after_total=0, after_new=0,
             ),

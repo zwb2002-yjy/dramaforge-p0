@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { FilmCharacterImpact } from "../../components/FilmCharacterImpact";
 import { Alert, Badge, Button, Dialog, Disclosure } from "../../components/ui";
 import type { DirectorGoalFocus } from "../../components/workstation/projectChatLayout";
 import { ApiError, apiGet } from "../../lib/api";
@@ -710,6 +711,9 @@ function GoalDetail({
               <p>
                 {filmPreview.title} · v{decision.plan.revision}
               </p>
+              <FilmCharacterImpact
+                impacts={decision.plan.film_revision?.character_version_impacts ?? []}
+              />
               {decision.plan.film_revision?.episode_impacts?.length ? (
                 <FilmRevisionImpact impacts={decision.plan.film_revision.episode_impacts} />
               ) : (

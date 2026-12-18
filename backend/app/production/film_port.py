@@ -905,6 +905,17 @@ class FilmProduction:
             self._session, PlannedTechnicalSelection.model_validate(proof)
         )
 
+    async def proved_image_consumption(
+        self, *, selection: dict[str, object], generation_receipt: dict[str, object],
+        facts: CompleteFilmGenerationFacts, episode_number: int, generation_key: str,
+    ) -> bool:
+        from app.production.film_reference_consumption import proved_film_image_consumption
+
+        return await proved_film_image_consumption(
+            self._session, selection=selection, generation_receipt=generation_receipt,
+            facts=facts, episode_number=episode_number, generation_key=generation_key,
+        )
+
     async def require_retained_first_frame(
         self, *, project_id: UUID, run_id: UUID, actor_id: UUID, shot_id: UUID,
         receipt: dict[str, object],
