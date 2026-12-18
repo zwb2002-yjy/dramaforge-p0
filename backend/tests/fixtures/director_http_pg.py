@@ -593,9 +593,10 @@ async def _public_vision_fixture(agent, store, png, case, tmp_path):
     from app.assets.public_assets import PublicAssetService, PublicDisplay
     from app.assets.source_use import SourceUseService
     from app.execution.models import Artifact
+    from PIL import Image
+
     from fixtures.public_asset_seed import _seed_asset, seed_generated_artifact_lineage
     from fixtures.reference_delivery_seed import seed_reference_result
-    from PIL import Image
 
     admin = create_async_engine(_async_url(agent.database.name))
     try:
