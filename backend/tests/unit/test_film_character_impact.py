@@ -11,11 +11,12 @@ import httpx
 import pytest
 from app.access.models import Project, User
 from app.access.projects import ProjectService
+from app.api.schemas.storyboard import AssetAdoptionEligibilityRead
 from app.api.v1.storyboard import read_asset_adoption_eligibility
 from app.assets.models import Asset, AssetVersion, AssetVersionReference
 from app.assets.public_assets import PublicAssetService
 from app.assets.source_use import SourceUseService
-from app.assets.version_service import AssetVersionService
+from app.config import get_settings
 from app.contracts.delivered_film import (
     DeliveredEpisodeEvidence,
     DeliveredEpisodeSnapshot,
@@ -41,11 +42,13 @@ from app.director.film_materials import (
 )
 from app.director.film_revision import (
     FilmPlanSectionInput,
+    FilmRevisionDiff,
     FilmRevisionInput,
     read_film_plan_section,
     revise_film_plan,
 )
 from app.director.master_run_plan_catalog import MasterRunPlanCatalog, pending_film_basis
+from app.director.master_run_plan_contract import plan_hash
 from app.director.master_runs import MasterRunService
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
 from app.editing.models import EditSession
@@ -53,14 +56,23 @@ from app.editing.timeline_schema import timeline_hash
 from app.execution.media_submission import prepare_media_submission
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.execution.production_source_use import persist_production_artifact
+from app.main import create_app
 from app.production.application.run_facts import ProductionRunFacts
 from app.production.film_port import FilmProduction
 from app.production.workbench_execution import WorkbenchExecutionPlan
 from app.providers.runtime import CompiledVideoRequest
-from app.shared.errors import NotFoundError, ValidationAppError
+from app.shared.db import get_session
+from app.shared.errors import ValidationAppError
 from app.shared.production_source_evidence import (
     media_completion_grants,
     media_context_completion_evidence,
+)
+from app.shared.security import (
+    CSRF_COOKIE,
+    CSRF_HEADER,
+    SESSION_COOKIE,
+    issue_csrf_token,
+    issue_session_token,
 )
 from app.storage.minio_store import InMemoryObjectStore
 from app.workers.complete_film import execute_complete_film_step
@@ -75,6 +87,28 @@ from tests.unit.test_complete_film_image_references import (
     offline_approved_h3_contract,  # noqa: F401 - pytest registers imported fixtures
     offline_byok,  # noqa: F401
 )
+
+
+async def _owner_request(
+    session: AsyncSession, project: Project, owner: User, method: str, path: str, **kwargs,
+) -> httpx.Response:
+    settings = get_settings()
+    app = create_app(settings)
+    csrf = issue_csrf_token(secret=settings.session_secret)
+
+    async def fixture_session():
+        yield session
+
+    app.dependency_overrides[get_session] = fixture_session
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://director.fixture",
+        headers={"X-Workspace-Id": str(project.workspace_id), CSRF_HEADER: csrf},
+        cookies={
+            SESSION_COOKIE: issue_session_token(user_id=owner.id, secret=settings.session_secret),
+            CSRF_COOKIE: csrf,
+        },
+    ) as client:
+        return await client.request(method, f"/api/v1/projects/{project.id}/{path}", **kwargs)
 
 
 async def _outfit(
@@ -177,12 +211,20 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
         session, project=project, actor=owner, kind=asset_kind,
         name="Riverside" if scenery else "Xiaolin", order=0,
     )
-    unrelated_bytes = b"A different riverside with the same asset name"
+    unrelated_bytes = b"A different location with the same reference picture label"
     unrelated, unrelated_image, other_scene = await _image(
-        session, project=project, actor=owner, kind="scene", name="Riverside", order=0,
+        session, project=project, actor=owner, kind="scene", name="Other Shore", order=0,
         data=unrelated_bytes,
     )
     assert unrelated.id != asset.id
+    if scenery:
+        # The project prohibits two scene assets with the same name, but reference labels
+        # can legitimately match. A completed clip for that different asset is not a hit.
+        other_member = await session.get(
+            AssetVersionReference, other_scene["asset_version_reference_id"],
+        )
+        other_member.label = asset.name
+        await session.flush()
     source_data = [(image, asset.name.encode())]
     initial_refs = [reference]
     revised_outfit = None
@@ -240,7 +282,7 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
     episodes[2]["clips"] = [{"source": {k: v for k, v in other_scene.items() if k != "purpose"},
                              "duration_seconds": 5}]
     if scenery:
-        # A selected, worked-on different asset deliberately has the same name.
+        # A selected, worked-on different asset deliberately has the same reference label.
         episodes[3]["generations"] = [
             {**starting["generations"][0], "image_references": [other_scene]},
         ]
@@ -254,6 +296,14 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
     plan, proposal = await scope.propose_complete_film(
         turn, film=film, source_basis=AgentSourceBasis(),
     )
+    if scenery:
+        all_facts = plan.plan_data["generation_facts"]
+        first_pin, unrelated_pin = (
+            all_facts[film_media_key(number, "motion")]["pinned_image_references"][0]
+            for number in (1, 4)
+        )
+        assert first_pin["member_label"] == unrelated_pin["member_label"]
+        assert first_pin["source"]["asset_id"] != unrelated_pin["source"]["asset_id"]
     accepted = await ProposalService(
         session, actor=owner, film_production=production,
         run_production=ProductionRunFacts(session),
@@ -352,9 +402,17 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
         preview_only.setattr(
             "app.providers.catalog_publication.catalog_new_create_blocker", no_model_admission,
         )
-        preview = await read_asset_adoption_eligibility(
-            project.id, owner, session, asset_version_id=replacement.id,
-        )
+        if scenery:
+            reply = await _owner_request(
+                session, project, owner, "GET", "assets/adoption-eligibility",
+                params={"asset_version_id": str(replacement.id)},
+            )
+            assert reply.status_code == 200, reply.text
+            preview = AssetAdoptionEligibilityRead.model_validate(reply.json())
+        else:
+            preview = await read_asset_adoption_eligibility(
+                project.id, owner, session, asset_version_id=replacement.id,
+            )
     impact = preview.scene_version_impact if scenery else preview.character_version_impact
     assert (preview.character_version_impact is None) is scenery
     assert (preview.scene_version_impact is not None) is scenery
@@ -370,10 +428,15 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
             workspace_id=project.workspace_id, actor=owner, name="Other owned project",
             work_type="serial_comic", aspect_ratio="9:16",
         )
-        with pytest.raises(NotFoundError, match="asset version not found"):
-            await read_asset_adoption_eligibility(
-                foreign.id, owner, session, asset_version_id=replacement.id,
-            )
+        same_name, _, _ = await _image(
+            session, project=foreign, actor=owner, kind="scene", name=asset.name, order=0,
+        )
+        assert same_name.name == asset.name and same_name.id != asset.id
+        denied = await _owner_request(
+            session, foreign, owner, "GET", "assets/adoption-eligibility",
+            params={"asset_version_id": str(replacement.id)},
+        )
+        assert denied.status_code == 404 and "scene_version_impact" not in denied.json()
     [work] = impact.works
     assert [(use.episode_number, use.clip_ordinals) for use in work.proven_uses] == [
         (1, (1,)), (2, (1,)),
@@ -401,13 +464,17 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
 
     # Make the specifically chosen edition current, then use the ordinary confirmed-plan revision.
     if scenery:
-        adoption = await AssetVersionService(session).promote_with_receipt(
-            project_id=project.id, asset_id=asset.id, version_id=replacement.id, actor=owner,
-            expected_asset_version=asset.version, request_key="adopt-offline-scene-v2",
-            eligibility_fingerprint=preview.eligibility_fingerprint,
+        adoption = await _owner_request(
+            session, project, owner, "POST", f"assets/{asset.id}/versions/{replacement.id}/promote",
+            json={
+                "expected_asset_version": asset.version, "request_key": "adopt-offline-scene-v2",
+                "eligibility_fingerprint": preview.eligibility_fingerprint,
+            },
         )
-        assert adoption.created and adoption.publication_id is None
-        assert adoption.asset_version_id == asset.current_version_id == replacement.id
+        assert adoption.status_code == 201, adoption.text
+        assert adoption.json()["publication_id"] is None
+        assert adoption.json()["asset_version_id"] == str(replacement.id)
+        assert asset.current_version_id == replacement.id
         assert previous.status == "historical"
         assert len(sent_requests) == original_calls
     elif not clothing:
@@ -449,6 +516,20 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
     assert ("scene_version_impacts" in diff) is scenery
     assert ("character_version_impacts" in diff) is not scenery
     [found] = diff["scene_version_impacts" if scenery else "character_version_impacts"]
+    if not scenery:
+        # The old role and clothing wire fields still round-trip into the same frozen hash.
+        round_trip = FilmRevisionDiff.model_validate(diff).model_dump(mode="json")
+        assert round_trip == diff
+        assert plan_hash(revised.schema_version, {
+            **revised.plan_data, "film_revision": round_trip,
+        }) == revised.plan_hash
+    if scenery:
+        visible = await _owner_request(
+            session, project, owner, "GET", f"director/master-runs/{run.id}/plans/{revised.id}",
+        )
+        assert visible.status_code == 200, visible.text
+        assert visible.json()["decision_status"] == "pending"
+        assert visible.json()["film_revision"]["scene_version_impacts"] == [found]
     assert found["previous_version_number"] == 1
     assert found["next_version_number"] == (1 if clothing else 2)
     if clothing:
@@ -584,15 +665,25 @@ async def test_actual_revision_and_asset_preview_reverse_read_only_selected_vers
     assert uncertain_work.review_episode_numbers == (2, *review_episodes)
 
     if clothing or scenery:
-        next_decision = await ProposalService(
-            session, actor=owner, film_production=production,
-            run_production=ProductionRunFacts(session),
-        ).partial_apply(
-            project=project, proposal_id=revised_proposal, apply_input=PartialApplyInput(
-                decisions=[ProposalDecision(item_id=revised.decision_ref, decision="accepted")],
-            ),
-        )
-        assert not next_decision.failed
+        if scenery:
+            decision = await _owner_request(
+                session, project, owner, "POST", f"director/proposals/{revised_proposal}/apply",
+                json={
+                    "decisions": [{"item_id": str(revised.decision_ref), "decision": "accepted"}],
+                },
+            )
+            assert decision.status_code == 200, decision.text
+            assert decision.json()["accepted"] == [str(revised.decision_ref)], decision.text
+        else:
+            next_decision = await ProposalService(
+                session, actor=owner, film_production=production,
+                run_production=ProductionRunFacts(session),
+            ).partial_apply(
+                project=project, proposal_id=revised_proposal, apply_input=PartialApplyInput(
+                    decisions=[ProposalDecision(item_id=revised.decision_ref, decision="accepted")],
+                ),
+            )
+            assert not next_decision.failed
         await session.refresh(run)
         if run.status == "paused":
             await scope.control(run_id=run.id, operation="resume", expected_revision=run.revision)

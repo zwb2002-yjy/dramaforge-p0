@@ -5029,6 +5029,7 @@ export interface components {
             /** Eligibility Fingerprint */
             eligibility_fingerprint: string;
             character_version_impact?: components["schemas"]["FilmCharacterVersionImpact"] | null;
+            scene_version_impact?: components["schemas"]["FilmAssetVersionImpact"] | null;
         };
         /** AssetAdoptionReceiptRead */
         AssetAdoptionReceiptRead: {
@@ -9280,6 +9281,29 @@ export interface components {
              */
             source_fragment_id: string;
         };
+        /** FilmAssetVersionImpact */
+        FilmAssetVersionImpact: {
+            /**
+             * Asset Id
+             * Format: uuid
+             */
+            asset_id: string;
+            /** Display Name */
+            display_name: string;
+            /** Previous Version Id */
+            previous_version_id?: string | null;
+            /** Previous Version Number */
+            previous_version_number?: number | null;
+            /**
+             * Next Version Id
+             * Format: uuid
+             */
+            next_version_id: string;
+            /** Next Version Number */
+            next_version_number?: number | null;
+            /** Works */
+            works: components["schemas"]["FilmCharacterWorkImpact"][];
+        };
         /** FilmCharacterEpisodeUse */
         FilmCharacterEpisodeUse: {
             /** Episode Number */
@@ -9486,6 +9510,8 @@ export interface components {
             episode_impacts?: components["schemas"]["FilmRevisionEpisodeImpact"][] | null;
             /** Character Version Impacts */
             character_version_impacts?: components["schemas"]["FilmCharacterVersionImpact"][] | null;
+            /** Scene Version Impacts */
+            scene_version_impacts?: components["schemas"]["FilmAssetVersionImpact"][] | null;
         };
         /** FilmRevisionEpisodeImpact */
         FilmRevisionEpisodeImpact: {
