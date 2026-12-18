@@ -291,10 +291,15 @@ class ProposalService:
                 details={"code": "STORY_CAST_REQUIRES_WHOLE_DECISION"},
             )
         decisions = {decision.item_id: decision for decision in apply_input.decisions}
-        order = [item.payload.get("sort_order") for item in items]
-        if any(type(value) is not int for value in order) or set(order) != set(range(len(items))):
+        order: dict[UUID, int] = {}
+        for item in items:
+            position = item.payload.get("sort_order")
+            if type(position) is not int:
+                raise ValidationAppError("人物故事的采用顺序无法核对。")
+            order[item.id] = position
+        if set(order.values()) != set(range(len(items))):
             raise ValidationAppError("人物故事的采用顺序无法核对。")
-        ordered = sorted(items, key=lambda item: int(item.payload["sort_order"]))
+        ordered = sorted(items, key=lambda item: order[item.id])
         ordered_input = apply_input.model_copy(update={
             "decisions": [decisions[item.id] for item in ordered],
         })
