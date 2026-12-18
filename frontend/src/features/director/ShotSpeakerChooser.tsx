@@ -4,41 +4,7 @@ import { Button, Disclosure } from "../../components/ui";
 import { queryKeys } from "../../lib/queryKeys";
 import { fetchAssetVersions } from "../assets/api";
 import type { ShotLite } from "../shots/api";
-
-export const SHOT_SPEAKER_REQUEST = "为当前这句对白安排我选中的说话人。";
-const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-
-export type SavedSpeakerChoice = {
-  assetId: string;
-  versionId: string;
-  speaking: boolean;
-};
-
-export function savedSpeakerChoices(shot: ShotLite): SavedSpeakerChoice[] {
-  const stored = shot.director_state.production_participations;
-  if (!Array.isArray(stored)) return [];
-  const choices: SavedSpeakerChoice[] = [];
-  const seen = new Set<string>();
-  for (const role of stored) {
-    if (!role || typeof role !== "object") return [];
-    const {
-      asset_id: assetId,
-      asset_version_id: versionId,
-      dialogue_role,
-    } = role as Record<string, unknown>;
-    if (
-      typeof assetId !== "string" ||
-      !UUID.test(assetId) ||
-      seen.has(assetId) ||
-      typeof versionId !== "string" ||
-      !UUID.test(versionId)
-    )
-      return [];
-    choices.push({ assetId, versionId, speaking: dialogue_role === "speaking" });
-    seen.add(assetId);
-  }
-  return choices;
-}
+import { savedSpeakerChoices, type SavedSpeakerChoice } from "./savedDialogueSpeaker";
 
 function SavedSpeakerOptions({
   projectId,

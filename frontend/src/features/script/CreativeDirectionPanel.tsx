@@ -58,12 +58,12 @@ import {
 import { useDeliveryGoal, useProjectDirectorThread } from "../director/deliveryGoalQueries";
 import { AgentProposalCard, DirectorAgentPanel } from "../director/DirectorAgentPanel";
 import { discussionTarget, questionTarget, sameTarget } from "../director/discussionTarget";
+import { ShotSpeakerChooser } from "../director/ShotSpeakerChooser";
 import {
   SHOT_SPEAKER_REQUEST,
-  ShotSpeakerChooser,
   savedSpeakerChoices,
   type SavedSpeakerChoice,
-} from "../director/ShotSpeakerChooser";
+} from "../director/savedDialogueSpeaker";
 import {
   DirectorMemoryNotes,
   DirectorMemoryOutcome,

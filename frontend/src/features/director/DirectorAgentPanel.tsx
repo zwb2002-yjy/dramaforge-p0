@@ -1,5 +1,6 @@
 import { DirectorMemoryOutcome } from "./DirectorMemory";
-import { ShotSpeakerProposalDetail, savedSpeakerChange } from "./ShotSpeakerProposalDetail";
+import { ShotSpeakerProposalDetail } from "./ShotSpeakerProposalDetail";
+import { savedSpeakerChange } from "./savedDialogueSpeaker";
 import { CitationLinks } from "../knowledge/SourceExcerptDrawer";
 import { useDirectorTurnStream } from "./useDirectorTurnStream";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -639,7 +640,9 @@ export function AgentProposalCard({
     if (!COMMAND_LABELS.has(item.command)) return false;
     if ("dialogue_speaker_change" in item.payload)
       return (
-        item.payload.shot_id === shot.id && savedSpeakerChange(item.command, item.payload) !== null
+        item.payload.shot_id === shot.id &&
+        typeof item.expected_target_version === "number" &&
+        savedSpeakerChange(item.command, item.payload) !== null
       );
     if (!promptField) return true;
     return item.payload.shot_id === shot.id && typeof item.payload[promptField] === "string";
@@ -652,6 +655,9 @@ export function AgentProposalCard({
   const acceptBlocked = (item: ProposalItem) =>
     !isSupported(item) || (targetsCurrentShot(item) && dirty) || staleForShot(item);
   const stale = pending.some(staleForShot);
+  const staleSpeaker = pending.some(
+    (item) => staleForShot(item) && "dialogue_speaker_change" in item.payload,
+  );
   const unverified = pending.filter(
     (item) => typeof item.expected_target_version === "number" && !targetsCurrentShot(item),
   );
@@ -768,8 +774,10 @@ export function AgentProposalCard({
       </RecordList>
       {stale && (
         <p role="status" data-testid="director-agent-stale">
-          镜头版本已变化，请重新核对建议。
-          {onRegenerate && (
+          {staleSpeaker
+            ? "镜头版本已变化，请在当前镜头重新选择说话人。"
+            : "镜头版本已变化，请重新核对建议。"}
+          {!staleSpeaker && onRegenerate && (
             <Button disabled={!enabled || dirty || decide.isPending} onClick={onRegenerate}>
               基于最新版本重新生成
             </Button>
