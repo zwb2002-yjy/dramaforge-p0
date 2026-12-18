@@ -716,12 +716,12 @@ test("33 identifiable clips fit the workspace and navigation, ruler and source p
   await expect(
     page.getByRole("spinbutton", { name: "时间线播放头（秒）", exact: true }),
   ).toHaveAttribute("aria-valuenow", "0.1");
-  // The editing workspace renders inside the wide tool drawer, so its container stays
-  // narrower than the viewport and the cut controls stack at every tested width.
+  // The docked tool can reach the wide editing layout without covering the Director.
+  // A narrow dock still stacks the preview, timeline and inspector in that order.
   for (const [width, stacked] of [
     [1100, true],
-    [1440, true],
-    [1920, true],
+    [1440, false],
+    [1920, false],
   ] as const) {
     await page.setViewportSize({ width, height: 1000 });
     await expect
@@ -739,7 +739,10 @@ test("33 identifiable clips fit the workspace and navigation, ruler and source p
       expect(Math.abs(inspector.x - stage.x)).toBeLessThanOrEqual(1);
     } else {
       expect(inspector.x).toBeGreaterThanOrEqual(stage.x + stage.width);
+      expect(Math.abs(inspector.y - stage.y)).toBeLessThanOrEqual(1);
       expect(stage.width).toBeGreaterThan(inspector.width);
+      expect(Math.abs(timeline.x - stage.x)).toBeLessThanOrEqual(1);
+      expect(timeline.x + timeline.width).toBeGreaterThanOrEqual(inspector.x + inspector.width - 1);
       expect(timeline.y).toBeGreaterThanOrEqual(
         Math.max(stage.y + stage.height, inspector.y + inspector.height),
       );
