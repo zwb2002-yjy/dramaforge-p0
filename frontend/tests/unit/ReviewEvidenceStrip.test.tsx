@@ -51,6 +51,7 @@ afterEach(() => vi.restoreAllMocks());
 describe("ReviewEvidenceStrip", () => {
   it("renders sorted immutable evidence and only seeks on frame click", async () => {
     const seeks = vi.fn();
+    const asks = vi.fn();
     vi.spyOn(globalThis, "fetch").mockImplementation(() =>
       json(
         summary([
@@ -68,6 +69,14 @@ describe("ReviewEvidenceStrip", () => {
             timestamp_seconds: 0,
             frame_content_hash: "a",
             delivery_path: "/start",
+            status: "available_for_human_review",
+          },
+          {
+            sample_id: "scene_change_1@1.5",
+            role: "scene_change_1",
+            timestamp_seconds: 1.5,
+            frame_content_hash: "scene-1",
+            delivery_path: "/video-frames/scene_change_1",
             status: "available_for_human_review",
           },
           {
@@ -91,6 +100,7 @@ describe("ReviewEvidenceStrip", () => {
           reviewKind="video_drift"
           stage="formal_video"
           onSelectTime={seeks}
+          onFrameReview={asks}
         />
       </QueryClientProvider>,
     );
@@ -99,11 +109,20 @@ describe("ReviewEvidenceStrip", () => {
     expect(figures.map((figure) => figure.textContent)).toEqual([
       "start · 0.000s",
       "mid · 1.000s",
+      "scene_change_1 · 1.500s",
       "end · 2.000s",
     ]);
     expect(seeks).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "定位mid 1秒" }));
-    expect(seeks).toHaveBeenCalledWith(1);
+    const sceneChange = screen.getByRole("button", { name: "定位scene_change_1 1.5秒" });
+    expect(within(sceneChange).getByRole("img")).toHaveAttribute(
+      "src",
+      "/video-frames/scene_change_1",
+    );
+    fireEvent.click(sceneChange);
+    expect(seeks.mock.calls).toEqual([[1], [1.5]]);
+    fireEvent.click(screen.getByRole("button", { name: "附上取样画面问导演" }));
+    expect(asks).toHaveBeenCalledWith("b".repeat(64), [0, 1000, 1500, 2000]);
   });
   it("distinguishes missing automatic frame samples from a missing video", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => json(summary([])));
@@ -122,8 +141,8 @@ describe("ReviewEvidenceStrip", () => {
       json(
         summary([
           {
-            sample_id: "mid@1",
-            role: "mid",
+            sample_id: "scene_change_2@1",
+            role: "scene_change_2",
             timestamp_seconds: 1,
             frame_content_hash: null,
             delivery_path: null,
@@ -135,6 +154,7 @@ describe("ReviewEvidenceStrip", () => {
     );
     renderStrip();
     expect(await screen.findByText("证据不可用")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /定位scene_change_2/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });

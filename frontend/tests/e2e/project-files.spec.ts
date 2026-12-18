@@ -86,3 +86,90 @@ test("the file reader keeps each selected original and confirms unlinking its fi
   await expect(reader.getByRole("link", { name: "下载此版本原件" })).toHaveCount(0);
   expect(unlinked).toBe(1);
 });
+
+test("the file reader distinguishes a fully parsed silent recording from a failed extraction", async ({
+  page,
+}) => {
+  await installProfessionalMock(page);
+  const path = `/api/v1/projects/${PROJECT_ID}`;
+  const file = {
+    id: "silent-audio",
+    filename: "静音访谈.wav",
+    revision_id: "revision-silent-audio",
+    current_extraction_id: "extraction-silent-audio",
+    content_version: 1,
+    version: 1,
+    attempt: 1,
+    byte_size: 64_044,
+    status: "parsed",
+    source_available: true,
+  };
+  const emptyPage = { items: [], total: 0, next_offset: null };
+  await page.route("**/api/v1/library/items?**", (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            source_id: file.id,
+            revision_id: file.revision_id,
+            title: file.filename,
+            scope: "project",
+            kind: "project_file",
+            permission: "ai_reference",
+            permission_revision: 1,
+            status: file.status,
+            version: file.version,
+            tags: [],
+            has_original: true,
+            can_edit: true,
+          },
+        ],
+        total: 1,
+        next_offset: null,
+      },
+    }),
+  );
+  await page.route("**/api/v1/library/items/*/revisions/*/chunks?**", (route) =>
+    route.fulfill({ json: emptyPage }),
+  );
+  await page.route(`**${path}/files/${file.id}`, (route) => route.fulfill({ json: file }));
+  await page.route(`**${path}/file-revisions/${file.revision_id}`, (route) =>
+    route.fulfill({
+      json: {
+        extraction: {
+          id: file.current_extraction_id,
+          parser_key: "ffmpeg-whisper-tesseract-v1",
+          extraction_schema_version: 2,
+          attempt: 1,
+          coverage: {
+            complete: true,
+            units_total: 1,
+            units_processed: 1,
+            omitted_units: 0,
+            windows: 1,
+            windows_with_speech: 0,
+            limitations: ["no_speech_detected", "internal_fixture_limit"],
+          },
+        },
+      },
+    }),
+  );
+  await page.route(`**${path}/extractions/${file.current_extraction_id}/fragments?*`, (route) =>
+    route.fulfill({ json: emptyPage }),
+  );
+
+  await page.goto(`/projects/${PROJECT_ID}?tool=materials`);
+  await page
+    .getByRole("region", { name: "资料目录" })
+    .getByRole("button", { name: file.filename, exact: false })
+    .click();
+  await page.getByRole("button", { name: "解析记录", exact: true }).click();
+
+  const reader = page.getByRole("region", { name: "解析结果" });
+  await expect(reader.getByText("已完成本地解析", { exact: true })).toBeVisible();
+  await expect(reader.getByText(/覆盖\s*完整/u)).toBeVisible();
+  await expect(reader.getByText("未识别到语音，未生成转写文本。", { exact: true })).toBeVisible();
+  await expect(reader.getByText(/解析失败|no_speech_detected|internal_fixture_limit/u)).toHaveCount(
+    0,
+  );
+});

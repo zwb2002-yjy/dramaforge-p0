@@ -198,12 +198,12 @@ export function artifactContentUrl(projectId: string, artifactId: string): strin
   return workspaceScopedUrl(artifactContentPath(projectId, artifactId));
 }
 
-export async function fetchArtifactText(
+export async function fetchArtifactBytes(
   projectId: string,
   artifactId: string,
   workspaceId: string | null,
   signal: AbortSignal,
-): Promise<string> {
+): Promise<ArrayBuffer> {
   const path = artifactContentPath(projectId, artifactId);
   const response = await fetch(workspaceScopedUrl(path, workspaceId), {
     credentials: "include",
@@ -211,7 +211,7 @@ export async function fetchArtifactText(
     signal,
   });
   if (!response.ok) throw await parseError(response, path);
-  return response.text();
+  return response.arrayBuffer();
 }
 
 export function publicItemContentUrl(publicationId: string, itemId: string): string {

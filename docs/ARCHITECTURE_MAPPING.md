@@ -38,7 +38,7 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 | consistency、delivery、editing | 审核证据、人工决定、导出、EditSession | KEEP；视频证据需补桌面消费设计，不因缺入口删除 |
 | events、security、storage | Outbox/死信/事件、加密与审计、对象存储 | KEEP；无直接 UI 不代表无消费者 |
 | contracts | 共享业务命令、事实和 Runtime 端口 | KEEP；不引入第二份领域事实 |
-| shared | 配置/DB/RLS/模型注册等公共设施 | KEEP 活跃设施；删除仅包装 stdlib 且无独立契约的死 helper |
+| shared | 配置、DB 会话等公共设施 | KEEP 活跃设施；应用授权归 access，ORM 注册归应用装配根 |
 
 当前源码仍使用这些物理目录；目标职责划分不等于已完成目录迁移。
 
@@ -68,21 +68,21 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 1. **（预留）** 宏观依赖方向与组合根边界总述；新债务先归入下条之一再开新号。
 2. **production → director 越界**：多主体容量与提交门的纯合同已归
    `contracts/reference_capability.py`，规划输入转换保留在 Director；Production 不再经
-   Director 获取该能力。`workbench.shot_service → director.turn_service` 仍在 Save 的
-   同事务中传播 stale；必须保留 ownership、expected version、revision 和失败回滚。
+   Director 获取该能力。Shot Save 已从 API/Worker 装配面注入同事务失效端口，
+   已移除 `workbench.shot_service → director.turn_service`；保留 ownership、expected version、revision 和失败回滚。
    剩余调用边违反 MODULE_BOUNDARIES §4.4，按既定顺序优先收敛，不以静态改名隐藏。
-3. **Director 文本推理直连 Provider adapter**：`director/text_transport.py` 仍直接接触
-   Provider adapter；若收敛为 contract 端口，必须保留精确模型身份、冻结上下文、
-   错误语义和测试 seam，不能用空壳转发掩盖依赖。
+3. **Director 文本推理直连 Provider adapter（部分收敛）**：已通过既有 TextModelPort 和中立 TextBindingFacts 注入
+   锁定模型，Provider 层仍走唯一 CapabilityRouter；精确身份、冻结上下文、错误语义保持。
+   其余 Provider 共用请求/响应 DTO、ModelSlot 和 Resolver 依赖仍待收敛。
 4. **workflows 跨 creative/production 职责**：执行模板、参与计划与引用能力跨域；
    是否拆分物理路径需结合实际调用，不先大搬文件。
 5. **（已解决，编号保留）Workflow 规划与执行图分离**：Workflow registry 只保留版本化
    规划元数据、资格判断及只读展示；无运行时消费者的图构造器及其强制注册要求已移除。
    模板 key/version/contract hash 不变，真实 Shot 图仍由 `execution/shot_pipeline.py`
    唯一定义，FinalFilm 内部图只负责成片渲染。不再维护未执行的平行图定义。
-6. **creative_capabilities 与 access → creative 初始化依赖**：职责与 director 路径
-   不完全一致；`access/projects` 对 creative_templates 的依赖仍需明确是应用层注入
-   还是允许的初始化依赖。
+6. **creative_capabilities 与 access → creative 初始化依赖（初始化边已收敛）**：
+   `app/api/project_creation.py` 装配原 creative compiler，Access 在原事务内保存唯一 Profile；
+   三条原依赖已移除。Creative 目录不搬迁，项目列表读取执行事实的独立债务仍保留。
 7. **（已解决，编号保留）ShotReferenceIntent 旧导入入口已清退**：唯一类型定义与唯一导入
    入口均为 `contracts/shot_reference.py`；`production/reference_intents.py` 只保留
    `PURPOSE_TO_ROLE` 与 `compile_references` 实现，不再重新导出该类型；
@@ -90,16 +90,18 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
    编号保留以维持其他文档的交叉引用，它不再计入未解决债务或 Owner 收敛顺序。
 8. **Provider 对 execution/models 的事实依赖**：与对 production/runtime 业务的
    依赖应分别判断；在修改 MODULE_BOUNDARIES 规则前，不把现状自动宣告合规。
-9. **shared 组合根**：shared/db 的事务上下文、shared/rls_scopes 的持久归属发现与
-   model_registry 的全图注册是组合根性质；拆分职责没有消除 scope discovery 的域模型
-   依赖，不能因为 shared 理想上是叶子层，就删除这些有消费者的基础设施。
+9. **shared 组合根（ORM 注册边已收敛）**：`shared/db` 只提供引擎/会话，
+   归属发现由 `access/work_scopes.py` 持有；有效 Owner / Workspace / Project 及相关 actor 条件由
+   应用授权与领域查询核对。ORM 注册仅在 `app/model_registry.py` 装配根；扫描器精确限制四个启动入口
+   与十八个既有 ORM 模块，禁止同层绕行。此调整不改变应用授权、数据库约束或迁移，也不证明隔离行为通过。
 10. **golden_project 是证明/测试种子**：已核对仅有两个 PG 测试消费者，迁至
     `backend/tests/golden_project.py`，测试资产保留。测试种子显式建立审片事实再通过正式门，
     不再从生产模块提供绕门 fixture；两条 production → director 豁免随迁移移除。
 11. **实验分支身份**：当前 DTO/ORM/计划统一为 `experiment_branch_id`，不保留旧字段别名。
 12. **Director 对生产应用与事实的依赖**：assistant context、proposal Apply、runtime
-    delegation/domain_tools/reconcile/start 和 wakeup 直接消费 Production 的授权、计划、
-    receipt、facts 或 ORM。应由注入的 typed application/fact ports 收敛，保留单次授权、
+    delegation/domain_tools/start 和 wakeup 仍直接消费 Production 的授权、计划、
+    receipt、facts 或 ORM；reconcile 已由 Worker 注入既有只读 ExecutionTrackingFact 查询。
+    其余应由 typed application/fact ports 收敛，保留单次授权、
     同锁计划复核、显式 Apply、事务与恢复；不能另建 Director 生产事实库。
 13. **领域应用服务读取生产事实**：`assets/from_artifact_service → execution.models`、
     `assets/scene_service → production.models`、`editing/timeline_builder → execution.models`
@@ -130,10 +132,10 @@ Model Adaptation 的物理归属不是已批准迁移任务。现有编译、冻
 |---|---|---|---|
 | 问题2：Save失效传播 | `workbench/shot_service.py`、明确的应用编排/端口及直接调用测试；移除对 DirectorTurnService 的直接依赖 | 同事务、权限、expected version、stale revision、失败回滚 | `test_director_turn_service.py` 及对应 API/PG 并发回归；原边消失、无新增边；Full 由协调者在整合候选上执行 |
 | 问题3：文本端口 | `director/text_model.py`、`text_transport.py`、中立文本DTO及实现注入；先提出具体所有权方案 | 模型/连接精确身份、未知提交不重放、错误语义、测试 seam | 现有文本调用/网关/Director恢复单测与 PG；Protocol、DTO、构造同时解耦，不保留旧转发别名 |
-| 问题9：组合根分类 | `shared/model_registry.py` 及其进程初始化消费者；写前固定所有权方案 | ORM注册完整、RLS、不信任队列声称的归属 | Alembic metadata、Worker recovery、跨租户 PG；不能仅搬目录放行 |
+| 问题9：组合根分类 | `app/model_registry.py` 及其精确受限的进程初始化消费者；写前固定所有权方案 | ORM 注册完整、应用层授权和数据库归属约束不变；不信任队列声称的归属 | Alembic metadata、Worker recovery、真实 PG 上的跨 Owner/Workspace/Project 应用授权负例；不能仅搬目录放行 |
 | 问题6：创意初始化 | `access/projects.py` 与应用层初始化输入及对应测试 | Project/Profile 原子创建、归属、编译/冻结版本 | Project/Creative初始化单测与事务失败回归；不复制模板/编译规则 |
 | 媒体底层审计 | 先只读 `execution/composite_media.py`、`media_io.py`、`production/timeline_renderer.py` | 镜头复合与时间线渲染职责、Formal、源 Artifact | 比较超时/取消/临时文件/probe；无等价证据则 KEEP；获具体写权后跑真实FFmpeg集成 |
-| 测试/夹具治理 | 指定业务模块的现有测试与fixture，先交行为/风险覆盖对照 | 用户门、幂等、RLS、恢复、未知提交等独立风险覆盖 | 先证明重复断言等价，再合并；按 DEVELOPMENT 容器定向命令及受影响PG/E2E，不按文件数验收 |
+| 测试/夹具治理 | 指定业务模块的现有测试与fixture，先交行为/风险覆盖对照 | 用户门、幂等、应用授权、恢复、未知提交等独立风险覆盖 | 先证明重复断言等价，再合并；按 DEVELOPMENT 容器定向命令及受影响PG/E2E，不按文件数验收 |
 | 配置/脚本审计 | 只读 Compose 角色环境及指定脚本的调用者/副作用；修改提案交主Agent | 不合并数据库/队列、不放宽ACL、不删除卷、不绕过真实调用授权 | Compose解析后语义对照、`test_compose_contract.py`、网络guard和必要集成；孤立名称不是删除证据 |
 
 实际可运行命令取自 DEVELOPMENT、package/pyproject 与当前质量容器，禁止虚构已不存在的
@@ -162,7 +164,7 @@ MasterRun / BusinessFlow 持续执行，不把所有提案概括为尚无交接�
 | 顺序 | 交付范围 | 独立验收与退出边界 |
 |---|---|---|
 | P1 类型合同 | 既有 TextModelPort 增补 generate_turn；中立消息/工具/结果 DTO、ToolRegistry/Executor、LiteLLM 归一化；无迁移与 loop | call_id/usage/stop_reason 往返、非法 JSON/extra/工具名/version/scope/超大结果拒绝，旧 structured 调用回归；新接口未注册生产 |
-| P2a 只读循环 | HTTP 持久受理与 Worker 领取、GET/stop、Turn/thread 关联、lease/control、工具审计与 RLS；复用 Project、Scene/Shot、Asset 读取 | 不同模型工具序列、错误反馈后纠正、上限/取消/重启/未知提交/压缩；零生产事实写入；停新受理仍保留审计读取 |
+| P2a 只读循环 | HTTP 持久受理与 Worker 领取、GET/stop、Turn/thread 关联、lease/control、工具审计与应用授权；复用 Project、Scene/Shot、Asset 读取 | 不同模型工具序列、错误反馈后纠正、上限/取消/重启/未知提交/压缩；零生产事实写入；停新受理仍保留审计读取 |
 | P2b 模型工具 | 对现有 ModelInspectionService、compile_preview、冻结快照增加工具接线 | 精确 revision、ordered references、native 参数正负测、语义 hash；零 Provider HTTP/NodeRun/Operation/token 写入；合同通过不等于账号/传输就绪 |
 | P3 提案 | 复用 proposal_creation/service/typed commands，仅创建 Proposal | 真实 ID、幂等、stale/跨项目/非法 operation 拒绝；超时查 receipt；Apply/部分接受/拒绝仍归用户，撤下工具后提案仍可处理 |
 | P4 Workflow 交接 | 接受后独立委托，创建关联的 Workflow Turn，复用现有授权/稳定 command_key/事件与 LangGraph | 一次授权最多受理原命令；乱序/重复事件、stop race、fencing、Worker 重启与未知提交无额外 Create；Manual 不依赖导演运行 |
@@ -170,7 +172,7 @@ MasterRun / BusinessFlow 持续执行，不把所有提案概括为尚无交接�
 | P6 可选 MCP | 确有外部需求时加入 client/adapter、显式 server allowlist、namespace/version | 恶意 schema/提示注入、工具变化、超时/断连/重复调用、路径和出网限制、脱敏；禁用外部服务不影响内部读链 |
 
 不提前创建表、API、目录、wrapper 或第二套模型日志；不把规划中的文件清单当成已存在接口。
-实际代码切片按 [DEVELOPMENT](DEVELOPMENT.md) 验证，API/数据变化增加生成客户端和 PG/RLS，
+实际代码切片按 [DEVELOPMENT](DEVELOPMENT.md) 验证，API/数据变化增加生成客户端和真实 PG 行为验证，
 恢复/队列变化增加相应集成；已建立的质量门不削减。模型生命周期调整另按
 [MODEL_PROVIDER](MODEL_PROVIDER.md) 的资格、来源和冻结身份规则执行，不在 Agent 工具接线中自动换模型。
 
@@ -189,7 +191,7 @@ MasterRun / BusinessFlow 持续执行，不把所有提案概括为尚无交接�
 
 现有硬门分别负责：canonical-surface 禁止已退役入口与归档模型回流；Provider
 权威 map 检查旧 Adapter 缺席和替代实现存在；OpenAPI generated client 检查契约；
-PostgreSQL metadata/CHECK/enum 与 RLS 集成测试检查迁移和隔离；完整容器门见
+PostgreSQL metadata/CHECK/enum 验证迁移；应用授权与 Worker 恢复由真实 PG 上的业务负例另行验证。完整容器门见
 DEVELOPMENT.md。上述检查不能用修改错误期望或仅靠文件数量下降替代。
 
 <a id="creation-improvement-contract"></a>
@@ -203,7 +205,7 @@ DEVELOPMENT.md。上述检查不能用修改错误期望或仅靠文件数量下
 
 1. 沿用 ProviderConnection/Revision、ModelManifest、ModelBindingResolver、WorkbenchExecutionPlan、
    CompiledImageRequest/CompiledVideoRequest、NodeRun/ProviderOperation/Artifact；不新建平行模型注册或任务体系。
-2. 连接多实例改动必须前向迁移并更新查询、RLS、缓存键、默认选择及冻结引用；不能只删唯一约束。
+2. 连接多实例改动必须前向迁移并更新查询、授权范围、缓存键、默认选择及冻结引用；不能只删唯一约束。
    历史冻结计划保持原始解释；不能唯一回填的绑定停止执行并要求明确重绑，禁止按名称猜测。
 3. 预览采用 Provider 编译结果的安全投影；服务端私有模板/请求与公共响应分离。
    只有鉴权材料和契约明确允许的短期传输值可晚绑定；参数、模型、参考内容不能二次变化。
@@ -238,7 +240,7 @@ DEVELOPMENT.md。上述检查不能用修改错误期望或仅靠文件数量下
 | AC-13 | PR-05/07 | 给指定候选标时间码问题；建立修改方案；生成测试候选、批准并设正式 | 影响范围和整镜/局部能力清楚；旧 Artifact 不变；仅指定正式指针变化；失败不先报成功；下一修复步遵循前一步审核门 | 自动完整命令链；mock，真实修复另授权 |
 | AC-14 | PR-06 | 正式片段组成 20–30 秒时间线，调整顺序、入出点、现有配音及片段配音音量、字幕；保存导出，再制造409 | 预览和导出采用同一时间语义/来源；支持集合内硬切/裁切边界误差不超过输出一帧，字幕时间一致到毫秒序列化精度；音轨无截断/漂移；完整解码MP4；409保留草稿 | 自动浏览器+真实本地FFmpeg；不调用模型 |
 | AC-15 | PR-07/08 | 多个远端任务长期running、重启worker/dispatcher、丢响应、到取消边界 | poll不占本地编码槽；同一个远端任务恢复零新create；未知提交不自动重试；重复回调/轮询不重复产物；取消状态诚实 | 故障注入/队列集成；离线 |
-| AC-16 | PR-01/07 | 从旧schema迁移含两空间、绑定、历史计划、已完成与未知任务的fixture | 前向迁移成功且alembic check通过；原始身份/凭证/历史/正式指针不变；歧义绑定被明确阻断；不能靠清表通过 | PostgreSQL迁移/RLS；离线 |
+| AC-16 | PR-01/07 | 从旧schema迁移含两空间、绑定、历史计划、已完成与未知任务的fixture | 前向迁移成功且alembic check通过；原始身份/凭证/历史/正式指针不变；歧义绑定被明确阻断；不能靠清表通过 | PostgreSQL迁移与应用授权负例；离线 |
 | AC-17 | PR-08 | 固定资源基准、隐藏页签、长远端等待、流式大媒体下载、单次编码；Proxy开/关两配置 | 满足RT资源约束及本节基准，隐藏面板无无关轮询，关闭本地 Proxy 后已配置的媒体执行仍可用，文本停止受理，报告各进程峰值 | 本地可复现基准；mock媒体服务 |
 | AC-18 | R33–R35 | 对机构版三类作品分别完成创作与交付，核对一次局部修改前后的版本 | MP4 可解码，字幕与对白时间正确；范围外正式结果保持原版本；逐镜头要求、连续性与故事可理解性由人工评审；Owner 确认作品及已知限制 | T15/T16；真实调用按当前逐操作授权 |
 

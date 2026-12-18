@@ -1423,7 +1423,7 @@ async def _assert_planned_frame_pair(
     ).with_for_update(read=True))
     if mime_type is None or not matches_planned_first_frame(
         workbench, artifact_id=frame.artifact_id,
-        artifact_hash=frame.artifact_hash, mime_type=mime_type,
+        artifact_hash=frame.artifact_hash, mime_type=mime_type, allow_saved_last_frame=True,
     ):
         raise _stale_planned_selection()
 

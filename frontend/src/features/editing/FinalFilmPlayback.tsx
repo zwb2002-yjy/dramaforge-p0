@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { artifactContentUrl, fetchArtifactText } from "../../lib/api";
+import { artifactContentUrl, fetchArtifactBytes } from "../../lib/api";
 import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
 import { Button, Alert } from "../../components/ui";
 import { deliveryCopy as copy } from "./deliveryCopy";
-import { srtToWebVtt } from "./srtToWebVtt";
+import { FilmTrackReviewPanel } from "./FilmTrackReviewPanel";
+import { matchesDeliveredSubtitle, type DeliveredTrackReview } from "./filmTrackReview";
+import { parsePlaybackSrt } from "./srtToWebVtt";
 
 export function FinalFilmPlayback({
   projectId,
@@ -12,6 +14,7 @@ export function FinalFilmPlayback({
   subtitlesBurned = false,
   label = copy.playback,
   preload = "metadata",
+  review,
 }: {
   projectId: string;
   artifactId: string;
@@ -19,12 +22,13 @@ export function FinalFilmPlayback({
   subtitlesBurned?: boolean;
   label?: string;
   preload?: "none" | "metadata";
+  review?: DeliveredTrackReview;
 }) {
   const src = artifactContentUrl(projectId, artifactId);
   const workspaceId = getSelectedWorkspaceId();
   return (
     <FilmPlayer
-      key={JSON.stringify([src, subtitleArtifactId, subtitlesBurned])}
+      key={JSON.stringify([src, subtitleArtifactId, subtitlesBurned, review?.recordKey])}
       src={src}
       projectId={projectId}
       workspaceId={workspaceId}
@@ -32,6 +36,7 @@ export function FinalFilmPlayback({
       subtitlesBurned={subtitlesBurned}
       label={label}
       preload={preload}
+      review={review}
     />
   );
 }
@@ -44,6 +49,7 @@ function FilmPlayer({
   subtitlesBurned,
   label,
   preload,
+  review,
 }: {
   src: string;
   projectId: string;
@@ -52,6 +58,7 @@ function FilmPlayer({
   subtitlesBurned: boolean;
   label: string;
   preload: "none" | "metadata";
+  review?: DeliveredTrackReview;
 }) {
   const video = useRef<HTMLVideoElement>(null);
   const track = useRef<HTMLTrackElement>(null);
@@ -59,20 +66,31 @@ function FilmPlayer({
   const [error, setError] = useState(false);
   const [captions, setCaptions] = useState<string | null>(null);
   const [subtitleError, setSubtitleError] = useState(false);
+  const [captionRequested, requestCaptions] = useState(!review);
+  const [reviewRequested, requestReview] = useState(false);
+  const [loadedSubtitle, setLoadedSubtitle] = useState<{
+    bytes: ArrayBuffer;
+    parsed: ReturnType<typeof parsePlaybackSrt>;
+  } | null>(null);
+  const [hashMatched, setHashMatched] = useState<boolean | null>(null);
+  const canReview = Boolean(review);
+  const subtitleHash = review?.subtitleHash;
   useEffect(() => {
-    if (!subtitleArtifactId) return;
+    if (!subtitleArtifactId || !captionRequested) return;
     const controller = new AbortController();
     let captionUrl: string | undefined;
     async function loadCaptions(artifactId: string) {
       try {
-        const source = await fetchArtifactText(
+        const bytes = await fetchArtifactBytes(
           projectId,
           artifactId,
           workspaceId,
           controller.signal,
         );
         if (controller.signal.aborted) return;
-        captionUrl = URL.createObjectURL(new Blob([srtToWebVtt(source)], { type: "text/vtt" }));
+        const parsed = parsePlaybackSrt(new TextDecoder().decode(bytes));
+        captionUrl = URL.createObjectURL(new Blob([parsed.webVtt], { type: "text/vtt" }));
+        if (canReview) setLoadedSubtitle({ bytes, parsed });
         setCaptions(captionUrl);
       } catch {
         if (!controller.signal.aborted) setSubtitleError(true);
@@ -83,7 +101,18 @@ function FilmPlayer({
       controller.abort();
       if (captionUrl) URL.revokeObjectURL(captionUrl);
     };
-  }, [projectId, subtitleArtifactId, workspaceId]);
+  }, [canReview, captionRequested, projectId, subtitleArtifactId, workspaceId]);
+
+  useEffect(() => {
+    if (!reviewRequested || !loadedSubtitle || !subtitleHash) return;
+    let active = true;
+    void matchesDeliveredSubtitle(loadedSubtitle.bytes, subtitleHash).then((matches) => {
+      if (active) setHashMatched(matches);
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadedSubtitle, reviewRequested, subtitleHash]);
 
   useLayoutEffect(() => {
     const node = track.current;
@@ -104,7 +133,10 @@ function FilmPlayer({
         aria-label={label}
         data-testid="final-film-player"
         src={src}
-        onPlay={() => setPlaying(true)}
+        onPlay={() => {
+          requestCaptions(true);
+          setPlaying(true);
+        }}
         onPause={() => setPlaying(false)}
         onEnded={() => setPlaying(false)}
         onError={(event) => {
@@ -128,6 +160,7 @@ function FilmPlayer({
           type="button"
           disabled={playing || error}
           onClick={() => {
+            requestCaptions(true);
             void video.current?.play().catch(() => setError(true));
           }}
         >
@@ -141,6 +174,27 @@ function FilmPlayer({
       {subtitleError && (
         <Alert role="status" type="warning" showIcon description={<>{copy.subtitleError}</>} />
       )}
+      {review &&
+        (reviewRequested ? (
+          <FilmTrackReviewPanel
+            review={review}
+            hasSrt={Boolean(subtitleArtifactId)}
+            readFailed={subtitleError && !loadedSubtitle}
+            hashMatched={hashMatched}
+            parsed={loadedSubtitle?.parsed ?? null}
+          />
+        ) : (
+          <Button
+            type="button"
+            tone="ghost"
+            onClick={() => {
+              requestReview(true);
+              if (review.subtitleHash) requestCaptions(true);
+            }}
+          >
+            核对音轨与字幕时间
+          </Button>
+        ))}
     </>
   );
 }

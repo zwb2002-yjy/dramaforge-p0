@@ -182,7 +182,7 @@ export function AssetReferencePicker({
         const card = await fetchAssetCard(projectId, assetId);
         assetVersionId = card.current_version_id;
         if (!assetVersionId) {
-          throw new Error("该资产还没有正式版本，无法固定到当前版本。");
+          throw new Error("该素材还没有正式版本，无法固定到当前版本。");
         }
       }
       return updateShotReference(projectId, binding.id, {
@@ -350,7 +350,7 @@ export function AssetReferencePicker({
           }}
         >
           <Select
-            aria-label="选择资产"
+            aria-label="选择素材"
             value={selectedAssetId}
             onChange={(event) => setSelectedAssetId(event)}
           >

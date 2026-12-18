@@ -6,7 +6,8 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.models import Project
+from app.access.guard import require_project_scope
+from app.access.models import Project, User
 from app.assets.agent_read_service import AgentReadService
 from app.contracts.production_facts import (
     ACTIVE_NODE_RUN_STATUSES,
@@ -20,13 +21,16 @@ from app.contracts.production_facts import (
     RunProductionScope,
     RunProductionStop,
 )
+from app.contracts.production_film import CompleteFilmSavedLastFrame
 from app.execution.models import NodeRun, ProviderOperation
+from app.production.formal_selection import is_shot_media_candidate
 from app.production.run_control import ProductionRunControl
 from app.production.scope_versions import (
     require_expected_versions,
     require_shot_in_scope,
     resolve_scope_versions,
 )
+from app.production.shot_reference_bindings import ShotReferenceService
 from app.production.trace_query import load_execution_diagnostics
 from app.shared.errors import ConflictError, NotFoundError
 
@@ -59,6 +63,30 @@ def _uuid(value: object) -> UUID | None:
 class ProductionRunFacts:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    async def is_shot_media_candidate(
+        self, *, project_id: UUID, shot_id: UUID, artifact_id: UUID, keyframe: bool,
+    ) -> bool:
+        require_project_scope(self._session, project_id)
+        return await is_shot_media_candidate(
+            self._session, project_id=project_id, shot_id=shot_id, artifact_id=artifact_id,
+            keyframe=keyframe,
+        )
+
+    async def saved_video_last_frame(
+        self, *, project_id: UUID, actor_id: UUID, shot_id: UUID,
+    ) -> CompleteFilmSavedLastFrame | None:
+        require_project_scope(self._session, project_id)
+        actor = await self._session.get(User, actor_id)
+        if actor is None:
+            raise NotFoundError("Director goal owner not found")
+        saved = await ShotReferenceService(self._session).saved_video_last_frame(
+            project_id=project_id, shot_id=shot_id, actor=actor,
+        )
+        if saved is None:
+            return None
+        binding, _ = saved
+        return CompleteFilmSavedLastFrame(binding_id=binding.id, binding_version=binding.version)
 
     async def diagnostics(
         self, *, scope: DiagnosticScope, request: ExecutionDiagnosticsInput,

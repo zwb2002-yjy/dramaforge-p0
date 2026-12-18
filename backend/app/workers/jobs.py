@@ -16,6 +16,7 @@ from sqlalchemy.exc import DBAPIError
 from app.access.models import Project
 from app.access.work_scopes import select_node_run_scope
 from app.config import get_settings
+from app.model_registry import load_all_models as _load_all_models
 from app.runtime.provider_recovery import provider_attempt_is_active
 from app.runtime.provider_recovery import (
     recover_interrupted_provider_jobs as _recover_provider_jobs,
@@ -28,7 +29,6 @@ from app.shared.errors import (
     ProviderTaskCancelledError,
     ProviderTaskPendingError,
 )
-from app.shared.model_registry import load_all_models
 from app.shared.production_source_evidence import SOURCE_ADMISSION_FAILURES
 from app.shared.runtime_admission import record_ready
 from app.storage.scratch import sweep_owned_media
@@ -36,7 +36,8 @@ from app.workers.heavy_redis import use_heavy_job_pool
 
 # Ensure full MetaData / FK graph is registered in worker process (SQLAlchemy
 # needs all related tables present when compiling FLUSH).
-load_all_models()
+_load_all_models()
+del _load_all_models
 logger = logging.getLogger(__name__)
 
 
@@ -174,6 +175,7 @@ async def reconcile_waiting_director_turns(ctx: dict[str, Any]) -> dict[str, int
     from app.access.work_scopes import list_reconcilable_director_turn_scopes
     from app.director.runtime.reconcile import DirectorRuntimeFactReconciler
     from app.director.turn_service import ACTIVE_TURN_STATUSES, DirectorTurnService
+    from app.production.application.facts import ProductionFacts
     from app.shared.errors import ConflictError
 
     factory = get_session_factory()
@@ -225,7 +227,9 @@ async def reconcile_waiting_director_turns(ctx: dict[str, Any]) -> dict[str, int
                         unchanged += 1
                     await session.commit()
                     continue
-                wakeup = await DirectorRuntimeFactReconciler(session).reconcile(turn)
+                wakeup = await DirectorRuntimeFactReconciler(
+                    session, read_tracking=ProductionFacts(session).tracking,
+                ).reconcile(turn)
                 if wakeup is None:
                     unchanged += 1
                 else:

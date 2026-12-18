@@ -92,7 +92,7 @@ describe("AddArtifactToAssetDialog", () => {
 
   it("focuses the library modal and closes on Escape", async () => {
     const { onClose } = renderDialog();
-    const dialog = screen.getByRole("dialog", { name: "将生成结果加入资产" });
+    const dialog = screen.getByRole("dialog", { name: "将生成结果加入素材" });
     expect(dialog).toHaveAttribute("aria-modal", "true");
     await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
     fireEvent.keyDown(dialog, { key: "Escape", code: "Escape" });
@@ -101,7 +101,7 @@ describe("AddArtifactToAssetDialog", () => {
 
   it("offers only the asset kinds a video Artifact may become", async () => {
     renderDialog({ artifactType: "video", defaultKind: "character" });
-    const kindSelect = screen.getByLabelText("资产类型");
+    const kindSelect = screen.getByLabelText("素材类型");
     const options = selectOptions(kindSelect).map((option) => option.label);
     // 角色 / 场景 are image-only server side; offering them here would turn the
     // explicit confirmation into a late refusal.
@@ -111,7 +111,7 @@ describe("AddArtifactToAssetDialog", () => {
 
   it("keeps 角色 / 场景 available for an image Artifact", async () => {
     renderDialog({ artifactType: "image", defaultKind: "character" });
-    const options = selectOptions(screen.getByLabelText("资产类型")).map((option) => option.label);
+    const options = selectOptions(screen.getByLabelText("素材类型")).map((option) => option.label);
     expect(options).toEqual(["角色", "场景", "道具", "图片"]);
   });
 
@@ -125,9 +125,9 @@ describe("AddArtifactToAssetDialog", () => {
       sourceAsset: { id: "source", name: "原布景", kind: "scene", version: 3 },
     });
     expect(screen.getByTestId("asset-adoption-target")).toHaveTextContent("目标素材「原布景」");
-    expect(screen.queryByLabelText("资产名称")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("素材名称")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: "新建素材" }));
-    expect(screen.getByLabelText("资产名称")).toHaveValue("新布景");
+    expect(screen.getByLabelText("素材名称")).toHaveValue("新布景");
     await confirmAdoption();
     await screen.findByTestId("add-asset-result");
     const [, options] = submit.mock.calls[0];
@@ -157,7 +157,7 @@ describe("AddArtifactToAssetDialog", () => {
     const { onCreated } = renderDialog();
 
     expect(screen.getByTestId("add-asset-source")).toHaveTextContent("关键帧候选");
-    expectSelectValue(screen.getByLabelText("资产类型"), "character");
+    expectSelectValue(screen.getByLabelText("素材类型"), "character");
     expectSelectValue(screen.getByLabelText("参考角色"), "front_face");
 
     await screen.findByText("此版本只保存在当前项目。");
@@ -165,8 +165,8 @@ describe("AddArtifactToAssetDialog", () => {
     await confirmAdoption();
 
     const result = await screen.findByTestId("add-asset-result");
-    expect(result).toHaveTextContent("已创建资产「林墨」");
-    expect(result).toHaveTextContent("revision 1");
+    expect(result).toHaveTextContent("已创建素材「林墨」");
+    expect(result).toHaveTextContent("第 1 版");
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe(`/api/v1/projects/${PROJECT_ID}/assets/from-artifact`);
     expect(calls[0]?.key).toMatch(/^asset-from-artifact:/);
@@ -242,7 +242,7 @@ describe("AddArtifactToAssetDialog", () => {
     await confirmAdoption();
 
     const error = await screen.findByTestId("add-asset-error");
-    expect(error).toHaveTextContent("已有同一类型的同名资产");
+    expect(error).toHaveTextContent("已有同一类型的同名素材");
     expect(screen.queryByTestId("add-asset-result")).not.toBeInTheDocument();
     expect(onCreated).not.toHaveBeenCalled();
   });
@@ -276,7 +276,7 @@ describe("AddArtifactToAssetDialog", () => {
     await confirmAdoption();
     expect(await screen.findByTestId("add-asset-error")).toHaveTextContent("采用结果待核对");
     expect(screen.getByLabelText("库中显示名称")).toBeDisabled();
-    expect(screen.getByLabelText("资产名称")).toBeDisabled();
+    expect(screen.getByLabelText("素材名称")).toBeDisabled();
     expect(requests[0].body).toMatchObject({
       name: "林墨",
       eligibility_fingerprint: GENERATED.eligibility_fingerprint,
@@ -290,7 +290,7 @@ describe("AddArtifactToAssetDialog", () => {
     account = "owner-2";
     const other = renderDialog({ defaultName: "另一个私有名称" });
     expect(await screen.findByLabelText("库中显示名称")).toHaveValue("");
-    expect(screen.getByLabelText("资产名称")).toHaveValue("另一个私有名称");
+    expect(screen.getByLabelText("素材名称")).toHaveValue("另一个私有名称");
     expect(screen.queryByText("核对本次采用")).not.toBeInTheDocument();
     expect(requests).toHaveLength(1);
     other.unmount();
@@ -298,7 +298,7 @@ describe("AddArtifactToAssetDialog", () => {
     account = "owner-1";
     renderDialog({ defaultName: "重新打开时的默认名称" });
     expect(await screen.findByLabelText("库中显示名称")).toHaveValue("批准的名称");
-    expect(screen.getByLabelText("资产名称")).toHaveValue("林墨");
+    expect(screen.getByLabelText("素材名称")).toHaveValue("林墨");
     expect(requests).toHaveLength(1);
     for (const [index] of denialStatuses.entries()) {
       await confirmAdoption();
@@ -318,7 +318,7 @@ describe("AddArtifactToAssetDialog", () => {
   it("switches reference roles with the asset kind and never sends an impossible pair", async () => {
     renderDialog();
 
-    await selectValue(screen.getByLabelText("资产类型"), "scene");
+    await selectValue(screen.getByLabelText("素材类型"), "scene");
     expectSelectValue(screen.getByLabelText("参考角色"), "layout_reference");
     expect(roleLabel("layout_reference")).toBe("空间布局");
     expect(roleLabel("front_face")).toBe("正面");

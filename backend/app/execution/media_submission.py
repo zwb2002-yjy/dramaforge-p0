@@ -211,6 +211,8 @@ async def prepare_media_submission(
                 details={"code": gaps[0]},
             )
     applied_policy: ProductCapabilityPolicy | None = None
+    context_proof: PlannedMediaSourceProof | None = None
+    planned_dispatch_checked = False
     if (
         frozen_identity is None
         and workbench_plan is None
@@ -1046,6 +1048,31 @@ async def prepare_media_submission(
         if video_compiler is None:
             raise ValidationAppError("unified plugin has no video compiler")
         video_reference_transport = runtime_reference_transport(video_compiler, manifest)
+        if (
+            first_last_video and snap.get("planned_execution") is not None
+            and before_planned_dispatch is None
+        ):
+            raise ValidationAppError(
+                "媒体任务没有可用的方案授权检查",
+                details={"code": "PLANNED_EXECUTION_UNAVAILABLE"},
+            )
+        if (
+            (first_last_video or reference_video and video_reference_transport != "bytes")
+            and snap.get("planned_execution") is not None and before_planned_dispatch is not None
+        ):
+            # A fixed-image or saved-frame film plan never authorizes URL delivery.
+            # Consult its bound proof before resolving or signing any reference.
+            context_proof = await before_planned_dispatch(session, run)
+            planned_dispatch_checked = True
+            if video_reference_transport != "bytes" and context_proof is not None and (
+                context_proof.generation.pinned_image_references
+                or context_proof.generation.reference_scope is not None
+                and context_proof.generation.reference_scope.last_frame is not None
+            ):
+                raise ValidationAppError(
+                    "固定参考图的字节传输合同已变更，须重新预览。",
+                    details={"code": "COMPLETE_FILM_REFERENCE_TRANSPORT_UNSUPPORTED"},
+                )
         if text_video and workbench_planned_references:
             raise ValidationAppError("text_to_video cannot carry artifact references")
         if reference_video and not workbench_planned_references:
@@ -1324,11 +1351,11 @@ async def prepare_media_submission(
     # Planned production requires the approved destination for every new submission.
     from app.production.media_egress import require_media_egress
 
-    context_proof = None
     if before_planned_dispatch is not None:
         # Follow Project → Run → destination/source locks without a lock upgrade.
         # The operation marker is the last durable action before the external POST.
-        context_proof = await before_planned_dispatch(session, run)
+        if not planned_dispatch_checked:
+            context_proof = await before_planned_dispatch(session, run)
     elif snap.get("planned_execution") is not None:
         raise ValidationAppError(
             "媒体任务没有可用的方案授权检查",

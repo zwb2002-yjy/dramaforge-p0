@@ -509,7 +509,7 @@ class ProposalBridge:
             suppressed_messages: frozenset[UUID] = frozenset()
             memory = await self._context.selected_memory(session, turn=turn, project=project)
             if search is not None:
-                if memory.historical_update_restricted or memory.invalidated_reasons.get("record"):
+                if memory.history_closed or memory.invalidated_reasons.get("record"):
                     raise ValidationAppError(
                         "Historical recall is unavailable for this conversation",
                         details={"code": "ToolPermissionDenied"},
@@ -618,6 +618,7 @@ class ProposalBridge:
             self._sessions.factory,
             self._registry,
             model_tools=self._model_tools,
+            run_production_factory=self._film.run_production_factory,
             film_plan_reader=read_film,
             history_reader=read_history,
             formal_story_reader=read_story,

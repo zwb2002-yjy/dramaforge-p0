@@ -7,7 +7,8 @@ import type { components } from "../../shared/api/generated";
 import { FinalFilmPlayback } from "../editing/FinalFilmPlayback";
 import { replayRecoveryItem } from "../maintenance/api";
 import { HumanReviewDecisionPanel } from "../review";
-import { filmStepNames, filmStepWaitReasons } from "./completeFilmLabels";
+import { filmStepNames, filmStepWaitReasons, filmVoiceMismatchText } from "./completeFilmLabels";
+import { FilmStoryExpressions } from "./FilmStoryExpressions";
 import { FilmStoryUpdates } from "./FilmStoryUpdates";
 import "./complete-film-plan.css";
 
@@ -121,6 +122,10 @@ function FilmStep({
     actionable &&
     step.status === "waiting_user" &&
     step.wait_reason === "PROVIDER_MEDIA_DOWNLOAD_FAILED";
+  const voiceMismatchText =
+    step.status === "waiting_user" && step.wait_reason === "COMPLETE_FILM_VOICE_DURATION_MISMATCH"
+      ? filmVoiceMismatchText(step.receipt)
+      : null;
   return (
     <li>
       {actionable && step.episode_number != null && `第 ${step.episode_number} 集 · `}
@@ -137,7 +142,8 @@ function FilmStep({
       ) : (
         step.wait_reason && (
           <p>
-            {filmStepWaitReasons[step.wait_reason] ??
+            {voiceMismatchText ??
+              filmStepWaitReasons[step.wait_reason] ??
               "这一步有待处理事项，请查看目标中的等待原因。"}
           </p>
         )
@@ -172,6 +178,7 @@ function FilmDelivery({
         </p>
       )}
       {!receipt && retained && <p>保留本集原来交付的成片。</p>}
+      <FilmStoryExpressions projectId={projectId} expressions={episode.expression_evidence} />
       <FinalFilmPlayback
         projectId={projectId}
         artifactId={artifactId}
@@ -206,6 +213,51 @@ function FilmDelivery({
   );
 }
 
+function FilmImageReferences({
+  episodes,
+  projectId,
+}: {
+  projectId: string;
+  episodes: components["schemas"]["CompleteFilmPreview"]["episodes"];
+}) {
+  const groups = episodes.flatMap((episode) =>
+    (episode.generations ?? []).flatMap((generation, index) => {
+      const references = episode.generation_facts[generation.key]?.pinned_image_references;
+      return references?.length
+        ? [{ episode: episode.episode_number, index: index + 1, references }]
+        : [];
+    }),
+  );
+  if (!groups.length) return null;
+  return (
+    <section aria-label="本方案使用的参考图">
+      <p>这次生成将使用以下参考图：</p>
+      {groups.map(({ episode, index, references }) => (
+        <div key={episode + ":" + index}>
+          <p>
+            第 {episode} 集，第 {index} 项生成（{references.length} 张）
+          </p>
+          <ol>
+            {references.map((reference) => (
+              <li key={reference.source.asset_version_reference_id}>
+                {reference.source.purpose === "identity" ? "角色参考图" : "场景参考图"}：
+                {reference.display_name}
+                {reference.member_label && reference.member_label !== reference.display_name
+                  ? ` · ${reference.member_label}`
+                  : ""}
+                （版本 {reference.asset_version_number}）{" "}
+                <ExternalLink href={artifactContentUrl(projectId, reference.artifact_id)}>
+                  查看原图
+                </ExternalLink>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 export function CompleteFilmPlanCard({
   projectId,
   plan,
@@ -229,6 +281,9 @@ export function CompleteFilmPlanCard({
         ),
       )
     : [];
+  const narrationCount = plan.episodes.flatMap((episode) =>
+    Object.values(episode.generation_facts).filter((facts) => facts.narration_scope),
+  ).length;
   return (
     <section className="complete-film-plan" aria-label="完整制作方案">
       <h3>{plan.title}</h3>
@@ -242,6 +297,8 @@ export function CompleteFilmPlanCard({
         共 {plan.episodes.length} 集。本次预计新增 {plan.new_provider_calls}{" "}
         次供应商操作，目标累计上限 {plan.max_provider_calls} 次。
       </p>
+      {narrationCount > 0 && <p>含 {narrationCount} 段中文旁白，不绑定角色。</p>}
+      <FilmImageReferences episodes={plan.episodes} projectId={projectId} />
       {showDeliveryFirst &&
         plan.episodes.map((episode) => (
           <FilmDelivery key={episode.episode_number} projectId={projectId} episode={episode} />
@@ -289,6 +346,15 @@ export function CompleteFilmPlanCard({
                 : "创建本集剪辑。"}
           </p>
           <FilmStoryUpdates updates={episode.story_updates} />
+          {!episode.retained_delivery &&
+            !episode.steps.some(
+              (step) => step.key === "deliver" && step.status === "succeeded",
+            ) && (
+              <FilmStoryExpressions
+                projectId={projectId}
+                expressions={episode.expression_evidence}
+              />
+            )}
           {!!episode.story_additions?.length && (
             <Disclosure title="新增场景与镜头" compact>
               <ul>
@@ -365,6 +431,16 @@ export function CompleteFilmPlanCard({
             const referencePosition = (episode.generations ?? []).findIndex(
               (item) => item.key === facts.reference_scope?.generation_key,
             );
+            const frameScope = facts.reference_scope;
+            const savedTail =
+              frameScope && "last_frame" in frameScope ? frameScope.last_frame : null;
+            const savedTailLabel =
+              savedTail &&
+              typeof savedTail === "object" &&
+              "label" in savedTail &&
+              typeof savedTail.label === "string"
+                ? savedTail.label
+                : null;
             return (
               <Disclosure
                 key={generation.key}
@@ -372,11 +448,19 @@ export function CompleteFilmPlanCard({
               >
                 {facts.voice_execution ? (
                   <>
-                    {"draft_shot" in generation && (
+                    {facts.narration_scope ? (
                       <p>
-                        第 {generation.draft_shot.scene_number} 场 · 第{" "}
-                        {generation.draft_shot.shot_number} 镜配音
+                        中文旁白 · 第 {facts.narration_scope.clip_ordinal} 段， 画面{" "}
+                        {facts.narration_scope.clip_duration_seconds} 秒。旁白不绑定角色，
+                        过长会先停下，不截断。
                       </p>
+                    ) : (
+                      "draft_shot" in generation && (
+                        <p>
+                          第 {generation.draft_shot.scene_number} 场 · 第{" "}
+                          {generation.draft_shot.shot_number} 镜配音
+                        </p>
+                      )
                     )}
                     <p>
                       音色 {facts.voice_execution.voice}，语速调整{" "}
@@ -400,8 +484,14 @@ export function CompleteFilmPlanCard({
                       : referencePosition >= 0
                         ? `使用本集第 ${referencePosition + 1} 项生成并选用的关键帧作为首帧`
                         : "需要重新核对已批准的首帧来源"}
-                    ，最多 {facts.reference_scope.max_count} 张。
+                    ，首帧最多 {facts.reference_scope.max_count} 张。
                     提交视频生成前会核对图片版本、内容与许可。
+                  </p>
+                )}
+                {savedTailLabel && (
+                  <p>
+                    第二张是此镜头已保存的尾帧「{savedTailLabel}
+                    」。按首帧、尾帧的顺序提交两张图；尾帧或许可变化时停止，不改为单首帧。
                   </p>
                 )}
                 <p className="pre-wrap">{facts.effective_prompt}</p>

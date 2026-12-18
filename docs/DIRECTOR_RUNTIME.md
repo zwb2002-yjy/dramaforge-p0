@@ -20,7 +20,20 @@ can continue once from a safe checkpoint in its active lease and remaining
 execution time. An unfinished operation, ambiguous submission or expired
 worker lease prevents checkpoint continuation.
 
+Checkpoint commits stay synchronous. The PostgreSQL saver can losslessly compress a
+4 KiB to 8 MiB msgpack value when that saves at least one eighth of the payload. Smaller,
+larger or poorly compressible values retain the original encoding. A bounded decoder
+passes the result to the same restricted serializer. This reduces repeated transcript
+bytes, not the number of nodes or writes. The measurement counts serialized checkpoint
+metadata, blobs and pending writes, not indexes, WAL or physical storage.
+
+Upgrade all readers of a shared checkpoint store before permitting the first compressed
+write. New readers also accept ordinary checkpoints. Rollback must retain support for
+`dramaforge-zlib-msgpack-v1` while those checkpoints can be resumed.
+
 ## Conversation history and memory
+
+Each accepted Agent turn stores the current task-root user message ID. A deterministic replacement detector changes it only when the user explicitly negates or replaces the old deliverable and names a different output; changing a detail does not reset it. The reference preserves the older task as an archival root, not as authority. When model fitting omits history, the active root is revalidated against its original actor, thread, message hash, source permissions and memory suppression before a 200-character quote is included in the bounded compaction directory.
 
 The project conversation stays open across episode, scene and shot changes. The server
 resolves the selected object chain and freezes the applicable notes at acceptance. A note
@@ -28,6 +41,14 @@ binds its original quote, actor, thread, target, dependencies, explicit replacem
 any broader rule it qualifies. A local exception becomes stale when its parent changes.
 An incidental edit alone does not set a lasting preference. Historical notes without
 verified scope remain available for review in their own thread.
+
+Scope determines where a note applies. Stability determines what invalidates it. Only
+server-verified, source-free project rules quoted directly from the current user can
+be `thread` stable. An explicit project scope can outlive the selected shot. A focused
+edit alone cannot establish a global rule. Object-bound notes, local exceptions,
+assistant suggestions and source-dependent notes are `scoped` and retain their
+version checks. Quotation never grants access or production authority. Personal skills
+and answers to previous questions retain their own validation requirements.
 
 Scene and shot threads may also read matching user constraints, preferences and vetoes
 from their direct ancestor chain. Only source-free user quotes may cross this boundary.
@@ -38,14 +59,27 @@ record and requires the user to narrow the selection or explicitly free space.
 
 Model-visible history, `director_history_read` and `history_search` exclude mixed-scope,
 unproven and suppressed turns, including replies that used a revoked note. Search checks
-this thread first and may then return a still-authorized quote with its exact origin.
-The user can still inspect the original dialogue. If the latest record is corrupt or more
-than 128 suppression keys accumulate, historical recall closes without falling back to
-an earlier record. Explicit new messages have independent evidence identities.
+this thread first, then the parent project or scene conversation following the memory
+hierarchy. Only source-free turns cross a conversation boundary, and every hit names its
+exact origin thread and scope. Parent conversations never search downward into child
+notes. The user can still inspect the original dialogue. The latest successful update remains
+a boundary even if its assistant message is missing. On corruption the reader may check
+at most three earlier records, verifying parent identities and hashes and intersecting
+the surviving note IDs at every intervening update. Every recovered note still needs its
+original quote, scope, producer and current source permissions. A broken chain cannot
+restore a note. When suppression evidence cannot be proved, transcript recall closes;
+repair needs fresh user evidence. A new explicit message has its own evidence identity.
+
+Suppressions retain the 128 most recently updated source keys in explicit order, independent
+of JSON object ordering. On overflow a conservative time boundary excludes the evicted
+history without closing newer history. An already closed history stays closed. Search,
+paged history and task roots respect the same restrictions.
 
 Guards recheck relevant parent notes and the active sources before further processing,
 including recovery and settlement. Responses arriving after revocation stay on the original
 invocation. They cannot publish an answer, authorize another request or replace a decision.
+Memory updates also recheck the focus versions recorded at admission. A proposal checks its
+own target version and exposes a retry if that target changes.
 
 Every request tells the model the current UTC time, frozen with the turn, and when its
 retained earlier turns started and ended. A search
@@ -88,6 +122,18 @@ memory disclosure shows authorized active and stale notes and the number forgott
 successful update. Stale notes remain advisory and are excluded from evidence labels for new
 pinned notes. Tool metrics count authorized search hits without recording queries or excerpts.
 
+### Promoting a note to the project
+
+The user can explicitly promote an active, source-free preference, constraint or rejection
+quoted directly from their own message into a project-wide rule. Suggestions, accepted
+discussions, source-dependent notes and local exceptions stay in their original scope. The
+action copies the exact quote into the project thread's `memory_promotions` for that actor,
+validates the original producer, message hash and quote range again, and makes no model call.
+The promoted rule follows the existing project-to-child inheritance and 16-note/8 KiB budget.
+Promoting the same note again is idempotent; the user can withdraw the promotion from the
+memory disclosure. Withdrawal leaves the original scoped note intact. A promoted rule remains
+advisory memory, never a production fact or permission.
+
 ### Personal creative skill
 
 A user can explicitly save an active pinned preference as their personal creative skill for the current project. Eligible preferences quote the user's own messages and have no attached source dependencies. The action records an immutable version referencing the exact preference in its original thread. Replacing or removing it records a new version. Director uses at most one current version across that actor's conversations in the project as advisory text, subject to current user instructions and formal facts.
@@ -102,7 +148,20 @@ five sixths of the available input window after a 128-token framing reserve. The
 counts the serialized text and tool definitions. Complete historical turns are retained or
 compacted within that budget. Required instructions, the current turn, and matched tool
 receipts stay intact. The preflight of a strictly verified connection still checks its
-exact outgoing request before submission.
+exact outgoing request before submission. A rejected count re-fits the request and recounts
+within a bounded four-pass loop; exhausting the bound halts closed with `context_limit`.
+
+Admission freezes an instruction version (`director_v2`), the SHA-256 of the exact UTF-8
+system instruction and separate hashes for base, scope and intent. The model invocation
+records this evidence under `request_snapshot.prompt` after checking the outgoing policy.
+A changed instruction stops execution before submission. Historical evidence keeps its
+original identity. The context format version is independent of the instruction version.
+
+Optional ledger, film revision bases and pending draft blocks share a quarter of the
+byte budget (minimum 1 KiB). The fitter sheds them as whole blocks before dropping
+complete conversation groups. Current intent, confirmed direction and goal state are
+required. Per-bucket limits, measured bytes and omitted blocks accompany each projection.
+Tools, current receipts and active memory cannot be silently truncated to fit a hard cap.
 
 When complete groups are omitted, the frozen prompt version identifies the compaction
 policy. A directory of up to 4 KiB indexes the authorized goal, memory and ledger, including
@@ -181,12 +240,19 @@ can restore those totals from the turn receipt. The conversation shows a monetar
 when every invocation has reported a cost. The provider's account remains authoritative
 for billing.
 
+Once a turn's cumulative provider-reported tokens reach 100,000 or its model calls reach 20,
+the turn receipt, live snapshot and `metrics` stream event carry a deterministic
+`usage_advisory`. It only informs the user that the turn is long and keeps running; it never
+halts, downgrades or changes the terminal state. Text submissions on one connection revision
+also share a per-process gate of four in-flight calls.
+
 While a turn runs, the conversation shows how many model steps and tool operations have
 happened, the newest four operations and their state, and the time since execution started.
 Once the turn reports its window it also shows how much of that window is used. The
-live snapshot carries the turn's newest four operations with their state, so a browser
-that reloads or reconnects shows them and the current step at once. A snapshot of another
-turn starts with an empty trace.
+committed "本轮工作记录" also shows each tool call's latency, bounded failure code,
+observed object version count and short result hash when present. The live snapshot carries
+the turn's newest four operations with their state, so a browser that reloads or reconnects
+shows them and the current step at once. A snapshot of another turn starts with an empty trace.
 
 ## Interjections and interrupted turns
 
@@ -211,6 +277,23 @@ into Grafana and select the Prometheus data source. The dashboard shows prompt c
 halt reasons, memory settlement and recall, and model token totals. Metrics contain counts
 and bounded status labels. Compaction and token totals use completed turns. The worker port
 defaults to disabled and Compose leaves it inside the network.
+
+Completed turns persist a deterministic `response_summary.effect` projection with
+`no_zero_tool_completion`, `utilization_in_band`, and `schema_share_bounded` verdicts. Each
+verdict records `passed` (`true`, `false`, or `null`), applicability, a reason, and bounded
+numeric evidence. Tool necessity comes from the accepted intent and frozen tool contract.
+Discussion turns are inapplicable, and unrecognized contracts have unknown applicability.
+Utilization uses the final model pass's provider-reported prompt tokens and declared context
+window, with an inclusive valid band of 45-85%. Schema share uses final-pass tool schema bytes
+divided by prompt bytes, with a 25% limit. Missing evidence remains unknown.
+
+The worker also exposes `dramaforge_director_no_zero_tool_completion_failed_total`,
+`dramaforge_director_utilization_out_of_band_total`, and
+`dramaforge_director_schema_share_exceeded_total`. They increment for applicable failed
+verdicts after the first terminal completion is committed. Duplicate terminal finishes and
+request replays preserve the original count. The persisted effect summary is authoritative. These
+Prometheus counters are process-local and can miss an increment if a worker exits after the
+database commit and before the counter update.
 
 ## 镜头批量制作提案
 

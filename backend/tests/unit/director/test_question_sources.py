@@ -9,6 +9,7 @@ from app.assets.models import Shot
 from app.contracts.agent import AgentModelResponse
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
 from app.director.agent_sources import AgentSourceBasis
+from app.director.assistant_models import DirectorMessage
 from app.director.invocation_models import DirectorInvocation
 from app.director.personal_skill import DirectorPersonalSkillSave
 from app.director.research_discussion import ResearchDiscussionRef
@@ -193,10 +194,22 @@ async def test_choice_requires_live_dependencies(agent_world, monkeypatch, depen
         assert not model.calls
 
 
-async def test_local_preference_expiring_in_flight_fences_choice_answer(agent_world):
+@pytest.mark.parametrize("baseline", [True, False], ids=["prior-policy", "candidate"])
+async def test_local_preference_expiring_in_flight_fences_choice_answer(
+    agent_world, monkeypatch, baseline,
+):
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
-    await _preference(world, thread)
+    if baseline:
+        monkeypatch.setattr("app.director.agent_memory.thread_stability_allowed", lambda *_: False)
+    preference = await _preference(world, thread)
+    async with world.factory() as session:
+        origin = await session.get(DirectorMessage, preference.evidence_message_ids[0])
+        turn = await session.get(DirectorTurn, origin.turn_id)
+        answer_id = turn.output_snapshot["assistant_message_id"]
+        answer = await session.get(DirectorMessage, type(origin.id)(answer_id))
+        [entry] = answer.metadata_json["conversation_memory"]["entries"]
+        assert entry["stability"] == ("scoped" if baseline else "thread")
     _, choice = await _ask(world, thread.id)
 
     class ChangeProject(ScriptedModel):

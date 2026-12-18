@@ -73,6 +73,12 @@ import {
   type EditExportRead,
 } from "./api";
 
+const EDITING_OPERATION_LABELS: Record<string, string> = {
+  reorder_clips: "调整片段顺序",
+  set_clip_duration: "调整片段时长",
+  set_clip_subtitle: "修改字幕",
+};
+
 type EditingWorkspaceProps = {
   projectId: string;
   workType?: string | null;
@@ -1040,23 +1046,24 @@ export function EditingWorkspace({
                         <h3>
                           {repairRouting.can_fix_in_timeline
                             ? "可以在时间线内修复"
-                            : "需要 Production Repair"}
+                            : "需要制作修复"}
                         </h3>
                         <p data-testid="editing-repair-routing-reason">{repairRouting.reason}</p>
                         {!repairRouting.can_fix_in_timeline && (
                           <>
                             <p className="callout" data-testid="editing-repair-routing-notice">
-                              Repair Proposal 已创建但不会自动执行；请到审片/镜头生产层打开 Repair
-                              Plan 人工确认后执行。
+                              修复提案已创建但不会自动执行；请到审片或镜头生产层打开修复方案，确认后再执行。
                             </p>
-                            <dl>
-                              <dt>proposal_id</dt>
-                              <dd>{repairRouting.proposal_id}</dd>
-                              <dt>item_id</dt>
-                              <dd>{repairRouting.item_id}</dd>
-                              <dt>需要修复的镜头</dt>
-                              <dd>{repairRouting.shot_ids?.join(", ") || "—"}</dd>
-                            </dl>
+                            <Disclosure compact title="技术信息">
+                              <dl>
+                                <dt>proposal_id</dt>
+                                <dd>{repairRouting.proposal_id}</dd>
+                                <dt>item_id</dt>
+                                <dd>{repairRouting.item_id}</dd>
+                                <dt>需要修复的镜头</dt>
+                                <dd>{repairRouting.shot_ids?.join(", ") || "—"}</dd>
+                              </dl>
+                            </Disclosure>
                           </>
                         )}
                       </article>
@@ -1074,20 +1081,12 @@ export function EditingWorkspace({
                       >
                         <header>
                           <div>
-                            <h3>Pending proposal（未应用）</h3>
-                            <p>这是待审核建议预览，不是已应用的时间线事件。</p>
+                            <h3>待确认剪辑建议（未应用）</h3>
+                            <p>这是待确认建议预览，不是已应用的时间线事件。</p>
                           </div>
-                          <span data-testid="editing-suggestion-pending-status">pending</span>
+                          <span data-testid="editing-suggestion-pending-status">待确认</span>
                         </header>
                         <dl className="editing-director-suggestion-identities">
-                          <dt>proposal_id</dt>
-                          <dd data-testid="editing-suggestion-proposal-id">
-                            {suggestionPreview.proposal_id}
-                          </dd>
-                          <dt>item_id</dt>
-                          <dd data-testid="editing-suggestion-item-id">
-                            {suggestionPreview.item_id}
-                          </dd>
                           <dt>基于版本</dt>
                           <dd data-testid="editing-suggestion-base-version">
                             v{suggestionPreview.suggestion.base_session_version}
@@ -1103,14 +1102,26 @@ export function EditingWorkspace({
                             </>
                           )}
                         </dl>
+                        <Disclosure compact title="技术信息">
+                          <dl className="editing-director-suggestion-identities">
+                            <dt>proposal_id</dt>
+                            <dd data-testid="editing-suggestion-proposal-id">
+                              {suggestionPreview.proposal_id}
+                            </dd>
+                            <dt>item_id</dt>
+                            <dd data-testid="editing-suggestion-item-id">
+                              {suggestionPreview.item_id}
+                            </dd>
+                          </dl>
+                        </Disclosure>
 
                         <section
                           className="editing-director-suggestion-operations"
                           data-testid="editing-suggestion-operations"
                         >
-                          <h4>Typed operations</h4>
+                          <h4>建议操作</h4>
                           {suggestionPreview.suggestion.plan.operations.length === 0 ? (
-                            <p className="muted">没有可展示的 typed operation。</p>
+                            <p className="muted">没有可展示的建议操作。</p>
                           ) : (
                             <ol>
                               {suggestionPreview.suggestion.plan.operations.map(
@@ -1136,7 +1147,9 @@ export function EditingWorkspace({
                                       />
                                       采用
                                     </Field>
-                                    <strong>{operation.operation}</strong>
+                                    <strong>
+                                      {EDITING_OPERATION_LABELS[operation.operation] ?? "调整剪辑"}
+                                    </strong>
                                     {operation.operation === "reorder_clips" ? (
                                       <span>顺序：{operation.clip_ids.join(" → ")}</span>
                                     ) : operation.operation === "set_clip_duration" ? (
@@ -1198,23 +1211,23 @@ export function EditingWorkspace({
                         </section>
 
                         <dl className="editing-director-suggestion-explanations">
-                          <dt>rationale / 原因</dt>
+                          <dt>原因</dt>
                           <dd data-testid="editing-suggestion-rationale">
                             {suggestionPreview.suggestion.rationale}
                           </dd>
-                          <dt>benefit / 收益</dt>
+                          <dt>收益</dt>
                           <dd data-testid="editing-suggestion-benefit">
                             {suggestionPreview.suggestion.benefit}
                           </dd>
-                          <dt>cost / 创作代价</dt>
+                          <dt>创作代价</dt>
                           <dd data-testid="editing-suggestion-cost">
                             {suggestionPreview.suggestion.cost}
                           </dd>
-                          <dt>risk / 风险</dt>
+                          <dt>风险</dt>
                           <dd data-testid="editing-suggestion-risk">
                             {suggestionPreview.suggestion.risk}
                           </dd>
-                          <dt>impact / 影响范围</dt>
+                          <dt>影响范围</dt>
                           <dd data-testid="editing-suggestion-impact">
                             {suggestionPreview.suggestion.impact}
                           </dd>
@@ -1225,8 +1238,7 @@ export function EditingWorkspace({
                             data-testid="editing-suggestion-stale"
                             role="alert"
                           >
-                            当前 EditSession
-                            版本已变化，这条建议已过期；请重新请求。它不会自动重试、保存或修改时间线。
+                            当前剪辑版本已变化，这条建议已过期；请重新请求。它不会自动重试、保存或修改时间线。
                           </p>
                         )}
                         <p className="editing-director-suggestion-footer">

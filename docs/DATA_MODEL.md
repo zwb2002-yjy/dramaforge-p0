@@ -2,13 +2,16 @@
 
 Status: current
 Date: 2026-12-03
-Alembic head: `0004_director_personal_skill`。现行安装链从 `0001_initial_schema` 的空库快照起步，依次增加历史全文检索、对话插话和个人创作技能。旧日期编号迁移链留在 Git 历史，不支持原地跨链升级。
+Alembic head: `0006_director_memory_promotions`。现行安装链从 `0001_initial_schema` 的空库快照起步，依次增加历史全文检索、对话插话、个人创作技能、任务根引用和记忆提升。旧日期编号迁移链留在 Git 历史，不支持原地跨链升级。
 
 `0001_initial_schema` 在线执行前检查 `public`、`app` 和 `director_runtime_checkpoints`：
 除 `alembic_version` 外已有表、视图、物化视图、序列或外部表时拒绝升级，要求空库。
 该检查依赖数据库连接，离线 SQL 不包含。基线的 downgrade 拒绝执行，移除安装基线只能
 恢复备份。旧日期编号链上的数据库由 `scripts/upgrade_release.py` 的迁移头检查拒绝升级，
 须装入独立的空实例并保留原数据库与卷。
+`director_turns.task_root_message_id` 可空引用当前任务起始的用户原文；它不复制消息，不改写历史 Turn，删除来源消息后置空。转向判定为确定性规则，不调用模型。
+`director_threads.memory_promotions` 保存项目线程上按 actor 隔离的显式提升条目；条目仍是原话引文并引用原线程的 Turn/Invocation，不是正式制作事实，不新增平行记忆表。
+
 迁移及依赖链由 backend/alembic/versions 维护，不在本页复制历史阶段或过时数量。现用实例的已核版本见 EXECUTION_STATUS。
 （入口见 [CURRENT.md](CURRENT.md)）
 
@@ -26,7 +29,7 @@ Alembic head: `0004_director_personal_skill`。现行安装链从 `0001_initial_
 `project_files` 是项目私有资料关联，`content_version` 指向当前内容序号，`version`
 用于并发更新/解除关联。`project_file_revisions` 保存不可变原件位置、hash、大小、文件名、
 类型和上传幂等身份；提取状态及带位置的原文片段归属于确切修订，不是 AI 研究结论。
-复合外键阻止修订串项目，两个表均强制项目 RLS。原件对象键按项目与内容 hash 分区，
+复合外键阻止修订串项目；读写资格由应用授权及项目条件限定。原件对象键按项目与内容 hash 分区，
 相同字节可共享项目内对象，但关联、提取结果与授权不合并；不对外暴露跨项目去重结果。
 
 更新追加修订并保留历史；解除关联只设置 detached_at，历史来源标记不可用，不能继续
@@ -34,10 +37,10 @@ Alembic head: `0004_director_personal_skill`。现行安装链从 `0001_initial_
 研究实体承载，不得用原文提取冒充分析。上传与提取请求 Outbox 同事务；重试身份保存在
 对应修订的 extraction_requested 事件中，处理再次失败后的网络重发也不新增任务。
 HTTP 上传、资料界面和 dispatcher 处理循环沿同一修订身份接线，语义研究通过自己的分析清单与调用回执关联。
-0099 增加 attempt 与 pending 扫描索引，重试递增 attempt，迟到的成功/失败结果不能
-覆盖新的重试。受限的 pending_project_file_contexts 只返回待处理修订及数据库确定的
-归属；处理前重新鉴权。待处理状态在 PostgreSQL，进程重启后扫描恢复，Outbox 保持
-事务性通知职责。单文件处理、失败回执与扫描分别有界；失败回执不可写时保持 pending。
+旧迁移 0099 增加了 attempt 与 pending 扫描索引。当前重试递增 attempt，迟到结果不能覆盖新尝试。
+[资料 Worker](../backend/app/workers/project_files.py) 按当前有效 Project → Workspace → Owner 有界扫描 pending 修订，
+逐项重做应用授权后处理。待处理状态在 PostgreSQL，进程重启后扫描恢复，Outbox 保持事务性通知职责。
+单文件处理、失败回执与扫描分别有界；失败回执不可写时保持 pending。
 
 0098 降级在存在资料关联时明确阻断，须先另行确定归档/恢复方案；空表可降级。回滚代码
 不删除对象存储原件。事务回滚留下的内容寻址对象不得即时补偿删除，因为可能被其它
@@ -48,8 +51,8 @@ HTTP 上传、资料界面和 dispatcher 处理循环沿同一修订身份接线
 Outbox 未发布、Director 待唤醒、NodeRun 排队索引由迁移维护。
 `test_scheduler_index_plans_pg.py` 在含 50,000 条已发布事件、20,000 条已完成
 唤醒和 20,000 量级 NodeRun 历史的独立数据库中执行 `EXPLAIN (ANALYZE,
-BUFFERS)`，并从数据库提取当前 `queued_node_run_contexts` 函数体核对真实调度
-查询，而非只检查旧的 queued 条件。该规模通过不等于所有数据分布的延迟承诺。
+BUFFERS)`，并编译当前 `app/access/work_scopes.py::queued_work_query` 核对真实调度查询，
+而非只检查旧的 queued 条件。该规模的验证不等于所有数据分布的延迟承诺。
 
 历史命令、JSONB 授权账本的长期增长/锁等待仍属 P2 容量债，负责人为项目 Owner。
 退出条件是在代表性项目与并发写入负载下记录实际查询计划、锁等待和 p95，再决定
@@ -112,30 +115,36 @@ Asset tag 归一化由运行时 `str.strip().casefold()` 决定；0096 将 0070 
 该数据迁移不反向重建旧的重复词汇 ID，降级后仍保留 canonical 键及全部关联。
 显示名仍最多 80 字符；派生查找键使用 Text，容纳 casefold 的字符展开。存在超过 80 字符
 的 canonical 键时拒绝缩回旧列宽，不截断数据。
-终态通知触发器与 outbox 事实依赖写入事务先设置
-project/user GUC；新增直接写 NodeRun 终态的代码必须沿用同一前提，否则通知事实不完整。
+镜头工作台的终态通知触发器从 `NodeRun.project_id`、`created_by` 与同项目镜头图推导归属，
+对符合条件的终态变更在同一事务写 EventLog/Outbox，不读取 project/user GUC。写入端仍须通过应用授权。
 新增明确合同 revision，不改写旧 Manifest/hash；不提供回旧系统的 downgrade。
 旧实例数据卷单独保管，当前开发环境使用新数据库并应用完整迁移链。
 
-A second, private schema `director_runtime_checkpoints` (LangGraph checkpoint
-tables `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`,
-`checkpoint_migrations`) is owned by the dedicated
-`dramaforge_director_checkpoint` role. It is revoked from `PUBLIC` and
-`dramaforge_app` and is never part of the application model registry.
+LangGraph checkpoint tables (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`,
+`checkpoint_migrations`) live in the separate `director_runtime_checkpoints` schema and are not
+part of the application ORM registry. [The runtime](../backend/app/director/runtime/checkpoint.py)
+uses the same database credentials with a fixed schema and checks each checkpoint key against its project.
+This is application scoping, not database row security or a separate checkpoint login.
 
-## RLS scope discovery and transaction context
+## 当前应用授权与后台归属
 
-`app/shared/rls_scopes.py` discovers persisted ownership for NodeRun, Artifact,
-Outbox and Director recovery. PostgreSQL paths call only the existing narrow
-SECURITY DEFINER functions; resolver failures never fall back to unrestricted ORM
-reads. Non-PostgreSQL queries exist for local/test execution, retain source-commit
-filters and skip orphaned ownership chains.
+`78e8105f` 已将数据库会话作用域替换为应用授权。现行 `0001` 起的安装链不通过
+表 RLS 或会话 GUC 执行业务隔离。[`shared/db.py`](../backend/app/shared/db.py) 只负责引擎和会话；
+[`access/guard.py`](../backend/app/access/guard.py) 核对可用的身份、所选工作区和有效 Project/Workspace Owner，
+将作用域写入应用会话；领域读写仍须带足 project/workspace 条件，在个人内容上核对相应 actor。
+这个机制不能替代入口校验，也不会给有权查询表的 SQL 客户端额外施加行级隔离。
 
-`app/shared/db.py` owns engines, sessions and transaction-local RLS application.
-It explicitly re-exports the scope types and discovery entrypoints for existing
-callers. Missing ownership or an Artifact workspace mismatch never applies a new
-owner scope. Commit/recovery callers still reapply context for each transaction;
-this module split changes no table, policy, resolver function or migration.
+[`access/work_scopes.py`](../backend/app/access/work_scopes.py) 按持久化工作记录和归属链查询
+NodeRun、Artifact、Outbox 与 Director 恢复，应按查询支持的条件保留相应过滤（如有界调度和来源提交）。
+恢复的工作单元重新做应用授权，不以队列 JSON 声称的 owner/project 为准；找不到归属或 Artifact 所在
+Workspace 不符时不设置作用域，也不改用不受限的业务读写。需要继续处理的事务按原工作身份重新核对，
+不调用旧的 SECURITY DEFINER 恢复入口。
+
+数据库仍用复合 FK、唯一键、CHECK 和实际迁移中的触发器保护事实。例如资料修订不能接另一项目的原件，
+Turn/Invocation/工具回执不能串项目，外发策略头不能指向另一项目的修订。约束不能代替读写授权。
+ORM/迁移一致性与隔离是两类证据：分别用 `test_alembic_metadata_pg.py`、
+`test_director_agent_http_pg.py`（真实鉴权/工作区负例）及 `test_director_checkpoint_scope_pg.py`
+（实际 PostgreSQL checkpoint 范围）等既有用例核对，不把静态检查称为所有入口均已通过。
 
 ## Removed tables and columns
 
@@ -214,7 +223,7 @@ tag data before enforcing the canonical constraints.
 - Alembic has one source head: 20261203_0145 (verify with `alembic heads`); deployed
   instances follow [EXECUTION_STATUS](implementation/EXECUTION_STATUS.md) instead of this
   page (the 8080 workbench currently runs 20261125_0140).
-- Metadata registration is centralized in app/shared/model_registry.py.
+- Metadata registration is centralized in app/model_registry.py.
 - ProviderOperation is NodeRun-owned only.
 - Identity reference resolution is explicit and version-pinned.
 - Asset status is limited to `draft | active | recycled`; AssetVersion status
@@ -239,7 +248,7 @@ Golden fixture 使用当前 ExperimentBranch，不再为旧轨制造新样本。
 当前只有 ExperimentBranch；旧实验 ORM、表和字段别名不属于当前业务。
 清理迁移拒绝非空旧实验表，避免把旧引用误解释为正式引用。旧实例的数据卷和证据
 保留在独立环境；新开发环境初始化当前 schema，不复用旧队列或补造冻结执行身份。
-迁移不可降级。当前业务表、用户门、RLS、Artifact 血缘和显式授权约束仍须完整验证。
+迁移不可降级。当前业务表、用户门、应用层归属、Artifact 血缘和显式授权约束仍须完整验证。
 
 ## 创作体验改进：目标数据演进
 
@@ -355,7 +364,7 @@ timeline schema 校验，预览/导出消费同一值。不得复用背景音乐
 
 迁移 0097 实现 Thread/Turn/Message 关联、Agent 控制字段和 `director_tool_calls`。
 复用 Thread、Message、Turn、Invocation 和 Proposal，不新增 AgentSession 或模型调用日志。
-工具审计受项目 RLS 和复合 FK 约束；唯一 (turn_id, call_id) 保存回执，
+工具审计按项目与 Turn 做应用授权，复合 FK 固定归属；唯一 (turn_id, call_id) 保存回执，
 PROPOSE 的回执与 Proposal 同事务提交。输入版本保持冻结，后续从成功工具回执
 合并 observed_versions，任何已观察对象版本改变均要求重新读取并另起轮次。
 执行状态词表只在 `contracts/production_facts.py` 声明一次（`NodeRunStatus` /
@@ -374,15 +383,17 @@ PROPOSE 的回执与 Proposal 同事务提交。输入版本保持冻结，后�
   `input_hash`、`accepted_revision`、`limits`；intent/工具/技能/上下文快照在
   intent_snapshot。领取只改 Turn 自身：status、agent_control_epoch、agent_lease_token、
   agent_lease_expires_at、revision。因此同键重放可原样返回受理，不依赖当前模型配置。
-- 0106 只新增/替换两个窄作用域 SECURITY DEFINER 扫描（`app.pending_agent_director_turns`
-  与含 Agent lease 过期的 `app.recoverable_director_turn_contexts`），没有新表或平行写路径。
+- 旧 0106 使用 `app.pending_agent_director_turns` 和 `app.recoverable_director_turn_contexts` 作窄范围
+  SECURITY DEFINER 扫描。现行由 `access/work_scopes.py` 查持久化归属并重新授权，仍无平行写路径。
 - 工具调用明细保存 turn/step/call_id、ToolSpec version/hash、脱敏参数、结果摘要/hash、
-  observed_versions、latency、status/error；唯一键支持重放，沿用项目 FK、RLS 和索引。
+  observed_versions、latency、status/error；唯一键支持重放，沿用项目复合 FK、索引及应用层范围校验。
   它不替代模型 Invocation，Agent/Workflow 不共同拥有同一 Turn 的状态写权。
 - 上下文复用已确认事实、原提案决定和有界历史范围/hash，明确省略范围；较早内容通过受限工具回读。
   不为已淘汰的摘要阶段预建 ThreadSummary 或 CreativeDecision 平行表，也不复制实时生产事实。
   同轮软共识复用完成 assistant Message 的元数据作为唯一记录，Turn 只保存引用及覆盖审计；
-  根 Message/Turn/Invocation 身份、内容 hash、来源权限和观察版本随记录核验。
+  每条笔记由服务端按原话、作用域和依赖判定 `thread` 或 `scoped`。根 Message/Turn/Invocation
+  身份、内容 hash、来源权限和适用的观察版本随记录核验。Turn 的恢复审计只保存前一条记录的
+  引用、摘要及仍保留的条目 ID，不保存记忆正文。抑制顺序与溢出截止时间保存在原记忆记录内。
   记录合同见 DIRECTOR_RUNTIME，不把模型建议写成已确认事实，不为记忆新增模型调用。
 
 实现时按当前迁移 head 直接演进未发布合同并更新全部调用方；保留历史数据，不生成
@@ -393,6 +404,8 @@ blocked 只作结果/UI 分类，不扩展数据库 CHECK。
 ## 机构版数据合同
 
 本节是机构版数据结构、权限和事实归属的唯一领域合同。具体已建字段与迁移头以当前 ORM/Alembic 为准；实际运行实例和验收状态见 implementation/EXECUTION_STATUS。旧设计批次的“无研究/无持续目标/实例未知”等快照不再作为现状。
+本节历史 D2/D7 表和旧验收条目中的 RLS/GUC、专用 checkpoint 登录及逐表角色 GRANT/REVOKE 是旧口径，
+不是现行安装链的权限实现或验收证据。现行授权及数据库约束见[当前应用授权与后台归属](#当前应用授权与后台归属)。
 
 项目包含作品类型与分集；资料提取、研究修订、知识发布、公共固定引用、持续目标/计划/业务步骤、外发依据和成片交付分别保留自己的真实身份。生产仍归原 Graph/NodeRun/ProviderOperation/Artifact 链，不另建生产事实库。
 
@@ -401,15 +414,12 @@ blocked 只作结果/UI 分类，不扩展数据库 CHECK。
 以下N=NOT NULL，?=NULL；未写默认的字段不默认填空。UUID由应用uuid4生成，时间timestamptz。
 JSON使用JSON_DOCUMENT（PG JSONB），哈希CHAR(64)小写hex，序号Integer>0，行版本Integer default1>0。
 所有id PK；created_at N server now()；created_by UUID N FK users.id RESTRICT；这三列仅在下表声明“公共列”时继承。
-所有不可变修订运行角色只获SELECT/INSERT，撤UPDATE/DELETE/TRUNCATE且检查继承角色/owner。
-应用/Worker不得是迁移owner、superuser或BYPASSRLS。管理员仍可改DB，不宣称REVOKE限制管理员。
+现行冻结事实按当前迁移中具体约束/保护触发器及领域写入口验证，不以旧逐表角色权限推定。
 FK默认RESTRICT，循环指针用DEFERRABLE INITIALLY DEFERRED NO ACTION，不能用复合SET NULL误清父身份。
 
-项目表FORCE RLS，USING/WITH CHECK精确project_id=app.current_project_id()，设置GUC前先鉴权。
-共享知识/公共发布表FORCE用户RLS，owner_user_id=app.current_user_id()；源/消费Workspace必须由此用户拥有。
-新增workspaces(id,owner_user_id)候选键，跨空间复合FK验证同owner；Provider目的地声明仍为Workspace RLS。
-项目私有表继续项目RLS，同用户不能通过公共查询读取私有研究。沿现有access，不新增复杂RBAC。无GUC拒绝，Worker归属从DB窄发现函数获取，
-不能信队列JSON。不可变表的可见性仍受其当前所属对象/引用授权限制。
+共享知识和公共发布仍受认证 Owner 与固定引用范围限制，源/消费 Workspace 必须由此用户拥有。
+`workspaces(id,owner_user_id)` 候选键及跨空间复合 FK 校验记录同 Owner；Provider 目的地声明仍校验 Workspace 归属。
+公共查询不能据可见性读取项目私有研究。不可变表的可见性仍受其当前所属对象/引用授权限制。
 所有查询有分页上限；记录内容不放通用EventLog、普通错误日志或未过滤的全局检索索引。
 
 ### 项目与分集（R01/R13/R33–R35）

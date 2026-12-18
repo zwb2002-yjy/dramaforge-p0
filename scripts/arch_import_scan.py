@@ -60,12 +60,42 @@ LAYERS: tuple[tuple[str, str], ...] = (
     ("app.maintenance", "maintenance"),
 )
 
+# This registrar assembles ORM metadata for process startup, not for app use cases.
+ORM_REGISTRY_MODULE = "app.model_registry"
+ORM_REGISTRY_CALLERS = {
+    "app.prepare_database",
+    "app.workers.director",
+    "app.workers.dispatcher",
+    "app.workers.jobs",
+}
+ORM_REGISTRY_MODELS = {
+    "app.access.models",
+    "app.assets.models",
+    "app.delivery.models",
+    "app.director.assistant_models",
+    "app.director.inbox_models",
+    "app.director.invocation_models",
+    "app.director.proposal_models",
+    "app.director.runtime.models",
+    "app.director.turn_models",
+    "app.editing.models",
+    "app.events.models",
+    "app.execution.models",
+    "app.production.command_models",
+    "app.production.models",
+    "app.providers.catalog_models",
+    "app.providers.model_profiles.orm",
+    "app.providers.models",
+    "app.security.models",
+}
+
 # Standalone modules have exact roles; this does not classify future app.* packages.
 EXACT_LAYERS = {
     "app": "shared",
     "app.config": "shared",
     "app.install_env": "bootstrap",
     "app.main": "composition",
+    ORM_REGISTRY_MODULE: "composition",
     "app.prepare_database": "composition",
 }
 
@@ -108,6 +138,10 @@ def forbidden(source_module: str, target_module: str) -> bool:
     source, target = layer_of(source_module), layer_of(target_module)
     if "other" in (source, target):
         return True
+    if target_module == ORM_REGISTRY_MODULE:
+        return source_module not in ORM_REGISTRY_CALLERS
+    if source_module == ORM_REGISTRY_MODULE:
+        return target_module not in ORM_REGISTRY_MODELS
     if target in {"composition", "bootstrap"}:
         return source_module != target_module
     if target == "maintenance":
@@ -115,7 +149,7 @@ def forbidden(source_module: str, target_module: str) -> bool:
     if source == "composition":
         if source_module == "app.prepare_database":
             return target_module not in {
-                "app.providers.catalog_sync", "app.shared.db", "app.shared.model_registry",
+                "app.providers.catalog_sync", "app.shared.db",
             }
         return target_module not in COMPOSITION_IMPORTS
     if source == "maintenance":
@@ -204,12 +238,15 @@ def build_edges() -> tuple[dict[tuple[str, str], set[str]], list[str]]:
             continue
         source = layer_of(module)
         for target in targets:
-            if not target.startswith("app."):
+            if not target.startswith("app.") and not (
+                module == ORM_REGISTRY_MODULE and target == "app"
+            ):
                 continue
             destination = layer_of(target)
             if destination == "other":
                 problems.append(f"UNCLASSIFIED-IMPORT {module} -> {target}")
-            if source != destination:
+            # Exact registry rules apply even between two composition modules.
+            if source != destination or ORM_REGISTRY_MODULE in (module, target):
                 edges[(source, destination)].add(f"{module} -> {target}")
     return edges, problems
 

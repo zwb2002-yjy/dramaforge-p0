@@ -361,7 +361,8 @@ async def read_review_summary(
                     ),
                     delivery_path=(
                         f"/api/v1/projects/{project_id}/artifacts/{artifact_id}/video-frames/{role}"
-                        if role in {"start", "mid", "end"} and status.startswith("available")
+                        if status.startswith("available")
+                        and role in {"start", "mid", "end", "scene_change_1", "scene_change_2"}
                         else None
                     ),
                     status=status,

@@ -43,7 +43,7 @@ def api() -> Iterator[tuple[TestClient, Any]]:
             loop.close()
 
     async def _prepare() -> None:
-        from app.shared.model_registry import load_all_models
+        from app.model_registry import load_all_models
 
         load_all_models()
         async with engine.begin() as conn:

@@ -11,7 +11,7 @@ from app.director.invocations import InvocationService
 from app.director.text_transport import DirectorTextRuntimeAdapter
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
-from app.providers.contracts.common import ExecutionContext, GenerationStatus, ProviderCreateResult
+from app.providers.contracts.common import GenerationStatus, ProviderCreateResult
 from app.providers.contracts.text import (
     TextContextBudgetReceipt,
     TextGenerateRequest,
@@ -19,7 +19,6 @@ from app.providers.contracts.text import (
     text_request_hash,
 )
 from app.providers.model_profiles.slots import ModelSlot
-from app.providers.registry import ModelRegistry
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from pg_support import _alembic, _async_url, _create_database, _drop_database
 from pg_support import pytestmark as pytestmark
@@ -35,24 +34,16 @@ class Suggestion(BaseModel):
     text: str
 
 
-class NeverTextModel:
+class NeverTextBindingResolver:
     def __init__(self) -> None:
         self.calls = 0
-        self.preflights = 0
 
-    async def preflight_context(self, *, request, model_id):
-        self.preflights += 1
-        raise AssertionError("Stored invocation recovery must not need the unavailable counter")
+    def factory(self, _session):
+        return self
 
-    async def generate(
-        self,
-        *,
-        request: TextGenerateRequest,
-        model_id: str,
-        context: ExecutionContext,
-    ) -> ProviderCreateResult:
+    async def resolve_text(self, **_binding):
         self.calls += 1
-        raise AssertionError((request, model_id, context))
+        raise AssertionError("Stored invocation recovery must not resolve or send text")
 
 
 @pytest.mark.asyncio
@@ -308,12 +299,11 @@ async def test_transport_recovers_completed_journal_and_never_replays_uncertain_
             }
             await session.commit()
 
-            never = NeverTextModel()
+            never = NeverTextBindingResolver()
             await scope(session)
             restored = await DirectorTextRuntimeAdapter(
                 session,
-                registry=ModelRegistry(),
-                text_model=never,
+                model_resolver_factory=never.factory,
             ).generate_structured(
                 project=project,
                 actor=actor,
@@ -331,7 +321,6 @@ async def test_transport_recovers_completed_journal_and_never_replays_uncertain_
             assert restored.value.text == "Recovered"
             assert restored.evidence.actual_model == "upstream/director-v1"
             assert never.calls == 0
-            assert never.preflights == 0
             if strict:
                 assert restored.turn.model_resolution["text_context_budget"] == (
                     strict_text_budget().model_dump(mode="json")
@@ -367,8 +356,7 @@ async def test_transport_recovers_completed_journal_and_never_replays_uncertain_
             with pytest.raises(ValidationAppError) as raised:
                 await DirectorTextRuntimeAdapter(
                     session,
-                    registry=ModelRegistry(),
-                    text_model=never,
+                    model_resolver_factory=never.factory,
                 ).generate_structured(
                     project=project,
                     actor=actor,
@@ -385,7 +373,6 @@ async def test_transport_recovers_completed_journal_and_never_replays_uncertain_
                 )
             assert raised.value.details["code"] == "DIRECTOR_TEXT_CALL_UNKNOWN"
             assert never.calls == 0
-            assert never.preflights == 0
             await scope(session)
             saved_uncertain = await InvocationService(session).get(
                 project_id=project.id,
@@ -528,9 +515,7 @@ async def test_strict_preflight_and_generation_release_transactions_then_restore
                     "name": "suggestion", "strict": True, "schema": Suggestion.model_json_schema(),
                 }},
             )
-            result = await DirectorTextRuntimeAdapter(
-                session, registry=ModelRegistry(), text_model=model,
-            )._dispatch(
+            result = await DirectorTextRuntimeAdapter(session)._dispatch(
                 request=request, project=project, actor=actor, turn=current,
                 slot=ModelSlot.PLANNING_STORYBOARD, model_id="test/director", text_model=model,
                 purpose="primary", output_type=Suggestion,

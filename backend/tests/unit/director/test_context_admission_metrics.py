@@ -1,5 +1,6 @@
 """Admission time, calibration boundaries and per-request evidence."""
 
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
@@ -15,13 +16,13 @@ from app.director.agent_budget import (
 )
 from app.director.agent_context import DIRECTOR_PROMPT_VERSION
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
-from app.director.context_assembler import _admission_clock
 from app.director.context_calibration import (
     calibration_samples,
     model_identity,
     sample_context_calibration,
 )
 from app.director.context_metrics import context_with_usage, measure_context
+from app.director.history_scope import admission_clock as _admission_clock
 from app.director.invocation_models import DirectorInvocation
 from app.director.turn_models import DirectorTurn
 from app.providers.contracts.text import TextContextBudgetReceipt, TextContextContract, TextMessage
@@ -200,5 +201,27 @@ async def test_deferred_prompt_uses_original_admission_once(agent_world, monkeyp
         ))
         metrics = invocation.response_summary["context_metrics"]
         assert metrics["prompt_version"] == DIRECTOR_PROMPT_VERSION
+        policy = invocation.request_snapshot["prompt"]
+        assert policy == turn.intent_snapshot["prompt"]
+        assert policy["version"] == "director_v2"
+        sent = model.calls[0]["messages"][0].content
+        assert policy["sha256"] == hashlib.sha256(sent.encode()).hexdigest()
+        assert set(policy["sections"]) == {"base", "scope", "intent"}
+        assert all(len(digest) == 64 for digest in policy["sections"].values())
         assert metrics["model_identity"] == model_identity(model.resolution)
         assert metrics["prompt_token_error"] == metrics["estimated_prompt_tokens"] - 223
+
+
+async def test_policy_change_after_admission_fences_the_call(agent_world, monkeypatch):
+    from app.director import agent_context
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    model = ScriptedModel(AgentModelResponse(text="不应发送"))
+    accepted = await accept_turn(world, thread.id, AgentRequest(
+        content="请核对要求", request_key="frozen-policy",
+    ), model=model)
+    monkeypatch.setattr(agent_context, "SYSTEM_INSTRUCTION", "different policy")
+    result = await execute(world, accepted, model=model)
+    assert result.status == "stale"
+    assert not model.calls

@@ -64,6 +64,24 @@ class ScriptedModel:
         return response
 
 
+async def test_long_turn_usage_advisory_is_reported_without_halting(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    result = await submit(world, thread.id, AgentRequest(
+        content="长任务", request_key="usage-advisory",
+    ), model=ScriptedModel(AgentModelResponse(
+        text="完成。", usage={"prompt_tokens": 60_000, "completion_tokens": 50_000},
+    )))
+    assert result.status == "completed", (
+        result.stop_reason, result.model_usage, result.halt_receipt,
+    )
+    assert result.usage_advisory is not None
+    assert result.usage_advisory.total_tokens == 110_000
+    assert result.usage_advisory.model_calls == 1
+    assert result.usage_advisory.token_limit == 100_000
+    assert "不会中断" in result.usage_advisory.message
+
+
 @pytest.mark.parametrize("outcome", ["limit", "success", "unknown", "drift"])
 async def test_strict_window_preflight_precedes_start_and_never_replays_unknown(
     agent_world, monkeypatch, outcome,
@@ -208,6 +226,53 @@ async def test_strict_window_retry_loops_inside_one_model_step(agent_world, monk
     assert generated[0]["prepared_request"] is counted[1]
 
 
+async def test_strict_window_preflight_bound_halts_closed(agent_world, monkeypatch):
+    """Exhausting the bounded rebuild loop stops before an uncounted submission."""
+    from tests.unit.test_litellm_text_bridge import strict_text_budget
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    for index in range(4):
+        result = await submit(world, thread.id, AgentRequest(
+            content=f"第{index}轮：保留素雅画风", request_key=f"bound-history-{index}",
+        ), model=ScriptedModel(AgentModelResponse(text=f"已记录第{index}轮。")))
+        assert result.status == "completed"
+    budget = strict_text_budget()
+    counted: list[object] = []
+    generated: list[dict[str, object]] = []
+    binding = text_transport.ResolvedAgentTextModel(
+        model_id="frozen", resolution={
+            "connection_revision_id": "r1", "text_context_budget": budget.model_dump(mode="json"),
+        }, text_model=None, native_options={},
+    )
+
+    async def preflight(self, request):
+        counted.append(request)
+        raise ValidationAppError("context limit", details={
+            "code": "DIRECTOR_TOKEN_CONTEXT_LIMIT", "generation_submitted": False,
+        })
+
+    async def generate(self, **kwargs):
+        generated.append(kwargs)
+        return AgentModelResponse(text="must not submit")
+
+    async def resolve(_session, *, project):
+        return binding
+
+    monkeypatch.setattr(text_admission, "resolve_agent_text_model", resolve)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "preflight_context", preflight)
+    monkeypatch.setattr(text_admission.ResolvedAgentTextModel, "generate", generate)
+    accepted = await accept_turn(
+        world, thread.id, AgentRequest(content="继续当前方案", request_key="preflight-bound"),
+        model=binding,
+    )
+    result = await execute(world, accepted, model=binding)
+    assert result.status == "failed" and result.stop_reason == "context_limit"
+    assert len(counted) == 4 and not generated
+    assert len({request.wire_identity() for request in counted}) == 4
+    assert len(counted[3].payload.messages) < len(counted[0].payload.messages)
+
+
 async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, monkeypatch):
     """A counted rejection carries its measurement and jumps near a fitting omission.
 
@@ -219,11 +284,11 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
     """
     import httpx
     from app.config import Settings
-    from app.director.text_model import CapabilityTextModel
     from app.providers.contracts.text import text_request_hash
     from app.providers.litellm_adapter import LiteLLMModelAdapter
     from app.providers.litellm_gateway.model_catalog import litellm_logical_manifest
     from app.providers.registry import ModelRegistry
+    from app.providers.text_model import CapabilityTextModel
     from tests.unit.test_litellm_text_bridge import strict_text_budget
 
     world = agent_world
@@ -285,7 +350,7 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
     binding = text_transport.ResolvedAgentTextModel(
         model_id=manifest.id, resolution={
             "connection_revision_id": "r1", "text_context_budget": budget.model_dump(mode="json"),
-        }, text_model=CapabilityTextModel(registry), native_options={},
+        }, text_model=CapabilityTextModel(registry, model_id=manifest.id), native_options={},
     )
 
     async def resolve(_session, *, project):
@@ -308,14 +373,16 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
     # One measured rejection: the second count already omits both complete
     # history groups; linear probing would need one round per group.
     assert len(counted) == 2
-    assert _history_notice(counted[0])["omitted_groups"] == 0
-    assert _history_notice(counted[1])["omitted_groups"] == 2
-    # The history conversations are gone; only quoted memory notes remain.
-    assert all(
-        "素雅画风" not in (message.get("content") or "")
-        for message in counted[1]["messages"]
-        if message.get("role") != "system"
-    )
+    assert _history_notice(counted[0]) == {"omitted_groups": 0}
+    notice = _history_notice(counted[1])
+    assert notice["omitted_groups"] == 2
+    root = notice["directory"]["task_root"]
+    assert root["content"] == "第0条偏好原文：素雅画风"
+    assert [message["content"] for message in counted[1]["messages"]
+            if message["role"] != "system"] == ["继续当前方案"]
+    assert len([message for message in counted[1]["messages"]
+                if root["content"] in message["content"]]) == 1
+    assert "第1条偏好原文：素雅画风" not in json.dumps(counted[1], ensure_ascii=False)
     async with world.factory() as session:
         [call] = list(await session.scalars(select(DirectorInvocation).where(
             DirectorInvocation.turn_id == current_turn_id,
@@ -336,7 +403,9 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
         assert identity == submitted[0].wire_identity()
         assert len(identity) == 64 and all(c in "0123456789abcdef" for c in identity)
         context = turn.response_summary["context"]
-        assert all(context[key] == value for key, value in snapshot["context_projection"].items())
+        projection = dict(snapshot["context_projection"])
+        assert context["fitting"]["bucket_bytes"] == projection.pop("bucket_bytes")
+        assert {key: context[key] for key in projection} == projection
         submitted_prompt = {key: counted[-1][key] for key in ("messages", "tools")}
         def compact_bytes(value):
             return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
@@ -357,6 +426,7 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
 
 @pytest.mark.parametrize("outcome", [
     "fits_after_omission", "unknown_after_omission", "required", "exhausted", "unavailable",
+    "fits_after_facts", "unknown_after_facts", "facts_then_omission",
 ])
 async def test_token_window_refits_only_complete_history_and_records_the_actual_input(
     agent_world, monkeypatch, outcome,
@@ -366,11 +436,11 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
     import httpx
     from app.config import Settings
     from app.director.agent_harness import AgentHalt
-    from app.director.text_model import CapabilityTextModel
     from app.providers.contracts.text import text_request_hash
     from app.providers.litellm_adapter import LiteLLMModelAdapter
     from app.providers.litellm_gateway.model_catalog import litellm_logical_manifest
     from app.providers.registry import ModelRegistry
+    from app.providers.text_model import CapabilityTextModel
     from tests.unit.test_litellm_text_bridge import strict_text_budget
 
     world = agent_world
@@ -388,7 +458,30 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
     generated = []
     receipts = []
     current_turn_id = None
-    fits_after_omission = outcome in {"fits_after_omission", "unknown_after_omission"}
+    fits_after_omission = outcome in {
+        "fits_after_omission", "unknown_after_omission", "facts_then_omission",
+    }
+    fits_after_facts = outcome in {"fits_after_facts", "unknown_after_facts"}
+    accepted_by_counter = fits_after_omission or fits_after_facts
+    with_optional_facts = fits_after_facts or outcome == "facts_then_omission"
+    expected_counts = 3 if outcome == "facts_then_omission" else (
+        2 if accepted_by_counter or outcome == "exhausted" else 1
+    )
+    if with_optional_facts:
+        execution_inputs = world.service._context.execution_inputs
+
+        async def include_optional_draft(*args, **kwargs):
+            messages, sources = await execution_inputs(*args, **kwargs)
+            index = next(i for i, row in enumerate(messages)
+                         if row.role == "system" and '"recorded_facts"' in row.content)
+            payload = json.loads(messages[index].content)
+            payload["recorded_facts"]["pending_film_draft"] = {"draft": "可选草案" * 100}
+            messages[index] = messages[index].model_copy(update={
+                "content": json.dumps(payload, ensure_ascii=False),
+            })
+            return messages, sources
+
+        monkeypatch.setattr(world.service._context, "execution_inputs", include_optional_draft)
 
     async def handler(request):
         body = json.loads(request.content)
@@ -402,7 +495,7 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
             counted.append(body)
             if outcome == "unavailable":
                 code = "DIRECTOR_TOKEN_COUNT_UNAVAILABLE"
-            elif len(counted) == 1 or not fits_after_omission:
+            elif len(counted) < expected_counts or not accepted_by_counter:
                 code = "DIRECTOR_TOKEN_CONTEXT_LIMIT"
             else:
                 receipt = {
@@ -419,7 +512,7 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
         assert request.url.path.endswith("/chat/completions")
         generated.append(body)
         assert text_request_hash(body["model"], body) == receipts[-1]["request_hash"]
-        if outcome == "unknown_after_omission":
+        if outcome.startswith("unknown_after_"):
             raise httpx.ReadTimeout("synthetic lost generation response", request=request)
         return httpx.Response(200, json={
             "choices": [{"finish_reason": "stop", "message": {
@@ -442,7 +535,7 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
     binding = text_transport.ResolvedAgentTextModel(
         model_id=manifest.id, resolution={
             "connection_revision_id": "r1", "text_context_budget": budget.model_dump(mode="json"),
-        }, text_model=CapabilityTextModel(registry), native_options={},
+        }, text_model=CapabilityTextModel(registry, model_id=manifest.id), native_options={},
     )
 
     async def resolve(_session, *, project):
@@ -464,26 +557,53 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
     ), model=binding)
     current_turn_id = accepted.turn_id
     result = await execute(world, accepted, model=binding)
-    assert len(counted) == (2 if fits_after_omission or outcome == "exhausted" else 1)
-    if len(counted) == 2:
-        assert counted[0]["tools"] == counted[1]["tools"]
-        assert "discarded-original-sentinel" in json.dumps(counted[0], ensure_ascii=False)
-        assert all(
-            "discarded-original-sentinel" not in (message.get("content") or "")
-            for message in counted[1]["messages"] if message["role"] != "system"
-        )
-        required_prefix = [
-            message for message in counted[0]["messages"] if message["role"] == "system"
+    assert len(counted) == expected_counts
+    root_text = "discarded-original-sentinel；我偏好素雅画风"
+    if len(counted) > 1:
+        assert all(body["tools"] == counted[0]["tools"] for body in counted)
+        assert _history_notice(counted[0]) == {"omitted_groups": 0}
+        assert [message["content"] for message in counted[0]["messages"]
+                if message["role"] != "system"] == [
+            root_text, "discarded-answer-sentinel", "本轮只讨论现在的要求",
         ]
-        assert counted[1]["messages"][:len(required_prefix)] == required_prefix
+        if with_optional_facts:
+            assert _history_notice(counted[1]) == {"omitted_groups": 0}
+            assert [row for row in counted[1]["messages"] if row["role"] != "system"] == [
+                row for row in counted[0]["messages"] if row["role"] != "system"
+            ]
+            assert "pending_film_draft" in json.dumps(counted[0], ensure_ascii=False)
+            assert "pending_film_draft" not in json.dumps(counted[1], ensure_ascii=False)
+        if not fits_after_facts:
+            notice = _history_notice(counted[-1])
+            assert notice["omitted_groups"] == 1
+            assert notice["directory"]["task_root"]["content"] == root_text
+            assert [message["content"] for message in counted[-1]["messages"]
+                    if message["role"] != "system"] == ["本轮只讨论现在的要求"]
+            assert len([message for message in counted[-1]["messages"]
+                        if root_text in message["content"]]) == 1
+            assert "discarded-answer-sentinel" not in json.dumps(counted[-1], ensure_ascii=False)
+        required_prefix = [message for message in counted[0]["messages"]
+                           if message["role"] == "system"]
+        omitted_optional = {"director_ledger"}
+        if with_optional_facts:
+            omitted_optional.add("pending_film_draft")
+        actual_prefix = counted[-1]["messages"][:len(required_prefix)]
+        for original, refitted in zip(required_prefix, actual_prefix, strict=True):
+            if '"recorded_facts"' not in original["content"]:
+                assert refitted == original
+                continue
+            expected = json.loads(original["content"])
+            for name in omitted_optional:
+                expected["recorded_facts"].pop(name)
+            assert refitted["role"] == "system" and json.loads(refitted["content"]) == expected
         assert any("我偏好素雅画风" in message["content"] for message in required_prefix)
     async with world.factory() as session:
         calls = list(await session.scalars(select(DirectorInvocation).where(
             DirectorInvocation.turn_id == current_turn_id,
         )))
         turn = await session.get(DirectorTurn, current_turn_id)
-        if fits_after_omission:
-            if outcome == "fits_after_omission":
+        if accepted_by_counter:
+            if not outcome.startswith("unknown_after_"):
                 assert result.status == "completed" and result.memory_status == "updated"
             else:
                 assert result.transport_status == "unknown_submission"
@@ -496,19 +616,20 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
                 snapshot["context_projection"]["context_hash"] == hashlib.sha256(actual).hexdigest()
             )
             assert snapshot["context_projection"]["request_bytes"] == len(actual)
-            assert snapshot["context_projection"]["omitted_history_groups"] == 1
-            assert snapshot["context_projection"]["retained_history_groups"] == 0
+            projection = dict(snapshot["context_projection"])
+            assert projection["omitted_history_groups"] == int(fits_after_omission)
+            assert projection["retained_history_groups"] == int(fits_after_facts)
+            assert calls[0].model_resolution == turn.model_resolution
+            assert snapshot.get("optional_facts_refit", False) == with_optional_facts
             assert snapshot["context_budget"]["request_hash"] == receipts[0]["request_hash"]
             assert "original_request_json" not in snapshot
-            assert all(
-                "discarded-original-sentinel" not in message["content"]
-                for message in snapshot["messages"] if message["role"] != "system"
-            )
+            assert [(row["role"], row["content"]) for row in snapshot["messages"]] == [
+                (row["role"], row["content"]) for row in counted[-1]["messages"]
+            ]
             context = turn.response_summary["context"]
-            assert all(
-                context[key] == value for key, value in snapshot["context_projection"].items()
-            )
-            assert context["passes"][0]["compaction"]["boundary"] == 1
+            assert context["fitting"]["bucket_bytes"] == projection.pop("bucket_bytes")
+            assert {key: context[key] for key in projection} == projection
+            assert context["passes"][0]["compaction"]["boundary"] == int(fits_after_omission)
             original_input_hash = calls[0].input_hash
             original_snapshot = json.dumps(snapshot, sort_keys=True)
         else:
@@ -516,7 +637,7 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
             assert result.stop_reason == (
                 "DIRECTOR_TOKEN_COUNT_UNAVAILABLE" if outcome == "unavailable" else "context_limit"
             )
-    if fits_after_omission:
+    if accepted_by_counter:
         # Exercise the invocation read path with a recovered lease, before a
         # worker would finish its turn. Source/model checks and fingerprint
         # comparison remain real; no new preflight may be used for this call.
@@ -525,14 +646,14 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
 
         monkeypatch.setattr(world.service._context, "guard", recovered_guard)
         args, kwargs = initial_step[0]
-        if outcome == "unknown_after_omission":
+        if outcome.startswith("unknown_after_"):
             with pytest.raises(AgentHalt) as pending:
                 await model_step(*args, **kwargs)
             assert pending.value.reason == "unknown_submission"
         else:
             restored = await model_step(*args, **kwargs)
             assert json.loads(restored.text)["answer"] == "按已知偏好继续。"
-        assert len(counted) == 2 and len(generated) == 1
+        assert len(counted) == expected_counts and len(generated) == 1
         async with world.factory() as session:
             [saved] = list(await session.scalars(select(DirectorInvocation).where(
                 DirectorInvocation.turn_id == current_turn_id,
@@ -910,6 +1031,54 @@ async def test_soft_memory_survives_history_window_without_extra_calls_and_keeps
         )) == 1
 
 
+async def test_runtime_effect_is_persisted_and_counted_once_on_terminal_replay(
+    agent_world,
+):
+    from app.director.agent_leases import AgentLease
+    from app.director.director_telemetry import NO_ZERO_TOOL_COMPLETION_FAILED
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    request = AgentRequest(
+        content="整理古城灯会资料", request_key="effect-settlement", intent="create_goal",
+    )
+    model = ScriptedModel(AgentModelResponse(text="Goal recorded."))
+    before = NO_ZERO_TOOL_COMPLETION_FAILED._value.get()
+
+    result = await submit(world, thread.id, request, model=model)
+    assert result.status == "completed"
+    assert NO_ZERO_TOOL_COMPLETION_FAILED._value.get() == before + 1
+    async with world.factory() as session:
+        turn = await session.get(DirectorTurn, result.turn_id)
+        assert turn is not None
+        assert turn.response_summary["effect"]["no_zero_tool_completion"] == {
+            "passed": False,
+            "applicable": True,
+            "reason": "compared",
+            "evidence": {"calls": 0, "requires_tools": True},
+        }
+        effect = turn.response_summary["effect"]
+        assert set(effect) == {
+            "no_zero_tool_completion", "utilization_in_band", "schema_share_bounded",
+        }
+        assert all(
+            set(value) == {"passed", "applicable", "reason", "evidence"}
+            for value in effect.values()
+        )
+
+    replayed = await world.service._lifecycle.finish(
+        result.turn_id, AgentLease(), "failed", "duplicate terminal settlement",
+    )
+    assert replayed.turn_id == result.turn_id and replayed.status == "completed"
+    assert NO_ZERO_TOOL_COMPLETION_FAILED._value.get() == before + 1
+    _acceptance, request_replay = await replay(
+        world, thread.id, request, model=model,
+    )
+    assert request_replay.turn_id == result.turn_id and request_replay.status == "completed"
+    assert NO_ZERO_TOOL_COMPLETION_FAILED._value.get() == before + 1
+    assert len(model.calls) == 1
+
+
 async def test_history_retains_completed_turn_with_more_than_twelve_source_reads(agent_world):
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
@@ -1181,20 +1350,33 @@ async def test_soft_memory_requires_real_user_acceptance_not_silence(
         assert await session.scalar(select(func.count(NodeRun.id))) == 0
 
 
-async def test_soft_memory_version_change_fences_accepted_turn_before_model_call(agent_world):
+@pytest.mark.parametrize("thread_scope", ["shot", "project", "project-without-expected"])
+async def test_soft_memory_version_change_fences_accepted_turn_before_model_call(
+    agent_world, thread_scope,
+):
     world = agent_world
-    thread = await world.service.open_thread(AgentThreadCreate(
-        scope_type="shot", scope_entity_id=world.shot_id,
-    ))
-    await submit(world, thread.id, AgentRequest(
-        content="这个镜头采用克制构图", request_key="memory-shot",
-        expected_versions={f"shot:{world.shot_id}": 1},
+    thread = await world.service.open_thread(
+        AgentThreadCreate(scope_type="shot", scope_entity_id=world.shot_id)
+        if thread_scope == "shot" else AgentThreadCreate(),
+    )
+    ui_context = {"selected_refs": [{"kind": "shot", "id": world.shot_id}]}
+    remembered = await submit(world, thread.id, AgentRequest(
+        content="这个镜头采用克制构图", request_key="memory-shot", ui_context=ui_context,
+        expected_versions=(
+            {} if thread_scope == "project-without-expected" else {f"shot:{world.shot_id}": 1}
+        ),
     ), model=ScriptedModel(_memory_reply("记下构图偏好。", [
         _note("preference", "current_user", "这个镜头采用克制构图"),
     ])))
+    assert remembered.memory_status == "updated"
+    async with world.factory() as session:
+        message = await session.get(DirectorMessage, remembered.assistant_message_id)
+        [note] = message.metadata_json["conversation_memory"]["entries"]
+        assert note["stability"] == "scoped" and note["scope_type"] == "shot"
+        assert note["observed_versions"][f"shot:{world.shot_id}"] == 1
     next_model = ScriptedModel(AgentModelResponse(text="不应发送。"))
     accepted = await accept_turn(world, thread.id, AgentRequest(
-        content="继续", request_key="memory-version",
+        content="继续", request_key="memory-version", ui_context=ui_context,
     ), model=next_model)
     async with world.factory() as session:
         shot = await session.get(Shot, world.shot_id)
@@ -2976,15 +3158,16 @@ async def test_queued_revision_without_its_frozen_pending_basis_never_calls_text
     assert result.stop_reason == "context_stale" and not model.calls
 
 
+@pytest.mark.parametrize("use_methods", [False, True], ids=["direct", "composed"])
 async def test_long_pending_plan_can_be_read_and_revised_without_resending_it(
-    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch,
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch, use_methods: bool,
 ) -> None:
-    import json
     from hashlib import sha256
 
     from app.assets.models import ScriptDocument
     from app.director.business_flow_models import DirectorBusinessFlowInstance
     from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
+    from app.director.master_runs import MasterRunService
 
     world = agent_world
     paragraph = "The lantern lanterns illuminate the reflections below the bridge. "
@@ -3034,7 +3217,10 @@ async def test_long_pending_plan_can_be_read_and_revised_without_resending_it(
             self.calls.append(kwargs)
             messages = kwargs["messages"]
             assert paragraph * 2 not in str(messages)
-            tool_results = [item for item in messages if item.role == "tool"]
+            tool_results = {
+                item.tool_call_id: json.loads(item.content)
+                for item in messages if item.role == "tool"
+            }
             if not tool_results:
                 system = [
                     json.loads(item.content) for item in messages
@@ -3051,18 +3237,49 @@ async def test_long_pending_plan_can_be_read_and_revised_without_resending_it(
                         "base": base, "section": "clips", "episode_number": 1, "clip_ordinal": 0,
                     },
                 )])
-            receipt = json.loads(tool_results[-1].content)
+            receipt = tool_results["read-clip"]
             page = receipt["data"]
             assert receipt["ok"] and page["next_cursor"] is None
             [row] = page["items"]
             clip = json.loads(row["fragment"])
             assert clip["subtitle"] == "灯起"
+            subtitle = "灯照桥面。"
+            if use_methods:
+                if "prepare-clip-revision" not in tool_results:
+                    return AgentModelResponse(tool_calls=[AgentToolCall(
+                        call_id="prepare-clip-revision", name="creative_skill_run", arguments={
+                            "methods": [
+                                {
+                                    "skill_id": "plan-cut-delivery-v1",
+                                    "draft_outputs": {
+                                        "cut_outline": "不改变原片段顺序和时长。",
+                                        "subtitle_plan": "  灯照桥面。  ",
+                                    },
+                                },
+                                {
+                                    "skill_id": "plan-storyboard-coverage-v1",
+                                    "draft_inputs": {"scene_beats": "灯光亮起，镜头留在石桥。"},
+                                    "draft_outputs": {
+                                        "coverage_sequence": "保留现有石桥镜头。",
+                                        "continuity_checks": "不更换桥面素材。",
+                                    },
+                                },
+                            ],
+                        },
+                    )])
+                methods = tool_results["prepare-clip-revision"]
+                assert methods["ok"], methods
+                fields = {row["field"]: row["value"] for row in methods["data"]["outputs"]}
+                assert fields["cut_outline"] == "不改变原片段顺序和时长。"
+                assert fields["continuity_checks"] == "不更换桥面素材。"
+                # Only consume the normalized subtitle; none of the draft text grants Apply.
+                subtitle = fields["subtitle_plan"]
             return AgentModelResponse(tool_calls=[AgentToolCall(
                 call_id="revise-clip", name="project_delivery_plan_propose", arguments={
                     "revision": {"base": page["base"], "changes": [{
                         "kind": "replace_clip", "episode_number": 1, "clip_ordinal": 0,
                         "expected_hash": row["item_hash"],
-                        "clip": {**clip, "subtitle": "灯照桥面。"},
+                        "clip": {**clip, "subtitle": subtitle},
                     }]},
                 },
             )])
@@ -3077,16 +3294,43 @@ async def test_long_pending_plan_can_be_read_and_revised_without_resending_it(
         model=model,
     )
     assert revised.status == "completed" and revised.plan_id not in {None, draft.plan_id}
-    assert len(model.calls) == 2
+    assert len(model.calls) == (3 if use_methods else 2)
+    if use_methods:
+        methods = await world.service.read_skill_product(revised.turn_id, "prepare-clip-revision")
+        assert methods.product.skill_ids == ["plan-cut-delivery-v1", "plan-storyboard-coverage-v1"]
+        assert methods.product.observed_versions[f"project:{world.service.project_id}"] == 1
     async with world.factory() as session:
         run = await session.get(DirectorMasterRun, draft.master_run_id)
+        original = await session.get(DirectorMasterRunPlan, draft.plan_id)
         plan = await session.get(DirectorMasterRunPlan, revised.plan_id)
-        assert run is not None and run.current_plan_id is None and plan is not None
+        assert run is not None and run.status == "planning" and run.current_plan_id is None
+        assert plan is not None and original is not None and plan.plan_hash != original.plan_hash
+        original_item = await session.get(DirectorProposalItem, original.decision_ref)
+        proposed_item = await session.get(DirectorProposalItem, plan.decision_ref)
+        assert original_item is not None and original_item.status == "stale"
+        assert proposed_item is not None and proposed_item.status == "pending"
+        [before] = original.plan_data["complete_film"]["episodes"][0]["clips"]
+        assert before["subtitle"] == "灯起"
         episode = plan.plan_data["complete_film"]["episodes"][0]
         assert episode["story_markdown"] == script
-        assert episode["clips"][0]["subtitle"] == "灯照桥面。"
-        assert await session.scalar(select(func.count(DirectorBusinessFlowInstance.id))) == 0
-        assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+        assert episode["clips"] == [{**before, "subtitle": "灯照桥面。"}]
+        diff = plan.plan_data["film_revision"]
+        assert diff["base"]["plan_id"] == str(original.id)
+        [change] = diff["changes"]
+        assert (change["kind"], change["episode_number"], change["clip_ordinal"]) == (
+            "replace_clip", 1, 0,
+        )
+        assert json.loads(change["before"]["summary"]) == {"字幕": "灯起"}
+        assert json.loads(change["after"]["summary"]) == {"字幕": "灯照桥面。"}
+        project = await session.get(Project, world.service.project_id)
+        actor = await session.get(User, world.service.actor_id)
+        assert project is not None and actor is not None
+        planner = MasterRunService(session, actor=actor, project=project)
+        preview = await planner.complete_film_preview(plan)
+        assert preview is not None and preview.new_provider_calls == 0
+        assert preview.episodes[0].clips[0].subtitle == "灯照桥面。"
+        for model_type in (DirectorBusinessFlowInstance, NodeRun, ProviderOperation):
+            assert await session.scalar(select(func.count()).select_from(model_type)) == 0
 
 
 def test_agent_request_intent_contract_rejects_inconsistent_bindings() -> None:
@@ -3238,6 +3482,138 @@ async def test_composed_work_methods_persist_output_without_selected_styles(agen
     assert saved.product.observed_versions[f"project:{world.service.project_id}"] == 1
     assert len(saved.result_hash) == 64 and len(saved.product.output_hash) == 64
 
+
+@pytest.mark.parametrize(
+    "revoked", [False, True], ids=["live-source", "revoked-before-publication"],
+)
+async def test_skill_output_conflict_waits_without_proposing_or_producing(
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch, revoked: bool,
+) -> None:
+    from app.access.models import ProjectCreativeProfile
+    from app.director import admission_creative_facts
+    from app.director.business_flow_models import DirectorBusinessFlowInstance
+    from app.director.creative_capabilities.contracts import CreativeOutputField
+    from app.director.creative_capabilities.registry import build_skill_registry
+    from app.director.creative_capabilities.skill_library import BASELINE_SKILLS, WORK_METHODS
+    from app.director.master_run_models import DirectorMasterRunPlan
+    from app.director.proposal_bridge import ProposalBridge
+
+    world = agent_world
+    permissions = _selected_research_fixture(monkeypatch)
+    field = CreativeOutputField(field="subtitle_plan", description="冲突测试字幕")
+    methods = [
+        spec.model_copy(update={
+            "skill_version": str(index + 2),
+            "required_context": ["source_material"],
+            "input_contract": [],
+            "output_contract": [field],
+        })
+        for index, spec in enumerate(BASELINE_SKILLS[:2])
+    ]
+    fixture_registry = build_skill_registry([*BASELINE_SKILLS, *WORK_METHODS, *methods])
+    build_snapshot = admission_creative_facts.build_agent_skill_context
+    monkeypatch.setattr(
+        admission_creative_facts, "build_agent_skill_context",
+        lambda **kwargs: build_snapshot(**kwargs, registry=fixture_registry),
+    )
+    async with world.factory.begin() as session:
+        session.add(ProjectCreativeProfile(
+            project_id=world.service.project_id,
+            selected_skill_ids=[method.skill_key for method in methods],
+        ))
+    if revoked:
+        run_tool = ProposalBridge.tool_step
+
+        async def withdraw_before_publish(self, context, lease, call, step):
+            result = await run_tool(self, context, lease, call, step)
+            if call.name == "creative_skill_run":
+                permissions.allowed = False
+            return result
+
+        monkeypatch.setattr(ProposalBridge, "tool_step", withdraw_before_publish)
+
+    alternatives = ["桥头先听水声。", "桥头先听夜钟。"]
+    model = ScriptedModel(AgentModelResponse(tool_calls=[
+        AgentToolCall(call_id="conflicting-methods", name="creative_skill_run", arguments={
+            "methods": [
+                {"skill_id": spec.skill_key, "draft_outputs": {"subtitle_plan": f" {value} "}}
+                for spec, value in zip(methods, alternatives, strict=True)
+            ],
+        }),
+        AgentToolCall(
+            call_id="must-not-propose", name="project_delivery_plan_propose", arguments={},
+        ),
+    ]))
+    thread = await world.service.open_thread(AgentThreadCreate())
+    result = await submit(
+        world, thread.id, AgentRequest(
+            content="为石桥短片拟字幕", request_key="conflicting-methods", intent="create_goal",
+            research_ref=ResearchDiscussionRef(
+                result_id=uuid4(), revision_id=uuid4(), content_hash="a" * 64,
+            ),
+        ),
+        model=model,
+    )
+
+    async with world.factory() as session:
+        receipts = list(await session.scalars(
+            select(DirectorToolCall).where(DirectorToolCall.turn_id == result.turn_id)
+        ))
+        [receipt] = [row for row in receipts if row.call_id == "conflicting-methods"]
+        assert receipt.result["ok"] is False
+        assert receipt.result["data"] is None
+        error = receipt.result["error"]
+        assert error["code"] == "SkillOutputConflict"
+        assert error["retry_class"] == "none"
+        assert len(receipts) == 1, "the unopened user choice must stop subsequent tools"
+        evidence = error["details"]["conflict"]
+        saved_turn = await session.get(DirectorTurn, result.turn_id)
+        assert saved_turn is not None
+        frozen_context = saved_turn.intent_snapshot["skills"]["context_hash"]
+        assert evidence["source_context_hash"] == frozen_context
+        [origin] = saved_turn.response_summary["source_basis"]["origins"]
+        assert origin["kind"] == "research" and origin["turn_id"] == str(result.turn_id)
+        assert receipt.result["observed_versions"][f"project:{world.service.project_id}"] == 1
+        [conflict] = evidence["fields"]
+        assert conflict["field"] == "subtitle_plan"
+        assert [
+            (row["skill_id"], row["skill_version"], row["contract_hash"], row["value"])
+            for row in conflict["alternatives"]
+        ] == [
+            (spec.skill_key, spec.skill_version, spec.contract_hash, value)
+            for spec, value in zip(methods, alternatives, strict=True)
+        ]
+        for entity in (
+            DirectorProposal, DirectorProposalItem, DirectorMasterRunPlan,
+            DirectorBusinessFlowInstance, NodeRun, ProviderOperation,
+        ):
+            assert await session.scalar(select(func.count()).select_from(entity)) == 0
+
+    public = await world.service.read_tools(result.turn_id)
+    assert public["tools"][0]["error"]["details"] == {}
+    assert all(value not in str(public) for value in alternatives)
+    assert len(model.calls) == 1 and not result.proposal_ids and result.plan_id is None
+    visible = (await world.service.read_thread(thread.id))["messages"]
+    if revoked:
+        assert result.status == "stale" and result.assistant_message_id is None
+        assert all(value not in str(visible) for value in alternatives)
+    else:
+        assert result.status == "completed" and result.assistant_message_id is not None
+        answer = visible[-1]
+        assert answer["id"] == result.assistant_message_id
+        assert answer["question"] is not None and len(answer["question"].options) == 2
+        assert all(value in answer["content"] for value in alternatives)
+        follow = await submit(
+            world, thread.id, AgentRequest(
+                content=answer["question"].options[0], request_key="ordinary-skill-choice",
+                question_message_id=answer["id"], intent="conversation",
+            ),
+            model=ScriptedModel(AgentModelResponse(text="已记下草稿选择，继续讨论。")),
+        )
+        assert follow.status == "completed"
+        assert follow.master_run_id is None and follow.plan_id is None and not follow.proposal_ids
+
+
 async def test_project_turns_follow_verified_scope_and_never_copy_parent_notes(agent_world):
     world = agent_world
     project = await world.service.open_thread(AgentThreadCreate())
@@ -3330,12 +3706,17 @@ async def test_untrusted_memory_never_reactivates_old_text(agent_world, damage):
         record = dict(message.metadata_json["conversation_memory"])
         identity = record["entries"][0]["id"]
         if damage == "overflow":
-            record["suppressed"] = {f"{uuid4()}:{'0' * 64}": [[0, 1]] for _ in range(128)}
+            keys = [f"{uuid4()}:{'0' * 64}" for _ in range(128)]
+            # A consistent ordered record after its JSONB object keys have been reordered.
+            record["suppression_order"] = keys
+            record["suppressed"] = {key: [[0, 1]] for key in reversed(keys)}
         elif damage == "legacy":
             note = {k: v for k, v in record["entries"][0].items() if k not in {
-                "scope_type", "scope_entity_id", "source_thread_id", "independent_of_profile", "id",
+                "scope_type", "scope_entity_id", "source_thread_id", "independent_of_profile",
+                "stability", "id",
             }}
             record["entries"] = [dict(note, id=_hash(note))]
+            record.pop("suppression_order")
         message.metadata_json = {"conversation_memory": record}
         turn.response_summary = {**turn.response_summary, "memory_update": {
             **turn.response_summary["memory_update"], "record_hash": _hash(record),
@@ -3354,6 +3735,9 @@ async def test_untrusted_memory_never_reactivates_old_text(agent_world, damage):
             else:
                 saved = row.metadata_json["conversation_memory"]
                 assert saved["historical_update_restricted"] and len(saved["suppressed"]) == 128
+                assert saved["history_before"]
+                assert saved["suppression_order"][:-1] == keys[1:]
+                assert set(saved["suppressed"]) == set(saved["suppression_order"])
     model = ScriptedModel(AgentModelResponse(tool_calls=[
         AgentToolCall(name="history_search", call_id="search", arguments={"query": "红石桥"}),
         AgentToolCall(name="director_history_read", call_id="range", arguments={}),

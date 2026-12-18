@@ -16,6 +16,7 @@ from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_film import (
     CompleteFilmDraftGeneration,
     CompleteFilmGenerationFacts,
+    CompleteFilmNarrationGeneration,
     PlannedMediaSourceProof,
 )
 from app.director.agent_sources import freeze_media_context_sources, read_source_basis
@@ -101,8 +102,30 @@ async def _require_current_first_frame(
     generation = next((slot for slot in episode.generations if slot.key == key), None)
     if generation is None:
         raise planned_execution_expired()
-    if not isinstance(generation, CompleteFilmDraftGeneration) or generation.first_frame is None:
+    if not isinstance(generation, CompleteFilmDraftGeneration):
         return
+    paired = generation.last_frame is not None
+    if paired != (workbench.get("ui_mode_id") == "first_last_frame"):
+        raise planned_execution_expired()
+    if generation.first_frame is None:
+        return
+    if paired:
+        facts = plan.plan_data.get("generation_facts")
+        try:
+            approved = CompleteFilmGenerationFacts.model_validate(
+                facts.get(film_media_key(episode.episode_number, generation.key))
+                if isinstance(facts, dict) else None,
+            ).reference_scope
+        except ValidationError as exc:
+            raise planned_execution_expired() from exc
+        if (
+            approved is None or approved.last_frame is None
+            or approved.generation_key != generation.first_frame.generation_key
+            or approved.source != generation.first_frame.source
+            or approved.last_frame.shot_id != shot_id
+            or approved.last_frame.selection != generation.last_frame
+        ):
+            raise planned_execution_expired()
     if original := delivered_first_frame(
         delivered_film_input(plan.plan_data), episode_number=episode.episode_number,
         generation=generation,
@@ -115,7 +138,7 @@ async def _require_current_first_frame(
             shot_version < source_version or reference.artifact_id is None
             or reference.fingerprint is None or not matches_planned_first_frame(
                 workbench, artifact_id=reference.artifact_id, artifact_hash=reference.fingerprint,
-                mime_type=reference.mime_type,
+                mime_type=reference.mime_type, allow_saved_last_frame=paired,
             )
         ):
             raise planned_execution_expired()
@@ -166,7 +189,7 @@ async def _require_current_first_frame(
             workbench,
             artifact_id=reference.artifact_id,
             artifact_hash=reference.fingerprint,
-            mime_type=reference.mime_type,
+            mime_type=reference.mime_type, allow_saved_last_frame=paired,
         )
     ):
         raise planned_execution_expired()
@@ -193,9 +216,44 @@ async def _planned_media_source_proof(
     if source_basis.has_sources != bool(generation.context_sources):
         raise production_source_error()
     async def recheck() -> None:
-        if not source_basis.has_sources:
+        tail = generation.reference_scope.last_frame if generation.reference_scope else None
+        if not (source_basis.has_sources or generation.pinned_image_references or tail):
             return
         project = await session.get(Project, scope.project_id)
+        if tail is not None:
+            from app.production.film_frame_references import (
+                matches_film_last_frame,
+                require_frozen_film_last_frame,
+            )
+
+            workbench = run.input_snapshot.get("workbench_plan")
+            if (
+                project is None or run.input_snapshot.get("shot_id") != str(tail.shot_id)
+                or not matches_film_last_frame(workbench, tail)
+            ):
+                raise planned_execution_expired()
+            await require_frozen_film_last_frame(
+                session, project=project, actor_id=scope.actor_id, shot_id=tail.shot_id,
+                model_binding_id=generation.binding_id, expected=tail, egress=generation.egress,
+            )
+        if generation.pinned_image_references:
+            from app.production.film_image_references import (
+                matches_film_image_references,
+                require_frozen_film_image_references,
+            )
+
+            workbench = run.input_snapshot.get("workbench_plan")
+            if project is None or not isinstance(workbench, dict) or (
+                not matches_film_image_references(workbench, generation.pinned_image_references)
+                or workbench.get("egress") != generation.egress.model_dump(mode="json")
+            ):
+                raise planned_execution_expired()
+            await require_frozen_film_image_references(
+                session, project=project, actor_id=scope.actor_id,
+                expected=generation.pinned_image_references,
+            )
+        if not source_basis.has_sources:
+            return
         thread_id = await session.scalar(select(DirectorMasterRun.source_thread_id).where(
             DirectorMasterRun.id == scope.master_run_id,
             DirectorMasterRun.project_id == scope.project_id,
@@ -313,13 +371,13 @@ async def require_planned_node_run(
         await require_planned_render_sources(
             session, run, scope=scope, plan=plan, episode_number=episode_number,
         )
-        from app.production.film_voice import PlannedVoiceSelection, require_film_voice
+        from app.production.film_voice import read_film_voice_selection, require_film_voice
 
         raw_voices = snapshot.get("voice_selections", [])
         if not isinstance(raw_voices, list):
             raise planned_execution_expired()
         for raw_voice in raw_voices:
-            voice = PlannedVoiceSelection.model_validate(raw_voice)
+            voice = read_film_voice_selection(raw_voice)
             receipt = await session.scalar(select(
                 DirectorBusinessFlowStepAttempt.receipt_ref,
             ).where(
@@ -343,7 +401,10 @@ async def require_planned_node_run(
         if snapshot.get("node_key") == "voice":
             from app.contracts.production_film import CompleteFilmDraftGeneration
             from app.director.complete_film_plan import CompleteFilmPlanInput, film_media_key
-            from app.production.film_voice import preview_film_voice
+            from app.production.film_voice import (
+                preview_film_voice,
+                require_film_narration_dispatch,
+            )
 
             film = CompleteFilmPlanInput.model_validate(plan.plan_data.get("complete_film"))
             number = attempt.input_snapshot.get("episode_number")
@@ -351,11 +412,27 @@ async def require_planned_node_run(
             generation = next((command for episode in film.episodes
                                if episode.episode_number == number
                                for command in episode.generations if command.key == key), None)
+            project = await session.get(Project, scope.project_id)
+            if isinstance(generation, CompleteFilmNarrationGeneration):
+                receipt = attempt.receipt_ref
+                if project is None or not isinstance(receipt, dict):
+                    raise planned_execution_expired()
+                proof = await _planned_media_source_proof(
+                    session, run=run, scope=scope, plan=plan, attempt=attempt,
+                )
+                await require_film_narration_dispatch(
+                    session, project=project, run=run, generation=generation,
+                    facts=proof.generation, story=story, receipt=receipt,
+                )
+                await proof.recheck()
+                return proof
+            raw_shot = snapshot.get("shot_id")
+            if not isinstance(raw_shot, str) or "narration_target" in snapshot:
+                raise planned_execution_expired()
             shot = await session.scalar(select(Shot).where(
                 Shot.project_id == scope.project_id,
-                Shot.id == UUID(str(snapshot.get("shot_id"))),
+                Shot.id == UUID(raw_shot),
             ).with_for_update(read=True))
-            project = await session.get(Project, scope.project_id)
             if (
                 not isinstance(generation, CompleteFilmDraftGeneration)
                 or generation.execution.stage != "voice" or shot is None or project is None
@@ -436,12 +513,12 @@ async def require_planned_node_run(
             .execution_options(populate_existing=True)
         )
         live = {row.command_key: row for row in evidence}
-        for proof, raw in proofs:
-            row = live.get(proof.execution.command_key)
+        for selection, raw in proofs:
+            row = live.get(selection.execution.command_key)
             if (
                 row is None
-                or row.plan_id != proof.execution.plan_id
-                or row.control_epoch != proof.execution.control_epoch
+                or row.plan_id != selection.execution.plan_id
+                or row.control_epoch != selection.execution.control_epoch
                 or (row.receipt_ref or {}).get("technical_selection") != raw
             ):
                 raise planned_execution_expired()

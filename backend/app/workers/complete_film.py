@@ -29,7 +29,11 @@ from app.contracts.production_film import (
     CompleteFilmGeneration,
     CompleteFilmGenerationFacts,
     CompleteFilmGenerationInput,
+    CompleteFilmNarrationApproval,
+    CompleteFilmNarrationGeneration,
+    CompleteFilmSavedLastFrameProof,
 )
+from app.director.agent_source_basis import read_source_basis
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.complete_film_inputs import (
     require_complete_film_episode_input,
@@ -40,6 +44,7 @@ from app.director.complete_film_plan import (
     CompleteFilmPlanInput,
     FilmStoryState,
     film_media_key,
+    film_narration_approval,
     film_story_document,
     film_story_receipt_matches,
     freeze_timeline,
@@ -55,6 +60,11 @@ from app.director.delivered_film import (
     delivered_render_media,
     retained_film_deliveries,
 )
+from app.director.film_expression_receipts import (
+    record_film_expressions,
+    require_film_expression_receipt,
+)
+from app.director.film_expressions import read_film_expression_plan, require_film_expression_sources
 from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.planned_dispatch import require_planned_execution
 from app.director.proposal_commands import (
@@ -83,16 +93,22 @@ from app.production.application.events import (
     append_production_notice,
 )
 from app.production.application.run_facts import ProductionRunFacts
+from app.production.film_frame_references import matches_film_last_frame
 from app.production.film_port import (
     FilmProduction,
     require_delivered_first_frame,
     require_film_first_frame,
 )
 from app.production.film_voice import (
+    FilmVoiceSelection,
+    PlannedNarrationSelection,
     PlannedVoiceSelection,
+    observe_film_narration,
     observe_film_voice,
+    queue_film_narration,
     queue_film_voice,
     require_film_voice,
+    resolve_film_narration_target,
 )
 from app.production.final_film import (
     get_final_film_status,
@@ -107,6 +123,12 @@ from app.production.planned_selection import (
 )
 from app.production.series_delivery import verify_delivery_target
 from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.production_source_evidence import PLAN_SOURCE_BASIS
+from app.shared.story_expression import (
+    FILM_EXPRESSION_PLAN,
+    FILM_EXPRESSION_PROOF,
+    FilmExpressionPlan,
+)
 from app.workbench.shot_service import ShotDesignService
 from app.workers.render_context import freeze_planned_render_context
 
@@ -215,7 +237,8 @@ async def _apply_story(
     actor: User,
     project: Project,
     film: CompleteFilmPlanInput,
-    command_key: str,
+    scope: PlannedExecution,
+    expressions: FilmExpressionPlan | None,
 ) -> dict[str, object]:
     story_markdown = film.combined_story
     episodes = (
@@ -241,7 +264,7 @@ async def _apply_story(
             brief="",
             filename="approved-film.md",
             draft_text=story_markdown,
-            idempotency_key=command_key,
+            idempotency_key=scope.command_key,
         )
         if any(
             item.command
@@ -265,13 +288,13 @@ async def _apply_story(
         )
         if result.failed or result.accepted != [decision.item_id for decision in decisions]:
             raise _stale("方案剧本未完整采用")
-        script_id = await session.scalar(
-            select(ScriptDocument.id).where(
+        script = await session.scalar(
+            select(ScriptDocument).where(
                 ScriptDocument.project_id == project.id,
                 ScriptDocument.content_hash == sha256(story_markdown.encode()).hexdigest(),
             )
         )
-        if script_id is None:
+        if script is None:
             raise _stale("无法确认采用后的剧本和分集")
         created = dict(
             (
@@ -292,8 +315,12 @@ async def _apply_story(
                 session,
                 project_id=project.id,
                 episode_id=created[item.episode_number],
-                script_id=script_id,
+                script_id=script.id,
             )
+            if expressions is not None and (proof := await record_film_expressions(
+                session, scope=scope, document=script, frozen=expressions, story=receipt,
+            )):
+                receipt[FILM_EXPRESSION_PROOF] = proof.model_dump(mode="json")
             evidence[str(item.episode_number)] = {
                 **receipt,
                 "episode_draft_hash": sha256(item.story_markdown.encode()).hexdigest(),
@@ -495,7 +522,9 @@ async def _apply_story_updates(
             image = after.image_prompt if after.image_prompt != previous.image_prompt else None
             video = after.video_prompt if after.video_prompt != previous.video_prompt else None
             if image is not None or video is not None:
-                await ShotDesignService(session).update_shot_design(
+                await ShotDesignService(
+                    session, save_effects_factory=DirectorTurnService,
+                ).update_shot_design(
                     project_id=project.id, shot_id=update.before.entity_id, actor=actor,
                     expected_version=current_state.member.version,
                     image_prompt=image, video_prompt=video,
@@ -601,6 +630,11 @@ async def _generate_media(
     expires_at = accepted_at.replace(tzinfo=accepted_at.tzinfo or UTC) + timedelta(hours=1)
     if expires_at <= datetime.now(UTC):
         raise _stale("本次生成授权已过期，请重新核对方案。")
+    if isinstance(generation, CompleteFilmNarrationGeneration):
+        return await queue_film_narration(
+            session, project=project, scope=scope, generation=generation,
+            facts=CompleteFilmGenerationFacts.model_validate(generation_facts), story=story,
+        )
     if isinstance(generation, CompleteFilmDraftGeneration) and isinstance(
         generation.execution, CompleteFilmDraftVoiceExecution,
     ):
@@ -684,7 +718,31 @@ async def _adopt_media(
     accepted: dict[str, object],
     first_frame_receipt: dict[str, object] | None,
     original_frame: DeliveredFirstFrameBinding | None,
+    narration_scope: CompleteFilmNarrationApproval | None = None,
+    last_frame: CompleteFilmSavedLastFrameProof | None = None,
 ) -> dict[str, object] | None:
+    if isinstance(generation, CompleteFilmNarrationGeneration):
+        if narration_scope is None:
+            raise _stale("独立旁白缺少已批准的段落和区间。")
+        target = await resolve_film_narration_target(
+            session, project_id=scope.project_id, story=story, approval=narration_scope,
+        )
+        if (
+            accepted.get("stage") != "voice" or "shot_id" in accepted
+            or accepted.get("narration_target") != target.model_dump(mode="json")
+        ):
+            raise _stale("旁白回执与已批准的段落身份不一致。")
+        narrated = await observe_film_narration(
+            session, scope=scope, origin=PlannedExecution.model_validate(accepted["execution"]),
+            node_run_id=UUID(str(accepted["node_run_id"])), target=target,
+        )
+        if narrated is None:
+            return None
+        return {
+            "node_run_id": str(narrated.candidate_node_run_id),
+            "artifact_id": str(narrated.artifact_id), "artifact_hash": narrated.artifact_hash,
+            "voice_selection": narrated.model_dump(mode="json"),
+        }
     expected_id = _generation_target(generation, story)
     if (
         isinstance(generation, CompleteFilmGeneration)
@@ -739,10 +797,11 @@ async def _adopt_media(
                 workbench,
                 artifact_id=reference.artifact_id,
                 artifact_hash=reference.fingerprint,
-                mime_type=reference.mime_type,
+                mime_type=reference.mime_type, allow_saved_last_frame=last_frame is not None,
             )
+            or last_frame is not None and not matches_film_last_frame(workbench, last_frame)
         ):
-            raise _stale("原视频任务没有使用批准的那张首帧")
+            raise _stale("原视频任务没有使用已批准的首帧和适用的尾帧")
     if (
         expected_id is None
         or expected_version is None
@@ -801,7 +860,7 @@ async def _resolve_generated_clips(
     project_id: UUID,
     frozen: dict[str, object],
     adopted: dict[str, PlannedTechnicalSelection],
-    voices: dict[str, PlannedVoiceSelection],
+    voices: dict[str, FilmVoiceSelection],
 ) -> dict[str, object]:
     if not adopted and not voices:
         return frozen
@@ -834,12 +893,23 @@ async def _resolve_generated_clips(
                 raise _stale("新配音缺少可核对的实际时长。")
             voice_duration = float(audio_artifact.duration_seconds)
             clip_duration = float(str(clip["duration_seconds"]))
+            if isinstance(voice, PlannedNarrationSelection):
+                narration_scope = voice.narration_target.approval
+                subtitle = clip.get("subtitle")
+                if (
+                    clip["id"] != f"film-clip-{narration_scope.clip_ordinal}"
+                    or clip_duration != narration_scope.clip_duration_seconds
+                    or not isinstance(subtitle, str)
+                    or sha256(subtitle.encode("utf-8")).hexdigest() != narration_scope.text_hash
+                ):
+                    raise _stale("旁白音轨不属于本集批准的片段和字幕。")
             if voice_duration > clip_duration + 0.001:
                 raise ValidationAppError(
                     "生成的配音长于本段画面，请调整片段时长后重新确认剪辑。",
                     details={
                         "code": "COMPLETE_FILM_VOICE_DURATION_MISMATCH",
-                        "shot_id": str(voice.shot_id),
+                        **({"shot_id": str(voice.shot_id)}
+                           if isinstance(voice, PlannedVoiceSelection) else {}),
                         "voice_duration_seconds": voice_duration,
                         "clip_duration_seconds": clip_duration,
                     },
@@ -989,7 +1059,7 @@ async def _queue_export(
     story: dict[str, object],
     title: str,
     technical_selections: tuple[PlannedTechnicalSelection, ...],
-    voice_selections: tuple[PlannedVoiceSelection, ...],
+    voice_selections: tuple[FilmVoiceSelection, ...],
 ) -> dict[str, object]:
     edit = await _load_saved_edit(session, scope.project_id, saved)
     render_context = await freeze_planned_render_context(
@@ -1023,7 +1093,7 @@ async def _queue_export(
             project_id=scope.project_id, evidence=original_media.original,
         )
         audio_ids = {str(binding.artifact_id) for binding in original_media.bindings.values()
-                     if binding.source_kind == "shot_voice"}
+                     if binding.source_kind in {"shot_voice", "episode_narration"}}
         render_run.input_snapshot = {
             **render_run.input_snapshot,
             "delivered_voice_selections": [item for item in original.voice_selections
@@ -1126,6 +1196,11 @@ async def execute_complete_film_step(
     if step_key == "apply_story":
         if episode_number is not None or generation_key is not None:
             raise _invalid("剧本方案必须按作品一次采用")
+        expressions = read_film_expression_plan(plan.plan_data, film)
+        if expressions is not None and (
+            film.story_updates or film.story_additions or "prior_story" in receipts
+        ):
+            raise _invalid("旧稿和局部改稿不能凭新计划继承逐点证据。")
         if film.story_updates or film.story_additions:
             story_before = plan.plan_data.get("story_before")
             if not isinstance(story_before, dict) or "prior_story" in receipts:
@@ -1148,12 +1223,13 @@ async def execute_complete_film_step(
                 ):
                     raise _stale("此方案剧本与原采用回执不一致")
             return previous_story
+        if expressions is not None:
+            await require_film_expression_sources(
+                session, project=project, actor=actor, frozen=expressions,
+                sources=read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS)),
+            )
         return await _apply_story(
-            session,
-            actor=actor,
-            project=project,
-            film=film,
-            command_key=command_key,
+            session, actor=actor, project=project, film=film, scope=scope, expressions=expressions,
         )
     episode = next((item for item in film.episodes if item.episode_number == episode_number), None)
     if episode is None:
@@ -1166,6 +1242,11 @@ async def execute_complete_film_step(
     ):
         raise _stale("本集步骤与剧本采用回执不一致")
     await require_complete_film_episode_input(session, plan=plan, story=story)
+    if FILM_EXPRESSION_PLAN in plan.plan_data:
+        require_film_expression_receipt(
+            story, FilmExpressionPlan.model_validate(plan.plan_data[FILM_EXPRESSION_PLAN]),
+            plan_id=plan.id, plan_revision=plan.revision, plan_hash=plan.plan_hash,
+        )
     if step_key in {"generate_media", "adopt_media"}:
         generation = next(
             (item for item in episode.generations if item.key == generation_key), None
@@ -1182,8 +1263,12 @@ async def execute_complete_film_step(
             delivered_film_input(plan.plan_data), episode_number=episode.episode_number,
             generation=generation,
         ) if isinstance(generation, CompleteFilmDraftGeneration) else None
+        facts = plan.plan_data.get("generation_facts")
+        generation_facts = (
+            facts.get(film_media_key(episode.episode_number, generation.key))
+            if isinstance(facts, dict) else None
+        )
         if step_key == "generate_media":
-            facts = plan.plan_data.get("generation_facts")
             if not isinstance(facts, dict):
                 raise _invalid("方案缺少已批准的生成事实")
             return await _generate_media(
@@ -1193,11 +1278,17 @@ async def execute_complete_film_step(
                 plan=plan,
                 scope=scope,
                 generation=generation,
-                generation_facts=facts.get(film_media_key(episode.episode_number, generation.key)),
+                generation_facts=generation_facts,
                 story=story,
                 first_frame_receipt=first_frame_receipt,
                 original_frame=original_frame,
             )
+        last_frame = None
+        if isinstance(generation, CompleteFilmDraftGeneration) and generation.last_frame:
+            reference = CompleteFilmGenerationFacts.model_validate(generation_facts).reference_scope
+            last_frame = reference.last_frame if reference is not None else None
+            if last_frame is None or last_frame.selection != generation.last_frame:
+                raise _stale("视频没有已批准的尾帧保存版本")
         return await _adopt_media(
             session,
             scope=scope,
@@ -1206,6 +1297,9 @@ async def execute_complete_film_step(
             accepted=_prior(receipts, "generate_media"),
             first_frame_receipt=first_frame_receipt,
             original_frame=original_frame,
+            narration_scope=film_narration_approval(episode, generation)
+            if isinstance(generation, CompleteFilmNarrationGeneration) else None,
+            last_frame=last_frame,
         )
     if generation_key is not None:
         raise _invalid("分集剪辑与交付步骤不能绑定单镜生成槽")
@@ -1215,10 +1309,21 @@ async def execute_complete_film_step(
             delivered_render_media(plan.plan_data, episode.episode_number),
         )
         adopted: dict[str, PlannedTechnicalSelection] = {}
-        voices: dict[str, PlannedVoiceSelection] = {}
+        voices: dict[str, FilmVoiceSelection] = {}
         shot_versions = dict(cast(dict[str, int], story["shot_versions"]))
         for item in episode.generations:
             receipt = _prior(receipts, f"adopt_media:{item.key}")
+            if isinstance(item, CompleteFilmNarrationGeneration):
+                narration = PlannedNarrationSelection.model_validate(receipt.get("voice_selection"))
+                current = await resolve_film_narration_target(
+                    session, project_id=project.id, story=story,
+                    approval=film_narration_approval(episode, item),
+                )
+                if not scope.same_run(narration.execution) or narration.narration_target != current:
+                    raise _stale("旁白采用回执不属于此集批准的剧本与段落。")
+                await require_film_voice(session, narration)
+                voices[item.key] = narration
+                continue
             if item.execution.stage == "voice":
                 voice = PlannedVoiceSelection.model_validate(receipt.get("voice_selection"))
                 if (
@@ -1310,4 +1415,6 @@ def _generation_target(
 ) -> str | None:
     if isinstance(generation, CompleteFilmGeneration):
         return str(generation.shot_id)
-    return cast(dict[str, str], story["shot_slots"]).get(generation.draft_shot.slot)
+    if isinstance(generation, CompleteFilmDraftGeneration):
+        return cast(dict[str, str], story["shot_slots"]).get(generation.draft_shot.slot)
+    return None

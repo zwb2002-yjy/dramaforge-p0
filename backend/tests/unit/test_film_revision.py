@@ -8,6 +8,7 @@ from app.director.film_revision import (
     FilmPlanSectionInput,
     FilmRevisionBase,
     FilmRevisionInput,
+    delivered_revision_impacts,
     read_film_plan_section,
     revise_film_plan,
 )
@@ -164,6 +165,62 @@ async def test_approved_story_updates_write_only_changed_fields_and_preserve_ori
     assert {getattr(ref, "plan_id", None) for ref in refs} == {
         first.id, prompt.id, body.id, reverted.id, restored.id,
     }
+
+
+@pytest.mark.parametrize("scope", ["caption", "local_fixed_version", "two_fixed_versions"])
+def test_delivered_impact_tracks_exact_frame_and_audio_sources(base, scope):
+    base = base.model_copy(update={"kind": "delivered"})
+    asset_id = uuid4()
+
+    def member():
+        return {"kind": "asset_version", "asset_id": asset_id,
+                "asset_version_id": uuid4(), "asset_version_reference_id": uuid4()}
+
+    old_image, new_image, voice = member(), member(), member()
+    original = CompleteFilmPlanInput.model_validate({
+        "title": "桥灯", "episodes": [
+            {"title": f"桥灯{number}", "episode_number": number, "story_markdown": "桥灯映水。",
+             "clips": [{"source": old_image, "audio_source": voice,
+                        "duration_seconds": 3, "subtitle": "乔灯映水。"}]}
+            for number in (1, 2)
+        ],
+    })
+    changed_numbers = [1, 2] if scope == "two_fixed_versions" else [2]
+    changes = []
+    for number in changed_numbers:
+        page = read_film_plan_section(original, request=FilmPlanSectionInput(
+            base=base, section="clips", episode_number=number, clip_ordinal=0,
+        ))
+        [item] = page.items
+        clip = json.loads(item.fragment)
+        if scope == "caption":
+            clip["subtitle"] = "桥灯映水。"
+        else:
+            clip["source"] = new_image
+        changes.append({"kind": "replace_clip", "episode_number": number, "clip_ordinal": 0,
+                        "expected_hash": item.item_hash, "clip": clip})
+    revised, _, affected, preserved = revise_film_plan(
+        original, FilmRevisionInput.model_validate({"base": base, "changes": changes}),
+    )
+    assert all(keys == [] for keys in affected.values())
+    assert preserved == ([] if len(changed_numbers) == 2 else [1])
+    impacts = delivered_revision_impacts(
+        original, revised, story_changes=set(), retained_deliveries=set(preserved),
+        retained_edits=set(preserved), provider_calls={},
+    )
+    for impact in impacts:
+        changed = impact.episode_number in changed_numbers
+        assert impact.story == impact.audio == "retain"
+        assert impact.caption_only is (scope == "caption" and changed)
+        assert impact.visuals == ("review" if changed and scope != "caption" else "retain")
+        assert impact.subtitles == ("redo" if changed and scope == "caption" else "retain")
+        assert impact.export == impact.editing == ("redo" if changed else "retain")
+        assert impact.new_provider_calls == 0
+        original_clip = original.episodes[impact.episode_number - 1].clips[0]
+        actual_clip = revised.episodes[impact.episode_number - 1].clips[0]
+        assert actual_clip.audio_source == original_clip.audio_source
+        if not changed:
+            assert actual_clip == original_clip
 
 
 @pytest.fixture

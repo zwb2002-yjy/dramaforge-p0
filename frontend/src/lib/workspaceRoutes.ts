@@ -32,6 +32,7 @@ export type ProjectSearch = SettingsSearch & {
   reviewKind?: string;
   repairRequestId?: string;
   repairStepId?: string;
+  frameTimeMs?: string;
 };
 
 function oneOf<const Values extends readonly string[]>(
@@ -74,6 +75,7 @@ export function readProjectSearch(raw: Record<string, unknown>): ProjectSearch {
     "reviewKind",
     "repairRequestId",
     "repairStepId",
+    "frameTimeMs",
   ] as const) {
     // An invalid explicit review target must not silently select a Formal artifact.
     if (raw[key] !== undefined) search[key] = typeof raw[key] === "string" ? raw[key] : "";

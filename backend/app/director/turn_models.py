@@ -114,6 +114,10 @@ class DirectorTurn(Base):
             ondelete="NO ACTION", name="fk_director_turn_flow_attempt",
             deferrable=True, initially="DEFERRED",
         ),
+        ForeignKeyConstraint(
+            ["task_root_message_id"], ["director_messages.id"],
+            ondelete="SET NULL", name="fk_director_turn_task_root_message", use_alter=True,
+        ),
         CheckConstraint("turn_kind IN ('agent','workflow')", name="ck_director_turn_kind"),
         CheckConstraint(
             "business_flow_step_attempt_id IS NULL OR "
@@ -163,6 +167,7 @@ class DirectorTurn(Base):
         String(16), nullable=False, default="workflow", server_default="workflow"
     )
     origin_agent_turn_id: Mapped[UUID | None] = mapped_column(nullable=True)
+    task_root_message_id: Mapped[UUID | None] = mapped_column(nullable=True)
     agent_control_epoch: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )

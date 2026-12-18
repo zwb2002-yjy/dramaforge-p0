@@ -30,11 +30,27 @@ from app.contracts.production_film import (
     CompleteFilmGeneration,
     CompleteFilmGenerationFacts,
     CompleteFilmGenerationInput,
+    CompleteFilmNarrationApproval,
+    CompleteFilmNarrationGeneration,
+    CompleteFilmSavedLastFrameProof,
     FilmMediaDisplay,
     FilmShotTarget,
 )
 from app.contracts.shot_reference import ShotReferenceIntent
 from app.execution.models import Artifact, NodeRun
+from app.production.film_frame_references import (
+    film_last_frame_intent,
+    film_pair_egress_preview,
+    freeze_film_last_frame,
+    matches_film_last_frame,
+    require_frozen_film_last_frame,
+)
+from app.production.film_image_references import (
+    film_image_reference_intents,
+    freeze_film_image_references,
+    matches_film_image_references,
+    require_frozen_film_image_references,
+)
 from app.production.planned_selection import (
     PlannedTechnicalSelection,
     matches_planned_first_frame,
@@ -153,6 +169,7 @@ async def _freeze_draft_generation(
     session: AsyncSession,
     *,
     project: Project,
+    actor_id: UUID,
     generation: CompleteFilmDraftGeneration,
     known_shot_id: UUID | None,
 ) -> CompleteFilmGenerationFacts:
@@ -163,8 +180,9 @@ async def _freeze_draft_generation(
     )
     from app.providers.capabilities import Capability
     from app.providers.catalog_models import ModelCatalogEntry
-    from app.providers.compile_preview import preview_compile
+    from app.providers.compile_preview import PreviewReference, preview_compile
     from app.providers.intents import (
+        ArtifactReferenceIntent,
         ImageGenerationIntent,
         ModelSelectionIntent,
         VideoGenerationIntentV1,
@@ -182,13 +200,23 @@ async def _freeze_draft_generation(
         raise ValidationAppError("配音须使用已批准的语音执行入口。")
     video = isinstance(body, CompleteFilmDraftExecution)
     first_frame = generation.first_frame
+    last_frame = (
+        await freeze_film_last_frame(
+            session, project=project, actor_id=actor_id, shot_id=known_shot_id,
+            selection=generation.last_frame,
+        ) if generation.last_frame is not None else None
+    )
     duration = (
         body.output.duration_seconds if isinstance(body, CompleteFilmDraftExecution) else None
     )
     model = await ExecutionModelResolver(session).resolve(
         project=project,
         capability=(
-            Capability.VIDEO_IMAGE_TO_VIDEO
+            Capability.VIDEO_REFERENCE_TO_VIDEO
+            if body.mode_id == "omni_reference"
+            else Capability.VIDEO_FIRST_LAST_FRAME
+            if body.mode_id == "first_last_frame"
+            else Capability.VIDEO_IMAGE_TO_VIDEO
             if first_frame
             else Capability.VIDEO_TEXT_TO_VIDEO
             if video
@@ -205,12 +233,20 @@ async def _freeze_draft_generation(
         if model.catalog_entry_id
         else None
     )
-    egress = await media_egress_preview(
-        session,
-        project=project,
-        binding_id=body.requested_binding_id,
-        purpose="video_generation" if video else "image_generation",
-        lock=True,
+    static_images = await freeze_film_image_references(
+        session, project=project, actor_id=actor_id, inputs=generation.image_references or (),
+    )
+    egress = (
+        await film_pair_egress_preview(
+            session, project=project, binding_id=body.requested_binding_id, tail=last_frame,
+        ) if last_frame is not None else await media_egress_preview(
+            session,
+            project=project,
+            binding_id=body.requested_binding_id,
+            purpose="video_generation" if video else "image_generation",
+            artifact_ids=[image.artifact_id for image in static_images],
+            lock=True,
+        )
     )
     if (
         entry is None
@@ -227,10 +263,26 @@ async def _freeze_draft_generation(
             details={
                 "code": egress.blockers[0]
                 if egress.blockers
-                else "COMPLETE_FILM_DRAFT_MODEL_UNAVAILABLE"
+                else (
+                    (model.reason if static_images or last_frame is not None else None)
+                    or "COMPLETE_FILM_DRAFT_MODEL_UNAVAILABLE"
+                )
             },
         )
     manifest = ModelCapabilityManifest.model_validate(entry.capability_manifest_json)
+    if static_images:
+        from app.providers.reference_delivery import runtime_reference_transport
+        from app.providers.registry import get_plugin
+
+        plugin = get_plugin(manifest.provider_type, manifest.protocol_profile)
+        if (
+            not plugin.implemented or plugin.compiler_factory is None
+            or runtime_reference_transport(plugin.compiler_factory()[1], manifest) != "bytes"
+        ):
+            raise ValidationAppError(
+                "完整方案的固定多参考目前只接受现有字节传输合同，不签发新的公开图片链接。",
+                details={"code": "COMPLETE_FILM_REFERENCE_TRANSPORT_UNSUPPORTED"},
+            )
     options = body.output.model_dump(mode="json", exclude_none=True)
     unsupported = set(options) - implemented_workbench_options(manifest)
     unsupported -= {"aspect_ratio", "duration_seconds"}
@@ -258,6 +310,9 @@ async def _freeze_draft_generation(
             manifest=manifest,
             model=model,
             egress=egress,
+            last_frame=last_frame,
+            draft_video=body if isinstance(body, CompleteFilmDraftExecution) else None,
+            prompt=prompt,
         )
         return CompleteFilmGenerationFacts(
             model_id=model.resolved_model_id,
@@ -273,7 +328,7 @@ async def _freeze_draft_generation(
             egress=egress.model_copy(
                 update={
                     "payload_summary": egress.payload_summary.model_copy(
-                        update={"reference_count": 1},
+                        update={"reference_count": 2 if last_frame is not None else 1},
                     )
                 }
             ),
@@ -283,12 +338,21 @@ async def _freeze_draft_generation(
     selection = ModelSelectionIntent(
         mode="explicit_binding", model_binding_id=body.requested_binding_id
     )
+    references = [
+        PreviewReference(role="reference_image", artifact_id=ref.artifact_id,
+                         fingerprint=ref.fingerprint, mime_type=ref.mime_type)
+        for ref in static_images
+    ]
     intent = (
         VideoGenerationIntentV1(
             prompt=prompt,
             mode_id=body.mode_id,
             output=VideoOutputIntent.model_validate(body.output.model_dump()),
             selection=selection,
+            references=[
+                ArtifactReferenceIntent(artifact_id=ref.artifact_id, role=ref.role)
+                for ref in references
+            ],
         )
         if isinstance(body, CompleteFilmDraftExecution)
         else ImageGenerationIntent(
@@ -306,18 +370,18 @@ async def _freeze_draft_generation(
                 operation=operation,
                 media_kind="video" if video else "image",
                 ui_mode_id=body.mode_id,
-                references=[],
+                references=[(ref.role, ref.mime_type) for ref in references],
             ).contract_id
         except ValueError as exc:
             raise ValidationAppError(
-                "该模型没有匹配本方案的无引用输入合同。",
+                "该模型没有匹配本方案的输入合同。",
                 details={"code": "MODEL_INPUT_COMBINATION_UNSUPPORTED"},
             ) from exc
     result = await preview_compile(
         manifest=manifest,
         invoke_model_value=model.invoke_model_value,
         intent=intent,
-        references=[],
+        references=references,
         expected_mode_id=contract_id,
     )
     if result.readiness != "contract_validated" or result.wire_fingerprint is None:
@@ -337,6 +401,7 @@ async def _freeze_draft_generation(
         duration_seconds=duration,
         previous_formal_artifact_id=previous_formal,
         egress=egress,
+        pinned_image_references=static_images,
         **_output_labels({**options, **result.effective_options}),
     )
 
@@ -349,7 +414,11 @@ async def _freeze_first_frame_approval(
     manifest: ModelCapabilityManifest,
     model: ExecutionModelResolution,
     egress: EgressPreview,
+    last_frame: CompleteFilmSavedLastFrameProof | None = None,
+    draft_video: CompleteFilmDraftExecution | None = None,
+    prompt: str = "",
 ) -> CompleteFilmFirstFrameApproval:
+    from app.providers.capabilities import Capability, capability_satisfied
     from app.providers.reference_authority import (
         admit_reference_delivery,
         freeze_reference_authority,
@@ -360,9 +429,13 @@ async def _freeze_first_frame_approval(
 
     operation = manifest.operations.get("video.generate")
     plugin = get_plugin(manifest.provider_type, manifest.protocol_profile)
+    paired = last_frame is not None
     if (
         operation is None
-        or "video.i2v.first_frame" not in operation.capabilities
+        or (
+            not capability_satisfied(Capability.VIDEO_FIRST_LAST_FRAME, set(operation.capabilities))
+            if paired else "video.i2v.first_frame" not in operation.capabilities
+        )
         or not plugin.implemented
         or plugin.compiler_factory is None
         or model.provider_model_binding_id is None
@@ -375,33 +448,50 @@ async def _freeze_first_frame_approval(
     transport = runtime_reference_transport(compiler, manifest)
     if transport not in {"bytes", "public_url"}:
         raise ValidationAppError("所选模型未声明首帧传输方式。")
+    if paired and transport != "bytes":
+        raise ValidationAppError(
+            "完整方案的首尾帧只使用现有字节传输合同，不签发公开图片链接。",
+            details={"code": "COMPLETE_FILM_REFERENCE_TRANSPORT_UNSUPPORTED"},
+        )
     contracts: dict[str, str | None] = {}
     for mime in ("image/png", "image/jpeg", "image/webp"):
+        inputs = [("first_frame", mime)]
+        if last_frame is not None:
+            inputs.append(("last_frame", last_frame.mime_type))
         if operation.input_contracts:
             try:
                 selected = select_workbench_contract(
                     operation=operation,
                     media_kind="video",
-                    ui_mode_id="first_frame",
-                    references=[("first_frame", mime)],
+                    ui_mode_id="first_last_frame" if paired else "first_frame",
+                    references=inputs,
                 )
             except ValueError:
                 continue
             contracts[mime] = selected.contract_id
         else:
-            bound = operation.reference_constraints.get("first_frame")
-            if (
-                bound is not None
+            roles = {role for role, _ in inputs}
+            if all(
+                (bound := operation.reference_constraints.get(role)) is not None
                 and bound.min <= 1 <= bound.max
-                and not any(
-                    rule.min > 0
-                    for role, rule in operation.reference_constraints.items()
-                    if role != "first_frame"
-                )
+                for role in roles
+            ) and not any(
+                rule.min > 0 for role, rule in operation.reference_constraints.items()
+                if role not in roles
             ):
                 contracts[mime] = None
+    if last_frame is not None:
+        if draft_video is None or draft_video.mode_id != "first_last_frame":
+            raise ValidationAppError("已保存尾帧必须绑定使用首尾帧模式的原方案。")
+        contracts = await _preview_frame_pair_contracts(
+            manifest=manifest, model=model, body=draft_video, prompt=prompt,
+            tail=last_frame, candidates=contracts,
+        )
     if not contracts:
-        raise ValidationAppError("所选模型不接受恰好一份图片作为首帧。")
+        raise ValidationAppError(
+            "所选模型没有匹配一张正式首帧和一张已保存尾帧的规格。"
+            if paired else "所选模型不接受恰好一份图片作为首帧。"
+        )
     if transport == "public_url":
         authority = await freeze_reference_authority(
             session,
@@ -417,7 +507,62 @@ async def _freeze_first_frame_approval(
         contracts_by_mime=contracts,
         transport=cast(Literal["bytes", "public_url"], transport),
         model_native_options=model.native_options,
+        last_frame=last_frame,
     )
+
+
+async def _preview_frame_pair_contracts(
+    *, manifest: ModelCapabilityManifest, model: ExecutionModelResolution,
+    body: CompleteFilmDraftExecution, prompt: str, tail: CompleteFilmSavedLastFrameProof,
+    candidates: Mapping[str, str | None],
+) -> dict[str, str | None]:
+    """Dry-compile the candidate format(s), without a future first frame identity.
+
+    This local placeholder is never included in the approved facts, execution,
+    receipt, or wire. The actual first frame must be adopted and read later.
+    """
+    from app.providers.compile_preview import PreviewReference, preview_compile
+    from app.providers.intents import (
+        ArtifactReferenceIntent,
+        ModelSelectionIntent,
+        VideoGenerationIntentV1,
+        VideoOutputIntent,
+    )
+
+    if not model.invoke_model_value:
+        return {}
+    valid: dict[str, str | None] = {}
+    unknown_first = UUID(int=0)
+    if tail.artifact_id == unknown_first:
+        return valid
+    for mime, contract_id in candidates.items():
+        refs = [
+            PreviewReference(
+                role="first_frame", artifact_id=unknown_first, fingerprint="0" * 64, mime_type=mime,
+            ),
+            PreviewReference(
+                role="last_frame", artifact_id=tail.artifact_id, fingerprint=tail.fingerprint,
+                mime_type=tail.mime_type,
+            ),
+        ]
+        compiled = await preview_compile(
+            manifest=manifest, invoke_model_value=model.invoke_model_value, references=refs,
+            expected_mode_id=contract_id,
+            intent=VideoGenerationIntentV1(
+                prompt=prompt, mode_id="first_last_frame",
+                output=VideoOutputIntent.model_validate(body.output.model_dump()),
+                selection=ModelSelectionIntent(
+                    mode="explicit_binding", model_binding_id=body.requested_binding_id,
+                ),
+                references=[
+                    ArtifactReferenceIntent(artifact_id=ref.artifact_id, role=ref.role)
+                    for ref in refs
+                ],
+            ),
+        )
+        if compiled.readiness == "contract_validated":
+            valid[mime] = contract_id
+    return valid
 
 
 def _first_frame_unavailable() -> ConflictError:
@@ -532,7 +677,7 @@ async def require_delivered_first_frame(
     ).with_for_update(read=True))
     if not matches_planned_first_frame(
         workbench, artifact_id=frame.artifact_id, artifact_hash=frame.artifact_hash,
-        mime_type=reference.mime_type,
+        mime_type=reference.mime_type, allow_saved_last_frame=True,
     ):
         raise _first_frame_unavailable()
     return reference, version
@@ -546,6 +691,7 @@ async def _matches_film_reference_approval(
     actual: WorkbenchExecutionPlan,
     reference: ShotReferenceIntent | None,
     requested_options: Mapping[str, object],
+    draft_video: CompleteFilmDraftExecution | None = None,
 ) -> bool:
     from app.providers.catalog_models import ModelCatalogEntry
     from app.providers.manifest import ModelCapabilityManifest
@@ -555,13 +701,14 @@ async def _matches_film_reference_approval(
         return (
             reference is None and not actual.planned_references and actual.egress == expected.egress
         )
+    tail = scope.last_frame
     if (
         reference is None
-        or actual.ui_mode_id != "first_frame"
+        or actual.ui_mode_id != ("first_last_frame" if tail is not None else "first_frame")
         or actual.egress is None
         or actual.egress.blockers
         or not actual.egress.source_eligibility.allowed
-        or len(actual.planned_references) != scope.max_count
+        or len(actual.planned_references) != scope.max_count + int(tail is not None)
         or reference.mime_type not in scope.contracts_by_mime
         or actual.input_contract_id != scope.contracts_by_mime[reference.mime_type]
         or actual.egress.model_dump(exclude={"source_eligibility"})
@@ -571,15 +718,15 @@ async def _matches_film_reference_approval(
         )
     ):
         return False
+    workbench = actual.model_dump(mode="json")
     if (
         reference.artifact_id is None
         or reference.fingerprint is None
         or not matches_planned_first_frame(
-            actual.model_dump(mode="json"),
-            artifact_id=reference.artifact_id,
-            artifact_hash=reference.fingerprint,
-            mime_type=reference.mime_type,
+            workbench, artifact_id=reference.artifact_id, artifact_hash=reference.fingerprint,
+            mime_type=reference.mime_type, allow_saved_last_frame=tail is not None,
         )
+        or tail is not None and not matches_film_last_frame(workbench, tail)
     ):
         return False
     model = actual.resolved_model
@@ -593,10 +740,15 @@ async def _matches_film_reference_approval(
     current = await _freeze_first_frame_approval(
         session,
         project=project,
-        reference=CompleteFilmFirstFrame(generation_key=scope.generation_key),
+        reference=CompleteFilmFirstFrame(
+            generation_key=scope.generation_key, role=scope.role, source=scope.source,
+        ),
         manifest=ModelCapabilityManifest.model_validate(entry.capability_manifest_json),
         model=model,
         egress=actual.egress,
+        last_frame=tail,
+        draft_video=draft_video,
+        prompt=actual.prompt,
     )
     return current == scope
 
@@ -626,6 +778,7 @@ async def _materialize_generation(
     if generation.first_frame is not None:
         if (
             scope is None
+            or scope.project_id != project.id or scope.actor_id != actor_id
             or expected.reference_scope is None
             or expected.reference_scope.generation_key != generation.first_frame.generation_key
             or expected.reference_scope.source != generation.first_frame.source
@@ -645,13 +798,45 @@ async def _materialize_generation(
                 session, scope=scope, shot_id=shot_id, receipt=first_frame_receipt,
             )
         version = max(version, source_version)
+    last_frame = expected.reference_scope.last_frame if expected.reference_scope else None
+    if generation.last_frame is not None or last_frame is not None:
+        if (
+            scope is None or reference is None or last_frame is None
+            or body.mode_id != "first_last_frame" or last_frame.selection != generation.last_frame
+            or last_frame.artifact_id == reference.artifact_id
+            or last_frame.fingerprint == reference.fingerprint
+        ):
+            raise _first_frame_unavailable()
+        await require_frozen_film_last_frame(
+            session, project=project, actor_id=actor_id, shot_id=shot_id,
+            model_binding_id=expected.binding_id, expected=last_frame, egress=expected.egress,
+        )
+    static_images = expected.pinned_image_references or ()
+    if generation.image_references or static_images:
+        if (
+            scope is None or not static_images or body.mode_id != "omni_reference"
+            or reference is not None or expected.wire_fingerprint is None
+            or set(generation.image_references or ()) != {image.source for image in static_images}
+        ):
+            raise ConflictError(
+                "固定参考图与原批准方案不一致。",
+                details={"code": "COMPLETE_FILM_PLAN_STALE"},
+            )
+        await require_frozen_film_image_references(
+            session, project=project, actor_id=actor_id, expected=static_images,
+        )
+    refs = film_image_reference_intents(static_images) if static_images else (
+        [reference] if reference is not None else []
+    )
+    if last_frame is not None:
+        refs.append(film_last_frame_intent(last_frame))
     command = ExecutionPlanBody(
         stage=body.stage,
         mode_id=body.mode_id,
         prompt=body.prompt,
         requested_binding_id=body.requested_binding_id,
         expected_shot_version=version,
-        references=[reference] if reference else [],
+        references=refs,
     )
     service = WorkbenchExecutionService(session, user_id=actor_id)
     options = body.output.model_dump(mode="json", exclude_none=True)
@@ -671,18 +856,24 @@ async def _materialize_generation(
         or wire is None
         or wire.readiness != "contract_validated"
         or wire.wire_fingerprint is None
-        or wire.reference_ids != ([reference.artifact_id] if reference else [])
+        or wire.reference_ids != [ref.artifact_id for ref in refs]
         or expected.wire_fingerprint is not None
         and wire.wire_fingerprint != expected.wire_fingerprint
         or actual.prompt != expected.effective_prompt
         or actual.accepted_approximations
-        or not await _matches_film_reference_approval(
-            session,
-            project=project,
-            expected=expected,
-            actual=actual,
-            reference=reference,
-            requested_options=options,
+        or not (
+            actual.egress == expected.egress
+            and matches_film_image_references(actual.model_dump(mode="json"), static_images)
+            if static_images
+            else await _matches_film_reference_approval(
+                session,
+                project=project,
+                expected=expected,
+                actual=actual,
+                reference=reference,
+                requested_options=options,
+                draft_video=body if isinstance(body, CompleteFilmDraftExecution) else None,
+            )
         )
         or body.stage == "video"
         and actual.duration_seconds != expected.duration_seconds
@@ -780,14 +971,28 @@ class FilmProduction:
             return await _freeze_draft_generation(
                 self._session,
                 project=project,
+                actor_id=actor_id,
                 generation=generation,
                 known_shot_id=known_shot_id,
             )
+        if isinstance(generation, CompleteFilmNarrationGeneration):
+            raise ValidationAppError("独立旁白必须有明确段落和成片区间。")
         return await _preview_existing_generation(
             self._session,
             project=project,
             actor_id=actor_id,
             generation=generation,
+        )
+
+    async def preview_narration(
+        self, *, project_id: UUID, generation: CompleteFilmNarrationGeneration,
+        approval: CompleteFilmNarrationApproval,
+    ) -> CompleteFilmGenerationFacts:
+        from app.production.film_voice import preview_film_narration
+
+        return await preview_film_narration(
+            self._session, project=await self._project(project_id), generation=generation,
+            approval=approval,
         )
 
     async def materialize_generation(
@@ -816,12 +1021,23 @@ class FilmProduction:
 
     async def require_selection(self, proof: dict[str, object]) -> None:
         if proof.get("stage") == "voice":
-            from app.production.film_voice import PlannedVoiceSelection, require_film_voice
+            from app.production.film_voice import read_film_voice_selection, require_film_voice
 
-            await require_film_voice(self._session, PlannedVoiceSelection.model_validate(proof))
+            await require_film_voice(self._session, read_film_voice_selection(proof))
             return
         await require_planned_selection(
             self._session, PlannedTechnicalSelection.model_validate(proof)
+        )
+
+    async def proved_image_consumption(
+        self, *, selection: dict[str, object], generation_receipt: dict[str, object],
+        facts: CompleteFilmGenerationFacts, episode_number: int, generation_key: str,
+    ) -> bool:
+        from app.production.film_reference_consumption import proved_film_image_consumption
+
+        return await proved_film_image_consumption(
+            self._session, selection=selection, generation_receipt=generation_receipt,
+            facts=facts, episode_number=episode_number, generation_key=generation_key,
         )
 
     async def require_retained_first_frame(

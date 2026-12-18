@@ -39,7 +39,9 @@ def _root_key(root: MemoryRoot) -> str:
     return f"{root.message_id}:{root.content_hash}"
 
 
-def _suppress(suppressed: dict[str, list[tuple[int, int]]], entry: MemoryEntry) -> None:
+def _suppress(
+    suppressed: dict[str, list[tuple[int, int]]], entry: MemoryEntry, order: list[str],
+) -> None:
     for root in entry.roots:
         key = _root_key(root)
         ranges = sorted({*suppressed.get(key, []), (root.start, root.start + len(root.quote))})
@@ -50,6 +52,9 @@ def _suppress(suppressed: dict[str, list[tuple[int, int]]], entry: MemoryEntry) 
             else:
                 merged.append((start, end))
         suppressed[key] = merged
+        if key in order:
+            order.remove(key)
+        order.append(key)
 
 
 @dataclass(frozen=True)

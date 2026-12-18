@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
 from app.assets.models import Episode, Scene, Shot
+from app.director.agent_source_basis import AgentSourceBasis, merge_source_bases
 from app.director.agent_sources import (
     formal_story_source_basis,
     read_formal_story_refs,
@@ -15,6 +16,8 @@ from app.director.agent_sources import (
     require_source_basis,
 )
 from app.director.formal_edit_sources import read_applied_edit_sources
+from app.director.library_citations import validate_library_references
+from app.director.story_expression import current_direction_expressions, expression_sources
 from app.director.story_proposal import get_or_create_project_thread
 from app.director.text_transport import DirectorTextSourceAdmission, DirectorTextSourceCheck
 from app.director.turn_models import DirectorTurn
@@ -22,6 +25,7 @@ from app.editing.models import EditSession
 from app.editing.timeline_schema import timeline_hash as saved_timeline_hash
 from app.shared.errors import ValidationAppError
 from app.shared.production_source_evidence import PLAN_SOURCE_BASIS
+from app.shared.story_expression import DirectionExpressionSnapshot
 from app.shared.story_provenance import FormalEditReadRef, StoryEntityVersion, StorySourceReadRef
 
 
@@ -66,10 +70,13 @@ async def _authorize_reads(
     thread_id: UUID,
     turn: DirectorTurn,
     refs: Sequence[StorySourceReadRef | FormalEditReadRef],
+    extra: AgentSourceBasis | None = None,
 ) -> DirectorTextSourceAdmission:
     basis = await formal_story_source_basis(
         session, project=project, actor_id=actor.id, refs=refs,
     )
+    if extra is not None:
+        basis = merge_source_bases(basis, extra)
     admissions = await require_source_basis(
         session, basis=basis, project=project, actor_id=actor.id, thread_id=thread_id,
         model_resolution=dict(turn.model_resolution),
@@ -87,6 +94,7 @@ async def prepare_story_text_check(
     project: Project,
     actor: User,
     members: Sequence[StoryEntityVersion],
+    direction: DirectionExpressionSnapshot | None = None,
 ) -> tuple[UUID, DirectorTextSourceCheck]:
     """Capture scope for the check which runs at each actual submission marker."""
     project_version = project.version
@@ -98,6 +106,21 @@ async def prepare_story_text_check(
 
     async def check(current: AsyncSession, turn: DirectorTurn) -> DirectorTextSourceAdmission:
         _require_scope(turn, project, actor, thread_id, project_version)
+        extra = None
+        if direction is not None:
+            if await current_direction_expressions(current, project.id) != direction:
+                raise _stale()
+            extra = expression_sources(direction.points)
+            if extra.library_refs:
+                # The text transport already authorizes the actual destination.
+                # This new input also needs an explicit existing source grant;
+                # local/unknown destinations acquire no new exemption.
+                await validate_library_references(
+                    current, actor_id=actor.id, workspace_id=project.workspace_id,
+                    project_id=project.id, refs=extra.library_refs,
+                    required_uses=frozenset({"research", "creation"}),
+                    require_egress_declaration=True,
+                )
         queries = (
             (episodes, select(Episode.id, Episode.version).where(
                 Episode.project_id == project.id, Episode.id.in_(episodes),
@@ -116,6 +139,7 @@ async def prepare_story_text_check(
         )
         return await _authorize_reads(
             current, project=project, actor=actor, thread_id=thread_id, turn=turn, refs=refs,
+            extra=extra,
         )
 
     return thread_id, check

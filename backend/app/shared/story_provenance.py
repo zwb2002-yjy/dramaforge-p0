@@ -5,6 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.shared.story_expression import StoryExpressionReceipt
+
 STORY_CONTENT_DERIVED_EVENT = "story_content_derived"
 STORY_CONTENT_AUTHORED_EVENT = "story_content_authored"
 STORY_CONTENT_GENERATED_EVENT = "story_content_generated"
@@ -75,6 +77,9 @@ class StoryGeneratedReceipt(BaseModel):
     proposal_id: UUID
     proposal_item_id: UUID
     source_turn_id: UUID | None = None
+    expressions: StoryExpressionReceipt | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 class FormalStoryReadRef(BaseModel):

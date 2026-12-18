@@ -10,7 +10,13 @@ function parseTime(value: string) {
   return { offset, timestamp: value.replace(",", ".") };
 }
 
-export function srtToWebVtt(source: string): string {
+export type SubtitleInterval = { startMs: number; endMs: number };
+
+export function parsePlaybackSrt(source: string): {
+  webVtt: string;
+  intervals: SubtitleInterval[];
+  numberedInOrder: boolean;
+} {
   const text = source
     .replace(/^\uFEFF/, "")
     .replace(/\r\n?/g, "\n")
@@ -18,7 +24,7 @@ export function srtToWebVtt(source: string): string {
   if (!text) throw new Error("Empty SRT artifact");
   const cues = text.split(/\n[ \t]*\n+/).map((block) => {
     const lines = block.split("\n");
-    if (/^\d+$/.test(lines[0].trim())) lines.shift();
+    const sequence = /^\d+$/.test(lines[0].trim()) ? lines.shift()?.trim() : undefined;
     const timing = lines
       .shift()
       ?.trim()
@@ -32,8 +38,22 @@ export function srtToWebVtt(source: string): string {
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;");
-    return { offset: start.offset, text: `${start.timestamp} --> ${end.timestamp}\n${body}` };
+    return {
+      sequence,
+      startMs: start.offset,
+      endMs: end.offset,
+      text: `${start.timestamp} --> ${end.timestamp}\n${body}`,
+    };
   });
-  cues.sort((first, second) => first.offset - second.offset);
-  return `WEBVTT\n\n${cues.map((cue) => cue.text).join("\n\n")}\n`;
+  // Playback sorts by time; structural comparison keeps the original cue order.
+  const ordered = [...cues].sort((first, second) => first.startMs - second.startMs);
+  return {
+    webVtt: `WEBVTT\n\n${ordered.map((cue) => cue.text).join("\n\n")}\n`,
+    intervals: cues.map(({ startMs, endMs }) => ({ startMs, endMs })),
+    numberedInOrder: cues.every((cue, index) => cue.sequence === String(index + 1)),
+  };
+}
+
+export function srtToWebVtt(source: string): string {
+  return parsePlaybackSrt(source).webVtt;
 }

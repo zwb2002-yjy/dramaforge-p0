@@ -50,6 +50,7 @@ from app.director.planned_dispatch import require_planned_execution
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
 from app.director.turn_models import DirectorTurn
+from app.director.turn_service import DirectorTurnService
 from app.events.models import EventLog
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.execution.product_path import claim_media_node_run
@@ -1060,6 +1061,69 @@ async def test_formal_revision_is_frozen_until_the_existing_story_flow_applies(
     assert await session.scalar(select(func.count(ScriptDocument.id))) == 2
 
 
+
+async def test_voice_length_failure_exposes_saved_timing_without_permitting_retry(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project, actor, thread = await seed_master_run_project(session, work_type="single_comic")
+    turn = await seed_master_run_turn(session, project, actor, thread)
+    service = MasterRunService(session, project=project, actor=actor)
+    run = await service.create_for_origin_turn(turn_id=turn.id, goal="交付本集")
+    film = CompleteFilmPlanInput.model_validate({"title": "灯会", "episodes": [{
+        "episode_number": 1, "title": "灯会",
+        "story_markdown": "# 第1集：灯会\n## 场景1：河岸\n### 镜头1：远景\n画面：灯亮。",
+        "clips": [{
+            "source": {"kind": "public_material", "publication_id": str(uuid4()),
+                       "publication_item_id": str(uuid4()), "public_asset_link_id": str(uuid4())},
+            "duration_seconds": 6,
+        }],
+    }]})
+
+    async def resolved_timeline(*args, **kwargs):
+        return {"schema_version": 2, "clips": []}
+
+    monkeypatch.setattr("app.director.master_run_film_scope.freeze_timeline", resolved_timeline)
+    plan, proposal_id = await service.propose_complete_film(
+        turn, film=film, source_basis=AgentSourceBasis(),
+    )
+    applied = await ProposalService(session, actor=actor).partial_apply(
+        project=project, proposal_id=proposal_id,
+        apply_input=PartialApplyInput(decisions=[
+            ProposalDecision(item_id=plan.decision_ref, decision="accepted"),
+        ]),
+    )
+    assert applied.accepted == [plan.decision_ref]
+    flows = service._flows()
+    rows = {row.flow_key: row for row in await flows.list_for_run(run.id)}
+    await _advance_complete_film(
+        session, actor=actor, project=project, service=flows, instance=rows[STORY_FLOW_KEY],
+        execute_step=execute_complete_film_step,
+    )
+    code = "COMPLETE_FILM_VOICE_DURATION_MISMATCH"
+
+    async def save_rejects_overlong_voice(*args, step_key, **kwargs):
+        assert step_key == "save_edit"
+        raise ValidationAppError("配音长于画面", details={
+            "code": code, "voice_duration_seconds": 7.2, "clip_duration_seconds": 6.0,
+            "shot_id": str(uuid4()), "private_details": "must not enter the public receipt",
+        })
+
+    await _advance_complete_film(
+        session, actor=actor, project=project, service=flows, instance=rows[film_episode_key(1)],
+        execute_step=save_rejects_overlong_voice,
+    )
+    preview = await service.complete_film_preview(plan)
+    assert preview is not None
+    [step] = [item for item in preview.episodes[0].steps if item.key == "save_edit"]
+    assert (step.status, step.wait_reason, step.retryable) == ("waiting_user", code, False)
+    assert step.receipt == {
+        "code": code, "review_target": None, "retryable": False,
+        "voice_duration_mismatch": {"voice_duration_seconds": 7.2, "clip_duration_seconds": 6.0},
+    }
+    assert await session.scalar(select(func.count(NodeRun.id))) == 0
+    assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+
+
 async def test_complete_film_serial_story_receipt_unlocks_both_episode_instances(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ):
@@ -1180,7 +1244,9 @@ async def test_complete_film_serial_story_receipt_unlocks_both_episode_instances
     assert [event.aggregate_id for event in starts] == [node.id]
     await require_planned_node_run(session, node)
     shot_id = first_story["shot_slots"]["1:1"]
-    await ShotDesignService(session).update_shot_design(
+    await ShotDesignService(
+        session, save_effects_factory=DirectorTurnService,
+    ).update_shot_design(
         project_id=project.id, shot_id=UUID(shot_id), actor=user,
         expected_version=first_story["shot_versions"][shot_id], image_prompt="灯笼改用侧光",
     )

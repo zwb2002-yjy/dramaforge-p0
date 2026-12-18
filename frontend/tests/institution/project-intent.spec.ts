@@ -65,7 +65,7 @@ for (const [kind, label, episodes] of [
     await expect(page.getByRole("textbox", { name: "给导演的想法" })).toBeVisible();
     if (kind === "animation_promo") {
       await page.getByRole("button", { name: "素材", exact: true }).click();
-      await selectValue(page.getByRole("combobox", { name: "资产类型过滤" }), "video");
+      await selectValue(page.getByRole("combobox", { name: "素材类型过滤" }), "video");
       await page.getByRole("button", { name: "新建素材设定" }).click();
       const assetDialog = page.getByRole("dialog", { name: "新建素材设定" });
       await expect(assetDialog.locator('[data-selected-value="video"]')).toBeVisible();

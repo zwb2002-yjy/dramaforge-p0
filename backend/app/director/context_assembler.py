@@ -3,39 +3,35 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.models import Project, ProjectCreativeProfile
+from app.access.creative_direction import direction_forbidden_phrases
+from app.access.models import Project
 from app.assets.vision_media import resolve_visual_source
 from app.contracts.agent import AgentMessage
+from app.contracts.production_facts import ShotMediaCandidateReadPort
 from app.director import research_discussion
+from app.director.admission_creative_facts import read_creative_admission_facts
 from app.director.agent_admission import goal_allows_text, master_run_basis, stale_question
 from app.director.agent_budget import (
     DEFAULT_TOKENS_PER_BYTE,
     estimated_input_limit,
     planned_context_bytes,
 )
-from app.director.agent_context import DIRECTOR_PROMPT_VERSION, initial_messages
+from app.director.agent_context import DIRECTOR_PROMPT_VERSION, initial_messages, prompt_evidence
 from app.director.agent_contracts import (
     AgentRequest,
     AgentUIContext,
     SelectedReference,
-    fingerprint,
 )
 from app.director.agent_creative_context import load_agent_creative_context
-from app.director.agent_facts import (
-    has_execution_artifact_receipt,
-    project_intent_fact,
-    read_director_ledger,
-)
-from app.director.agent_harness import (
-    AgentHalt,
-)
+from app.director.agent_harness import AgentHalt
 from app.director.agent_history import (
     AgentHistory,
     AgentHistoryInvalid,
@@ -60,17 +56,13 @@ from app.director.agent_sources import (
     read_source_basis,
     require_source_basis,
 )
-from app.director.agent_tools import (
-    FORMAL_STORY_READ_TOOLS,
-    ToolContext,
-    ToolRegistry,
-)
+from app.director.agent_tools import FORMAL_STORY_READ_TOOLS, ToolContext, ToolRegistry
 from app.director.asset_sources import ASSET_READ_TOOLS
 from app.director.assistant_models import DirectorThread, DirectorToolCall
 from app.director.context_calibration import sample_context_calibration
-from app.director.creative_capabilities.agent_skills import build_agent_skill_context
-from app.director.creative_capabilities.contracts import ContentStage
-from app.director.creative_capabilities.skill_library import WORK_METHODS
+from app.director.frame_review import frame_review_instruction
+from app.director.history_ancestors import include_ancestor_hits
+from app.director.history_scope import admission_clock, with_question_sources
 from app.director.library_tools import LIBRARY_TOOLS
 from app.director.master_run_models import DirectorMasterRun
 from app.director.master_runs import (
@@ -87,6 +79,7 @@ from app.director.personal_skill import (
     require_turn_skill_version,
 )
 from app.director.runtime.control import database_time
+from app.director.task_root import read_task_root
 from app.director.text_transport import (
     ResolvedAgentTextModel,
     agent_binding_supports_images,
@@ -97,34 +90,10 @@ from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.providers.contracts.text import TextContextContract
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
-from app.shared.vision import (
-    ArtifactVisionInput,
-)
+from app.shared.vision import ArtifactVisionInput
 
 if TYPE_CHECKING:
     from app.director.proposal_bridge import FilmPlanBridge
-
-
-def _admission_clock(admitted_at: datetime, offset: int | None) -> dict[str, object]:
-    instant = utc(admitted_at).astimezone(UTC)
-    clock: dict[str, object] = {"now": instant.isoformat()}
-    if offset is not None:
-        clock["utc_offset_minutes"] = offset
-        clock["local_date"] = (instant + timedelta(minutes=offset)).date().isoformat()
-    return clock
-
-
-def _with_question_sources(turn: DirectorTurn, basis: AgentSourceBasis) -> AgentSourceBasis:
-    """Never reinterpret an unproven historical choice as independent user wording."""
-    snapshot = turn.intent_snapshot
-    request = turn.request_summary.get("request")
-    message_id = request.get("question_message_id") if isinstance(request, dict) else None
-    if message_id is None and "question_message_id" not in snapshot:
-        return basis
-    if (not message_id or snapshot.get("question_message_id") != message_id
-            or not snapshot.get("question_turn_id") or fingerprint(snapshot) != turn.context_hash):
-        raise stale_question()
-    return merge_source_bases(basis, read_source_basis(snapshot.get("question_source_basis")))
 
 
 class ContextAssembler:
@@ -134,11 +103,14 @@ class ContextAssembler:
         sources: TurnSources,
         film: FilmPlanBridge,
         registry: ToolRegistry,
+        *,
+        shot_media_candidates: Callable[[AsyncSession], ShotMediaCandidateReadPort] | None,
     ) -> None:
         self._sessions = sessions
         self._sources = sources
         self._film = film
         self._registry = registry
+        self._shot_media_candidates = shot_media_candidates
         # One Turn guards itself many times; validate its advisory notes once.
         self._memory_cache = MemorySelectionCache()
 
@@ -169,60 +141,10 @@ class ContextAssembler:
             # This phase has not created a Turn or submitted any model request.
             exc.details = {**exc.details, "request_accepted": False}
             raise
-        profile = await session.scalar(
-            select(ProjectCreativeProfile).where(
-                ProjectCreativeProfile.project_id == self._sessions.project_id,
-            )
+        profile, project_intent, ledger, skills = await read_creative_admission_facts(
+            session, project=project, project_id=self._sessions.project_id,
+            actor_id=self._sessions.actor_id, thread=thread, request=request,
         )
-        project_intent = project_intent_fact(project)
-        ledger = await read_director_ledger(
-            session,
-            project=project,
-            actor_id=self._sessions.actor_id,
-            thread_id=thread.id,
-        )
-        creative_values: dict[str, object] = {}
-        if project_intent.intent.audience:
-            creative_values["target_audience"] = project_intent.intent.audience
-        if project_intent.intent.planned_duration_seconds is not None:
-            creative_values["target_duration"] = str(project_intent.intent.planned_duration_seconds)
-        required_context = [*creative_values, "project_intent"]
-        has_source = request.research_ref is not None or request.knowledge_ref is not None
-        if has_source:
-            required_context.append("source_material")
-        if await has_execution_artifact_receipt(
-            session, project_id=project.id, actor_id=self._sessions.actor_id, thread_id=thread.id,
-        ):
-            required_context.append("execution_receipt")
-        if thread.scope_type in {"scene", "shot"}:
-            required_context.append("scene_context")
-        stage = {
-            "story": ContentStage.SCRIPT,
-            "scene": ContentStage.STORYBOARD,
-            "shot": ContentStage.SHOT,
-        }.get(thread.scope_type)
-        try:
-            skills = build_agent_skill_context(
-                selected_skill_ids=profile.selected_skill_ids if profile else [],
-                requested_skill_ids=request.skill_ids,
-                profile_version=profile.version if profile else None,
-                stage=stage,
-                project_context=creative_values,
-                available_context=required_context,
-                work_method_ids=(
-                    ["research-source-basis-v1"]
-                    if has_source
-                    else [method.skill_key for method in WORK_METHODS]
-                ),
-            )
-        except ValueError as exc:
-            raise ValidationAppError(
-                str(exc),
-                details={
-                    "code": "DIRECTOR_AGENT_SKILLS_UNAVAILABLE",
-                    "request_accepted": False,
-                },
-            ) from exc
         context = ToolContext.model_validate(
             {
                 "actor_id": self._sessions.actor_id,
@@ -275,16 +197,19 @@ class ContextAssembler:
         context_bytes = planned_context_bytes(
             request.limits.context_bytes, input_limit, tokens_per_byte,
         )
-        replay_vision = agent_binding_supports_images(model.resolution)
+        vision_supported = agent_binding_supports_images(model.resolution)
+        replay_vision = vision_supported and not request.frame_review
+        focus_versions: dict[str, int] = {}
         focus = await resolve_focus(
             reader, project_id=project.id, scope_type=thread.scope_type,
             scope_entity_id=thread.scope_entity_id, ui=request.ui_context,
-            requested=request.memory_scope,
+            requested=request.memory_scope, observed_versions=focus_versions,
         )
         memory = await select_memory(
             session, project=project, actor_id=self._sessions.actor_id, thread_id=thread_id,
             scope_type=thread.scope_type, scope_entity_id=thread.scope_entity_id,
             model_resolution=model.resolution, focus=focus,
+            strict_versions=request.question_message_id is not None,
         )
         try:
             history = await self.model_history(
@@ -304,7 +229,8 @@ class ContextAssembler:
         snapshot: dict[str, object] = {
             "intent": request.intent,
             "prompt_version": DIRECTOR_PROMPT_VERSION,
-            **_admission_clock(admitted_at, request.utc_offset_minutes),
+            "prompt": prompt_evidence(),
+            **admission_clock(admitted_at, request.utc_offset_minutes),
             **({PERSONAL_SKILL_VERSION: skill.version}
                if skill and skill.status == "active" else {}),
             **({"context_input_limit": input_limit} if input_limit is not None else {}),
@@ -328,6 +254,7 @@ class ContextAssembler:
             "history_selection": history.audit,
             **({"history_image_replay": True} if replay_vision else {}),
             "conversation_memory_selection": memory.audit,
+            **({"memory_focus_versions": focus_versions} if focus_versions else {}),
             "creative_state": creative_state,
             "project_intent": project_intent.model_dump(mode="json"),
             "director_ledger": ledger.model_dump(mode="json"),
@@ -344,11 +271,13 @@ class ContextAssembler:
             snapshot["question_source_basis"] = question_turn.response_summary["source_basis"]
         if profile is not None:
             direction = profile.strategy_snapshot.get("creative_direction")
+            forbidden = direction_forbidden_phrases(profile.strategy_snapshot)
             snapshot["confirmed_direction"] = {
                 "profile_id": str(profile.id),
                 "profile_version": profile.version,
                 "text": direction if isinstance(direction, str) and direction else None,
                 "source": "current_explicit_project_direction",
+                **({"forbidden_phrases": forbidden} if forbidden else {}),
             }
         if request.ui_context is not None:
             snapshot["ui_context"] = request.ui_context.model_dump(mode="json")
@@ -379,7 +308,7 @@ class ContextAssembler:
                 raise
         if request.media_parts:
             try:
-                if not replay_vision:
+                if not vision_supported:
                     raise ValidationAppError(
                         "所选导演模型不支持图片输入，请选择视觉模型",
                         details={"code": "VISION_MODEL_UNSUPPORTED"},
@@ -404,6 +333,35 @@ class ContextAssembler:
                         scope_type=thread.scope_type,
                         scope_entity_id=thread.scope_entity_id,
                     )
+                if request.frame_review:
+                    # Only this project/Shot's actual review candidate or Formal media.
+                    shot_id = next(ref.id for ref in ui.selected_refs if ref.kind == "shot")
+                    shot = await reader.shot(shot_id)
+                    part = request.media_parts[0]
+                    assert isinstance(part, ArtifactVisionInput)
+                    keyframe = part.transform.frame_time_ms is None
+                    formal = (
+                        shot.formal_keyframe_artifact_id if keyframe
+                        else shot.formal_video_artifact_id
+                    )
+                    if shot.version != request.expected_versions[f"shot:{shot_id}"]:
+                        raise ValidationAppError(
+                            "镜头已变化，请重新选择审看片段。",
+                            details={"code": "FRAME_REVIEW_TARGET_STALE"},
+                        )
+                    if part.artifact_id != formal and (
+                        self._shot_media_candidates is None
+                        or not await self._shot_media_candidates(session).is_shot_media_candidate(
+                            project_id=project.id, shot_id=shot_id, artifact_id=part.artifact_id,
+                            keyframe=keyframe,
+                        )
+                    ):
+                        raise ValidationAppError(
+                            "当前画面不是本镜头的审片产物。",
+                            details={"code": "FRAME_REVIEW_TARGET_UNAVAILABLE"},
+                        )
+                    snapshot["frame_review_shot_id"] = str(shot_id)
+                    snapshot["tools"] = []
                 admission = await director_egress_decision(
                     session, project=project, resolution=model.resolution, vision=True
                 )
@@ -454,6 +412,8 @@ class ContextAssembler:
         replay_vision: bool = False,
         memory: MemorySelection | None = None,
         question_turn: DirectorTurn | None = None,
+        include_ancestors: bool = True,
+        source_free_only: bool = False,
     ) -> AgentHistory:
         async def check(basis: AgentSourceBasis) -> None:
             await require_source_basis(
@@ -468,7 +428,9 @@ class ContextAssembler:
             nonlocal personal_skill, personal_skill_checked
             if turn.actor_id != self._sessions.actor_id or (memory and not memory.allows(turn)):
                 raise ConflictError("History outside current discussion scope")
-            if _with_question_sources(turn, basis) != basis:
+            if source_free_only and basis.has_sources:
+                raise ConflictError("Sourced history stays in its own conversation")
+            if with_question_sources(turn, basis) != basis:
                 raise stale_question()
             if PERSONAL_SKILL_VERSION in turn.intent_snapshot:
                 if not personal_skill_checked:
@@ -516,6 +478,24 @@ class ContextAssembler:
             search=search, search_actor_id=self._sessions.actor_id,
             suppressed_messages=suppressed_messages,
         )
+        if search is not None and include_ancestors:
+            # Ancestor hits are additional evidence, never extra prompt history.
+            async def load_ancestor(
+                ancestor: DirectorThread, memory: MemorySelection,
+            ) -> AgentHistory:
+                return await self.model_history(
+                    session, project=project, thread_id=ancestor.id,
+                    model_resolution=model_resolution, max_turn_groups=12,
+                    offset_groups=0, search=search,
+                    suppressed_messages=memory.suppressed_message_ids, memory=memory,
+                    include_ancestors=False, source_free_only=True,
+                )
+
+            history = await include_ancestor_hits(
+                session, project=project, actor_id=self._sessions.actor_id,
+                current_thread_id=thread_id, search=search, history=history,
+                load_history=load_ancestor,
+            )
         # A mandatory choice retains its origin even when the prompt scans no history.
         # The same active notes and skill must also be selected for the new turn's guards.
         if question_turn is not None and question_turn.id not in history.selected_turn_ids:
@@ -529,6 +509,21 @@ class ContextAssembler:
                 raise stale_question() from exc
         return history
 
+    async def task_root(
+        self, session: AsyncSession, *, turn: DirectorTurn, project: Project,
+        memory: MemorySelection,
+    ) -> tuple[dict[str, object] | None, AgentSourceBasis]:
+        async def check_history(thread_id: UUID, origin: DirectorTurn) -> None:
+            # Reuse the complete authorization even outside the history window.
+            await self.model_history(
+                session, project=project, thread_id=thread_id, max_turn_groups=0,
+                model_resolution=dict(turn.model_resolution), memory=memory, question_turn=origin,
+            )
+
+        return await read_task_root(
+            session, turn=turn, project=project, memory=memory, check_history=check_history,
+        )
+
     async def execution_inputs(
         self,
         session: AsyncSession,
@@ -541,6 +536,8 @@ class ContextAssembler:
         message = await self._sessions.user_message(session, turn)
         snapshot = turn.intent_snapshot or {}
         version = snapshot.get("prompt_version")
+        if "prompt" in snapshot and snapshot["prompt"] != prompt_evidence():
+            raise AgentHalt("context_stale")
         if version is not None and version != DIRECTOR_PROMPT_VERSION:
             raise AgentHalt("context_stale")
         project = await self._sessions.reader(session).project()
@@ -563,6 +560,13 @@ class ContextAssembler:
             raise AgentHalt("context_stale")
         labels = await memory_labels(session, turn=turn, history=history, selected=memory)
         messages = initial_messages(snapshot, context.model_dump(mode="json"), history.time_range)
+        root, root_sources = await self.task_root(
+            session, turn=turn, project=project, memory=memory,
+        )
+        if root is not None:
+            messages.append(AgentMessage(
+                role="system", content=json.dumps({"task_root": root}, ensure_ascii=False),
+            ))
         facts: dict[str, object] = {
             key: snapshot[key]
             for key in (
@@ -615,11 +619,23 @@ class ContextAssembler:
                     ),
                 )
             )
+        if snapshot.get("frame_review_shot_id"):
+            try:
+                vision = snapshot.get("vision")
+                parts = vision.get("parts") if isinstance(vision, dict) else None
+                if not isinstance(parts, list) or not parts:
+                    raise ValueError("No review evidence")
+                frames = [ArtifactVisionInput.model_validate(raw) for raw in parts]
+            except (KeyError, TypeError, ValueError) as exc:
+                raise AgentHalt("context_stale") from exc
+            messages.append(AgentMessage(role="system", content=frame_review_instruction(frames)))
         messages.extend(history.messages)
         messages.append(AgentMessage(role="user", content=message.content))
         try:
-            sources = merge_source_bases(history.source_basis, plan_sources, memory.sources)
-            return messages, _with_question_sources(turn, sources)
+            sources = merge_source_bases(
+                history.source_basis, plan_sources, memory.sources, root_sources,
+            )
+            return messages, with_question_sources(turn, sources)
         except AppError as exc:
             raise AgentHalt("context_stale") from exc
 
@@ -691,7 +707,7 @@ class ContextAssembler:
             read_source_basis(turn.response_summary["source_basis"])
             if "source_basis" in turn.response_summary else AgentSourceBasis()
         )
-        basis = _with_question_sources(turn, basis)
+        basis = with_question_sources(turn, basis)
         if not basis.has_sources:
             return
         admission = await director_egress_decision(
@@ -768,6 +784,10 @@ class ContextAssembler:
         # The provider may finish after a grant was withdrawn. The invocation still
         # owns that response, but no later tool, proposal or message may consume it.
         try:
+            if raw := turn.intent_snapshot.get("frame_review_shot_id"):
+                shot = await self._sessions.reader(session).shot(UUID(str(raw)))
+                if shot.version != turn.input_versions.get(f"shot:{shot.id}"):
+                    raise AgentHalt("context_stale")
             await self.require_active_sources(session, turn=turn, project=project)
         except AppError as exc:
             raise AgentHalt("context_stale") from exc

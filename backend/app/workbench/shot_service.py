@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, Protocol
 from uuid import UUID
 
 from sqlalchemy import select
@@ -14,22 +15,45 @@ from app.access.projects import ProjectService
 from app.assets.models import Shot
 from app.assets.schemas import save_shot_director_state
 from app.assets.voice import ShotVoiceSettings
-from app.director.turn_service import DirectorTurnService
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.shared.story_provenance import ShotSuggestionDraftRef
 
 
-class ShotDesignService:
+class ShotDesignSaveEffects[PendingT](Protocol):
+    """Participate in the Save transaction without giving Workbench Director state."""
+
+    async def require_shot_suggestion_save(
+        self, *, project_id: UUID, shot_id: UUID, actor_id: UUID,
+        ref: ShotSuggestionDraftRef | None,
+    ) -> PendingT | None: ...
+
+    def record_shot_suggestion_save(
+        self, *, project_id: UUID, shot_id: UUID, actor_id: UUID, version: int,
+        pending: PendingT, changed_prompts: dict[Literal["image_prompt", "video_prompt"], str],
+    ) -> None: ...
+
+    async def mark_scope_stale(
+        self, *, project_id: UUID, scope_type: Literal["shot"], scope_entity_id: UUID, reason: str,
+    ) -> int: ...
+
+
+class ShotDesignService[PendingT]:
     """Write structured director intent and free-text prompts for a shot.
 
     The update is an optimistic, user-initiated edit: it validates the shot
     belongs to the project, compares ``Shot.version``, writes the new design
-    facts, and bumps ``Shot.version``. It never generates media and never
-    requires an explicit user save before execution (Phase 1 boundary).
+    facts, and bumps ``Shot.version``. It never generates media or commits the
+    caller's transaction.
     """
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        save_effects_factory: Callable[[AsyncSession], ShotDesignSaveEffects[PendingT]],
+    ) -> None:
         self._session = session
+        self._save_effects_factory = save_effects_factory
 
     async def update_shot_design(
         self,
@@ -66,10 +90,11 @@ class ShotDesignService:
                     "actual_version": shot.version,
                 },
             )
-        turns = DirectorTurnService(self._session)
+        # Admission, draft receipt, and invalidation must use this same locked session.
+        effects = self._save_effects_factory(self._session)
         writes_prompts = image_prompt is not None or video_prompt is not None
         pending = (
-            await turns.require_shot_suggestion_save(
+            await effects.require_shot_suggestion_save(
                 project_id=project_id, shot_id=shot.id, actor_id=actor.id, ref=suggestion,
             )
             if writes_prompts or suggestion is not None else None
@@ -103,11 +128,11 @@ class ShotDesignService:
         shot.version += 1
         shot.updated_at = datetime.now(UTC)
         if pending is not None and writes_prompts:
-            turns.record_shot_suggestion_save(
+            effects.record_shot_suggestion_save(
                 project_id=project_id, shot_id=shot.id, actor_id=actor.id,
                 version=shot.version, pending=pending, changed_prompts=changed_prompts,
             )
-        await turns.mark_scope_stale(
+        await effects.mark_scope_stale(
             project_id=project_id,
             scope_type="shot",
             scope_entity_id=shot.id,

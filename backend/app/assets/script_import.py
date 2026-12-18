@@ -37,6 +37,10 @@ _EPISODE_RE = re.compile(
     r"^#\s*(?:Episode\s+(\d+)|第\s*(\d+)\s*集)\s*[—\-–:：]\s*(.+)$", re.IGNORECASE
 )
 
+# A complete-film narration lives in the episode text before its first scene;
+# it must never become a shot's spoken dialogue.
+_NARRATION_RE = re.compile(r"^旁白\s*\[([a-zA-Z0-9_-]{1,48})\]\s*[:：]\s*(\S(?:.*\S)?)\s*$")
+
 # First-release bound for one pasted/uploaded script. The browser converts the
 # file to text, so the same limit is enforced on both sides and stated in the UI.
 MAX_SCRIPT_TEXT_BYTES = 1024 * 1024
@@ -80,6 +84,7 @@ class ParsedScript:
     title: str
     synopsis: str
     scenes: list[ParsedScene]
+    narration: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -155,6 +160,7 @@ def parse_script_markdown(text: str) -> ParsedScript:
     episode_number = 1
     title = "Untitled"
     synopsis_parts: list[str] = []
+    narration: dict[str, str] = {}
     scenes: list[ParsedScene] = []
     cur_scene: dict[str, Any] | None = None
     cur_shot: dict[str, Any] | None = None
@@ -209,6 +215,12 @@ def parse_script_markdown(text: str) -> ParsedScript:
             episode_header_seen = True
             episode_number = int(m_ep.group(1) or m_ep.group(2))
             title = m_ep.group(3).strip()
+            continue
+        if episode_header_seen and cur_scene is None and (narrator := _NARRATION_RE.match(line)):
+            key, passage = narrator.groups()
+            if key in narration:
+                raise ValidationAppError("同一集的旁白段编号不能重复。")
+            narration[key] = passage
             continue
         m_sc = _SCENE_RE.match(line)
         if m_sc:
@@ -276,7 +288,19 @@ def parse_script_markdown(text: str) -> ParsedScript:
         title=title,
         synopsis=" ".join(synopsis_parts).strip(),
         scenes=scenes,
+        narration=tuple(narration.items()),
     )
+
+
+def script_narration_for_episode(text: str, episode_number: int) -> dict[str, str]:
+    """Read the exact adopted text without inferring a role or using any other episode."""
+
+    if "旁白" not in text or not any(_NARRATION_RE.match(line) for _, line in _script_lines(text)):
+        return {}
+    for episode in parse_serial_draft(text):
+        if episode.episode_number == episode_number:
+            return dict(episode.narration)
+    raise ValidationAppError("已采用剧本缺少旁白所属分集。")
 
 
 def parse_serial_draft(text: str) -> list[ParsedScript]:

@@ -77,10 +77,23 @@ class DeliveredMediaBinding(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     clip_id: str
-    source_kind: Literal["shot_formal", "shot_formal_keyframe", "shot_voice"]
-    shot_id: UUID
+    source_kind: Literal["shot_formal", "shot_formal_keyframe", "shot_voice", "episode_narration"]
+    shot_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
+    episode_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
+    segment_key: str | None = Field(
+        default=None, pattern=r"^[a-zA-Z0-9_-]{1,48}$", exclude_if=lambda value: value is None,
+    )
     artifact_id: UUID
     artifact_hash: Digest
+
+    @model_validator(mode="after")
+    def exact_origin(self) -> Self:
+        if self.source_kind == "episode_narration":
+            if self.episode_id is None or self.segment_key is None or self.shot_id is not None:
+                raise ValueError("An episode narration requires its episode and logical segment.")
+        elif self.shot_id is None or self.episode_id is not None or self.segment_key is not None:
+            raise ValueError("Shot media requires exactly its original shot.")
+        return self
 
 
 class DeliveredRenderMedia(BaseModel):

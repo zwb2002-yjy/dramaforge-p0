@@ -14,10 +14,13 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Protocol, Self, get_args
+from typing import TYPE_CHECKING, Literal, Protocol, Self, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+if TYPE_CHECKING:
+    from app.contracts.production_film import CompleteFilmSavedLastFrame
 
 NodeRunStatus = Literal[
     "queued",
@@ -266,7 +269,19 @@ class ExecutionDiagnosticsRead(BaseModel):
     observed_versions: dict[str, int] = Field(default_factory=dict)
 
 
-class ProductionRunPort(Protocol):
+class ShotMediaCandidateReadPort(Protocol):
+    """Read the committed lineage of one exact shot review candidate."""
+
+    async def is_shot_media_candidate(
+        self, *, project_id: UUID, shot_id: UUID, artifact_id: UUID, keyframe: bool,
+    ) -> bool: ...
+
+
+class ProductionRunPort(ShotMediaCandidateReadPort, Protocol):
+    async def saved_video_last_frame(
+        self, *, project_id: UUID, actor_id: UUID, shot_id: UUID,
+    ) -> CompleteFilmSavedLastFrame | None: ...
+
     async def diagnostics(
         self, *, scope: DiagnosticScope, request: ExecutionDiagnosticsInput,
     ) -> ExecutionDiagnosticsRead: ...
@@ -280,6 +295,14 @@ class ProductionRunPort(Protocol):
     async def stop_status(self, scope: RunProductionScope) -> RunProductionStop: ...
 
     async def request_stop(self, scope: RunProductionScope) -> RunProductionStop: ...
+
+
+class ExecutionTrackingReader(Protocol):
+    """Read one committed run in the caller's existing project scope."""
+
+    async def __call__(
+        self, *, project_id: UUID, run_id: UUID,
+    ) -> ExecutionTrackingFact: ...
 
 
 FlowExecutionReader = Callable[[UUID, UUID], Awaitable[FlowExecutionObservation | None]]

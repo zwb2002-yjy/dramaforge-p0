@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { FilmCharacterImpact } from "../../components/FilmCharacterImpact";
 import { Alert, Button, Disclosure } from "../../components/ui";
 import { apiGet } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
@@ -8,6 +9,7 @@ import { CompleteFilmPlanCard } from "./CompleteFilmPlanCard";
 
 type Revision = components["schemas"]["FilmRevisionDiff"];
 type Change = components["schemas"]["FilmRevisionChange"];
+type EpisodeImpact = components["schemas"]["FilmRevisionEpisodeImpact"];
 type DeliveredBase = components["schemas"]["PlanRead"]["delivered_film_base"];
 
 function changeName(change: Change) {
@@ -28,6 +30,37 @@ function changeName(change: Change) {
   if (change.kind === "insert_generation")
     return `${episode} · 新增生成项 ${change.generation_key}`;
   return `${episode} · 生成项 ${change.generation_key}`;
+}
+
+export function FilmRevisionImpact({ impacts }: { impacts: readonly EpisodeImpact[] }) {
+  return (
+    <ul aria-label="逐集修改影响">
+      {impacts.map((impact) => (
+        <li key={impact.episode_number}>
+          <strong>
+            第 {impact.episode_number} 集 ·{" "}
+            {impact.export === "retain"
+              ? "保留原交付文件"
+              : impact.caption_only
+                ? "只改字幕，重新导出本集"
+                : "重新导出本集"}
+          </strong>
+          <p>
+            故事{impact.story === "retain" ? "保留" : "修改后核对"}； 画面
+            {impact.visuals === "retain" ? "保留" : "核对新画面安排"}； 音轨
+            {impact.audio === "retain" ? "保留" : "核对新音轨安排"}； 字幕
+            {impact.subtitles === "retain" ? "保留" : "更新字幕文件"}； 剪辑
+            {impact.editing === "retain" ? "沿用" : "更新"}。
+          </p>
+          <p>
+            {impact.new_provider_calls === 0
+              ? "本集不新增供应商操作。"
+              : `本集预计新增 ${impact.new_provider_calls} 次供应商操作。`}
+          </p>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 export function FilmPlanRevision({
@@ -56,7 +89,11 @@ export function FilmPlanRevision({
         {revision.base.kind === "delivered" ? "以已交付版本" : "依据原方案"} v
         {revision.base.plan_revision} 修改；确认后才会使用新方案。
       </p>
-      {revision.preserved_episode_numbers.length > 0 && (
+      <FilmCharacterImpact impacts={revision.character_version_impacts ?? []} />
+      {revision.episode_impacts?.length ? (
+        <FilmRevisionImpact impacts={revision.episode_impacts} />
+      ) : null}
+      {!revision.episode_impacts?.length && revision.preserved_episode_numbers.length > 0 && (
         <p>
           未改动：
           {revision.preserved_episode_numbers.map((n) => `第 ${n} 集`).join("、")}。

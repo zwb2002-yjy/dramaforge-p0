@@ -25,8 +25,14 @@ from app.assets.script_import import ParsedScript, parse_script_markdown, parse_
 from app.director.assistant_models import DirectorMessage, DirectorThread
 from app.director.proposal_creation import ProposalItemDraft, create_proposal
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.story_expression import freeze_story_expressions
 from app.events.models import EventLog
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.story_expression import (
+    STORY_EXPRESSIONS_ITEM,
+    DirectionExpressionSnapshot,
+    StoryExpressionItem,
+)
 
 OWNER_STORY_DRAFT_EVENT = "story_draft_authored"
 
@@ -199,6 +205,7 @@ def _build_operations(
     *,
     snapshot: _StorySnapshot,
     include_document: bool,
+    confirm_document_for_expressions: bool,
     parsed: ParsedScript,
     document: ScriptDocument | None,
     content_hash: str,
@@ -307,7 +314,10 @@ def _build_operations(
                 )
             )
 
-    if include_document and (document is None or document.content_hash != content_hash):
+    if include_document and (
+        document is None or document.content_hash != content_hash
+        or confirm_document_for_expressions
+    ):
         operations.append(
             ProposalItemInput(
                 command="story.set_script_document",
@@ -435,6 +445,7 @@ async def create_story_proposal(
     draft_text: str,
     idempotency_key: str,
     authored_by_owner: bool = False,
+    direction_expressions: DirectionExpressionSnapshot | None = None,
 ) -> StoryProposalResult:
     """Persist one typed Story proposal without mutating canonical Story rows."""
 
@@ -451,8 +462,22 @@ async def create_story_proposal(
     )
     if project is None:
         raise NotFoundError("project not found")
+    is_serial = project.work_type == "serial_comic"
+    episodes: list[ParsedScript] | None = None
+    expressions: dict[str, StoryExpressionItem] = {}
+    fingerprint = {"brief": brief, "filename": filename, "draft_text": draft_text}
+    if direction_expressions is not None:
+        episodes = (
+            parse_serial_draft(draft_text) if is_serial else [parse_script_markdown(draft_text)]
+        )
+        expressions = freeze_story_expressions(draft_text, episodes, direction_expressions)
     request_hash = hashlib.sha256(json.dumps(
-        {"brief": brief, "filename": filename, "draft_text": draft_text},
+        {
+            **fingerprint,
+            **({"direction_expressions": {
+                key: evidence.model_dump(mode="json") for key, evidence in expressions.items()
+            }} if expressions else {}),
+        },
         sort_keys=True, ensure_ascii=False, separators=(",", ":"),
     ).encode("utf-8")).hexdigest()
     existing = await _find_by_idempotency_key(
@@ -487,8 +512,10 @@ async def create_story_proposal(
             operations=operations,
         )
 
-    is_serial = project.work_type == "serial_comic"
-    episodes = parse_serial_draft(draft_text) if is_serial else [parse_script_markdown(draft_text)]
+    if episodes is None:
+        episodes = (
+            parse_serial_draft(draft_text) if is_serial else [parse_script_markdown(draft_text)]
+        )
     document = await _latest_document(session, project_id=project_id)
     content_hash = hashlib.sha256(draft_text.encode("utf-8")).hexdigest()
     operation_inputs: list[ProposalItemInput] = []
@@ -505,12 +532,18 @@ async def create_story_proposal(
                 parsed=episode,
                 document=document,
                 include_document=index == 0,
+                confirm_document_for_expressions=bool(expressions),
                 content_hash=content_hash,
                 filename=filename,
                 raw_text=draft_text,
                 brief=brief,
                 idempotency_key=idempotency_key,
             )
+        )
+    if expressions.keys() - {operation.key for operation in operation_inputs}:
+        raise ValidationAppError(
+            "已确认表达点没有精确对应的剧本采用命令。",
+            details={"code": "STORY_EXPRESSION_UNMAPPED"},
         )
     if not operation_inputs:
         raise ValidationAppError(
@@ -542,8 +575,12 @@ async def create_story_proposal(
         items=[
             ProposalItemDraft(
                 command=op.command,
-                payload={**op.payload, "key": op.key, "sort_order": sort_order,
-                         "_story_request_fingerprint": request_hash},
+                payload={
+                    **op.payload, "key": op.key, "sort_order": sort_order,
+                    "_story_request_fingerprint": request_hash,
+                    **({STORY_EXPRESSIONS_ITEM: expressions[op.key].model_dump(mode="json")}
+                        if op.key in expressions else {}),
+                },
                 expected_target_version=op.expected_target_version,
                 rationale=op.rationale or "",
                 benefit="按脚本草稿结构更新 Canonical Story",

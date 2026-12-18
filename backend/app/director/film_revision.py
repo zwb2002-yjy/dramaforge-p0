@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.assets.script_import import parse_script_markdown, script_scope_range
 from app.contracts.delivered_film import DeliveredFirstFrameChoice
+from app.contracts.film_character_impact import FilmCharacterVersionImpact
 from app.contracts.film_story_additions import (
     FilmSceneAddition,
     FilmStoryAddition,
@@ -20,6 +21,7 @@ from app.contracts.film_story_updates import FilmStoryUpdate, film_story_text_ha
 from app.contracts.production_film import (
     CompleteFilmDraftGeneration,
     CompleteFilmGenerationInput,
+    CompleteFilmNarrationGeneration,
     FilmGenerationKey,
 )
 from app.director.complete_film_plan import (
@@ -292,7 +294,7 @@ class InsertGeneration(_Frozen):
     kind: Literal["insert_generation"]
     episode_number: PositiveOrdinal
     expected_section_hash: Digest
-    generation: CompleteFilmDraftGeneration
+    generation: CompleteFilmDraftGeneration | CompleteFilmNarrationGeneration
 
 
 class UpdateFormalStory(_Frozen):
@@ -366,12 +368,83 @@ class FilmRevisionProviderCalls(_Frozen):
     after_new: int
 
 
+class FilmRevisionEpisodeImpact(_Frozen):
+    episode_number: PositiveOrdinal
+    story: Literal["retain", "review"]
+    visuals: Literal["retain", "review"]
+    audio: Literal["retain", "review"]
+    subtitles: Literal["retain", "redo"]
+    editing: Literal["retain", "redo"]
+    export: Literal["retain", "redo"]
+    caption_only: bool
+    new_provider_calls: int = Field(ge=0)
+
+
 class FilmRevisionDiff(_Frozen):
     base: FilmRevisionBase
     changes: list[FilmRevisionChange]
     affected_generation_keys: dict[str, list[str]]
     preserved_episode_numbers: list[int]
     provider_calls: FilmRevisionProviderCalls
+    episode_impacts: list[FilmRevisionEpisodeImpact] | None = None
+    character_version_impacts: tuple[FilmCharacterVersionImpact, ...] | None = Field(
+        default=None, exclude_if=lambda value: not value,
+    )
+
+
+def delivered_revision_impacts(
+    original: CompleteFilmPlanInput,
+    revised: CompleteFilmPlanInput,
+    *,
+    story_changes: set[int],
+    retained_deliveries: set[int],
+    retained_edits: set[int],
+    provider_calls: dict[int, int],
+) -> list[FilmRevisionEpisodeImpact]:
+    """Compare exact frozen clip instructions; old files are retained only by receipt."""
+    old = {episode.episode_number: episode for episode in original.episodes}
+
+    def timing(clip: CompleteFilmClip) -> tuple[float, float, float | None]:
+        return clip.duration_seconds, clip.source_in_seconds, clip.source_out_seconds
+
+    def audio_input(clip: CompleteFilmClip) -> tuple[object, object]:
+        # A video without a separate audio track may contain its own audio.
+        return clip.audio_source, clip.source if clip.audio_source is None else None
+
+    results = []
+    for episode in revised.episodes:
+        number = episode.episode_number
+        prior = old[number]
+        pairs = list(zip(prior.clips, episode.clips, strict=False))
+        same_count = len(prior.clips) == len(episode.clips)
+        same_story = number not in story_changes and prior.story_markdown == episode.story_markdown
+        same_visuals = same_count and all(
+            a.source == b.source and timing(a) == timing(b) for a, b in pairs
+        )
+        same_audio = same_count and all(
+            audio_input(a) == audio_input(b) and timing(a) == timing(b) for a, b in pairs
+        )
+        same_subtitles = same_count and all(
+            a.subtitle == b.subtitle and a.duration_seconds == b.duration_seconds for a, b in pairs
+        )
+        new_calls = provider_calls.get(number, 0)
+        export_retained = number in retained_deliveries
+        results.append(FilmRevisionEpisodeImpact(
+            episode_number=number,
+            story="retain" if same_story else "review",
+            visuals="retain" if same_visuals else "review",
+            audio="retain" if same_audio else "review",
+            subtitles="retain" if same_subtitles else "redo",
+            editing="retain" if export_retained or number in retained_edits else "redo",
+            export="retain" if export_retained else "redo",
+            caption_only=(
+                same_story and same_visuals and same_audio and not same_subtitles
+                and not export_retained and new_calls == 0
+                and prior.generations == episode.generations
+            ),
+            new_provider_calls=new_calls,
+        ))
+    return results
 
 
 def _value(
@@ -550,7 +623,10 @@ def _check_value(expected: str, before: FilmRevisionValue, after: FilmRevisionVa
 
 def _generation_identity(command: CompleteFilmGenerationInput) -> tuple[object, ...]:
     data = command.model_dump()
-    return (command.key, command.execution.stage, data.get("shot_id"), data.get("draft_shot"))
+    return (
+        command.key, command.execution.stage, data.get("shot_id"), data.get("draft_shot"),
+        isinstance(command, CompleteFilmNarrationGeneration),
+    )
 
 
 def _story_structure(story: str) -> tuple[int, tuple[tuple[int, tuple[int, ...]], ...]]:
@@ -668,8 +744,8 @@ def _edit_episode(
                 raise ConflictError("原生成范围已变化，请重新读取。")
             command = change.generation
             key = command.key
-            slot = command.draft_shot
-            if (slot.scene_number, slot.shot_number) not in available_slots:
+            slot = command.draft_shot if isinstance(command, CompleteFilmDraftGeneration) else None
+            if slot is not None and (slot.scene_number, slot.shot_number) not in available_slots:
                 raise ValidationAppError("新增生成必须引用本集已有或明确新增的逻辑镜头。")
             if key in generation_indices or key in inserted_generations:
                 raise ValidationAppError("新增生成项必须使用全新的生成名称。")
@@ -677,8 +753,8 @@ def _edit_episode(
             generations.append(command)
             diffs.append(FilmRevisionChange(
                 kind=change.kind, episode_number=episode.episode_number,
-                generation_key=key, story_scene_number=slot.scene_number,
-                story_shot_number=slot.shot_number,
+                generation_key=key, story_scene_number=slot.scene_number if slot else None,
+                story_shot_number=slot.shot_number if slot else None,
                 before=_value("null", "原方案没有这项生成"),
                 after=_value(_generation_content(command)),
             ))

@@ -96,8 +96,18 @@ export function ShotContinuityCompare({
     candidate?.stage === "video" || (!candidate && currentShot?.formal_video_artifact_id),
   );
 
-  // Reset checklist when candidate, shot, or binding identities change
-  const evidenceIdentityKey = `${shotId}:${candidate?.artifactId ?? "formal"}:${candidate?.nodeRunId ?? ""}:${bindings.map((b) => `${b.asset_version_id}:${b.artifact_id}`).join(",")}`;
+  // Keep the checklist attached to the evidence actually shown, not a generic formal slot.
+  const evidenceIdentityKey = JSON.stringify([
+    projectId,
+    shotId,
+    currentShot?.version,
+    activeArtifactId,
+    activeIsVideo,
+    candidate?.stage,
+    candidate?.nodeRunId,
+    candidate?.contentHash,
+    bindings.map(({ asset_version_id, artifact_id }) => [asset_version_id, artifact_id]),
+  ]);
   useEffect(() => {
     setChecklist({ ...INITIAL_CHECKLIST });
     setShowIssueForm(false);
@@ -412,7 +422,7 @@ export function ShotContinuityCompare({
                       rows={3}
                       value={issueNote}
                       onChange={(e) => setIssueNote(e.target.value)}
-                      placeholder="例如：第二镜角色服装由蓝色变成了红色，与参考资产及前镜末帧不符..."
+                      placeholder="例如：第二镜角色服装由蓝色变成了红色，与参考素材及前镜末帧不符..."
                       data-testid="continuity-issue-note-input"
                     />
                   </Field>

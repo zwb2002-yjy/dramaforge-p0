@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import zlib
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
@@ -26,6 +27,46 @@ from app.shared.errors import NotFoundError, ValidationAppError
 
 CHECKPOINT_SCHEMA = "director_runtime_checkpoints"
 SUPPORTED_CHECKPOINT_VERSION = len(_CHECKPOINT_MIGRATIONS) - 1
+
+
+# Limit compression to large serialized msgpack values. Keep the ordinary
+# format for small, oversized and poorly compressible values. Readers of
+# this database must keep support for this tag once it has been written.
+# The cap applies only to this codec, not to the graph or legacy msgpack.
+_COMPRESSED_MSGPACK = "dramaforge-zlib-msgpack-v1"
+_MIN_COMPRESS_BYTES = 4 * 1024
+_MAX_INFLATED_BYTES = 8 * 1024 * 1024
+_MAX_COMPRESSED_BYTES = _MAX_INFLATED_BYTES * 7 // 8
+
+
+class CheckpointSerializer(JsonPlusSerializer):
+    """Compress large checkpoint and pending write payloads without changing state."""
+
+    def __init__(self) -> None:
+        super().__init__(allowed_msgpack_modules=())
+
+    def dumps_typed(self, obj: Any) -> tuple[str, bytes]:
+        kind, payload = super().dumps_typed(obj)
+        if kind == "msgpack" and _MIN_COMPRESS_BYTES <= len(payload) <= _MAX_INFLATED_BYTES:
+            compressed = zlib.compress(payload, level=1)
+            if len(compressed) <= len(payload) * 7 // 8:
+                return _COMPRESSED_MSGPACK, compressed
+        return kind, payload
+
+    def loads_typed(self, data: tuple[str, bytes]) -> Any:
+        kind, payload = data
+        if kind != _COMPRESSED_MSGPACK:
+            return super().loads_typed(data)
+        if len(payload) > _MAX_COMPRESSED_BYTES:
+            raise ValueError("Invalid compressed Director checkpoint payload")
+        decoder = zlib.decompressobj()
+        try:
+            decoded = decoder.decompress(payload, _MAX_INFLATED_BYTES + 1)
+        except zlib.error as exc:
+            raise ValueError("Invalid compressed Director checkpoint payload") from exc
+        if len(decoded) > _MAX_INFLATED_BYTES or not decoder.eof or decoder.unused_data:
+            raise ValueError("Invalid compressed Director checkpoint payload")
+        return super().loads_typed(("msgpack", decoded))
 
 
 def checkpoint_dsn(settings: Settings) -> str:
@@ -92,7 +133,7 @@ class ProjectCheckpointer(BaseCheckpointSaver[str]):
 async def scoped_checkpointer(
     settings: Settings, *, project_id: UUID,
 ) -> AsyncIterator[ProjectCheckpointer]:
-    serializer = JsonPlusSerializer(allowed_msgpack_modules=())
+    serializer = CheckpointSerializer()
     connection = AsyncPostgresSaver.from_conn_string(checkpoint_dsn(settings), serde=serializer)
     async with connection as saver:
         yield ProjectCheckpointer(saver, project_id)

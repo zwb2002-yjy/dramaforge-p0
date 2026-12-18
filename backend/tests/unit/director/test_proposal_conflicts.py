@@ -3,6 +3,7 @@ from app.access.models import Project, User
 from app.assets.models import Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
+from app.director.turn_service import DirectorTurnService
 from app.workbench.shot_service import ShotDesignService
 from tests.unit.test_director_agent_service import ScriptedModel, execute, submit
 from tests.unit.test_director_agent_service import agent_world as agent_world
@@ -33,7 +34,9 @@ async def test_only_changes_to_the_proposed_shot_stop_the_turn(agent_world, chan
                 target_id = world.shot_id if changes_target else second_id
                 project = await session.get(Project, world.service.project_id)
                 actor = await session.get(User, world.service.actor_id)
-                await ShotDesignService(session).update_shot_design(
+                await ShotDesignService(
+                    session, save_effects_factory=DirectorTurnService,
+                ).update_shot_design(
                     project_id=project.id, shot_id=target_id, actor=actor,
                     expected_version=target_version if changes_target else second_version,
                     image_prompt="用户调整了镜头。",

@@ -19,6 +19,7 @@ from app.director.context_metrics import DirectorUsageRead
 from app.director.library_citations import LibraryCitation, visible_citations
 from app.director.stream_emitter import REDIS_DEADLINE_SECONDS, TurnStreamScope
 from app.director.turn_service import DirectorTurnService
+from app.director.usage_advisory import UsageAdvisory, usage_advisory
 from app.shared.errors import NotFoundError
 
 TERMINAL = frozenset({"completed", "failed", "cancelled", "stale", "awaiting_user", "rejected"})
@@ -42,6 +43,7 @@ class TurnStreamSnapshot(BaseModel):
     transport_status: str | None
     citations: list[LibraryCitation]
     model_usage: DirectorUsageRead | None = None
+    usage_advisory: UsageAdvisory | None = None
     operations: list[TurnStreamOperation] = Field(default_factory=list)
 
 
@@ -134,5 +136,6 @@ async def read_turn_stream_snapshot(
     return TurnStreamSnapshot(
         turn_id=scope.turn_id, status=turn.status, sequence=sequence, text=text, message=message,
         proposal_ids=proposal_ids, transport_status=turn.transport_status, citations=citations,
-        model_usage=DirectorUsageRead.from_turn(turn), operations=operations,
+        model_usage=DirectorUsageRead.from_turn(turn), usage_advisory=usage_advisory(turn),
+        operations=operations,
     )

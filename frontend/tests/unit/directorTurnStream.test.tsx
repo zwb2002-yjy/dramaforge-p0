@@ -84,6 +84,17 @@ it("recovers via the workspace connection and rejects stale project or actor eve
               reported_cost: "0.03",
               currency: "USD",
             },
+            usage_advisory: {
+              code: "long_turn_usage",
+              message:
+                "本轮已累计 110000 token、1 次模型调用，超过软提醒阈值；本轮会继续，不会中断。",
+              prompt_tokens: 60000,
+              completion_tokens: 50000,
+              total_tokens: 110000,
+              model_calls: 1,
+              token_limit: 100000,
+              model_call_limit: 20,
+            },
           },
         }),
       }),
@@ -95,6 +106,8 @@ it("recovers via the workspace connection and rejects stale project or actor eve
     reported_cost: "0.03",
     currency: "USD",
   });
+  expect(hook.result.current?.usageAdvisory?.total_tokens).toBe(110000);
+  expect(hook.result.current?.usageAdvisory?.message).toContain("不会中断");
   expect(read).not.toHaveBeenCalled();
   await act(async () => {
     setWorkspaceEventsConnected("ws", false);

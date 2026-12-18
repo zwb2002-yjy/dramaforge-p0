@@ -1318,8 +1318,10 @@ async def test_prepare_preview_is_read_only_and_stable(session: AsyncSession) ->
 
 
 @pytest.mark.parametrize("has_other_default", [False, True])
+@pytest.mark.parametrize("change_rate_only", [False, True], ids=["voice", "rate-only"])
 async def test_single_export_voice_uses_the_confirmed_choice_without_editing_project_defaults(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, has_other_default: bool
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, has_other_default: bool,
+    change_rate_only: bool,
 ) -> None:
     from app.access.models import Workspace
     from app.execution.models import ProviderOperation
@@ -1377,12 +1379,22 @@ async def test_single_export_voice_uses_the_confirmed_choice_without_editing_pro
         project_id=project.id, edit_session_id=edit.id, expected_timeline_version=edit.version
     )
     first = VoiceCommandSelection(binding_id=binding.id, voice_id="v1")
-    second = VoiceCommandSelection(binding_id=binding.id, voice_id="v2")
+    second = first.model_copy(
+        update={"rate_percent": 10} if change_rate_only else {"voice_id": "v2"},
+    )
     preview = await preview_formal_tail(session, **scope, voice_selection=first)
     voice_ops = [op for op in preview.operations if op.requires_provider]
     assert voice_ops and all(
         op.model_identity["voice"] == "v1" and op.dialogue and op.egress for op in voice_ops
     )
+    changed = await preview_formal_tail(session, **scope, voice_selection=second)
+    assert changed.preparation_fingerprint != preview.preparation_fingerprint
+    if change_rate_only:
+        changed_voice_ops = [op for op in changed.operations if op.requires_provider]
+        assert changed_voice_ops and all(
+            op.model_identity["voice"] == "v1" and op.model_identity["rate_percent"] == 10
+            for op in changed_voice_ops
+        )
     keys = [op.operation_key for op in preview.operations]
     with pytest.raises(ConflictError):
         await prepare_formal_tail(

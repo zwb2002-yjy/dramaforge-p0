@@ -301,8 +301,8 @@ aiohttp do not follow redirects. Prisma's local control channel uses fixed
 port 4001 rather than a broad loopback port grant. Admin and data keys remain
 separate. The one-shot trusted `litellm-bootstrap` provisions restricted service
 keys without upstream calls or secret output. Only the API receives the model
-management key; generation workers do not. The API keeps existing workspace
-ownership/RLS and CSRF enforcement, while the Proxy enforces immutable managed
+management key; generation workers do not. The API enforces workspace ownership
+in the application and checks CSRF on writes, while the Proxy enforces immutable managed
 targets and monotonic credential revisions. This is restricted credentials in
 the same API process, not full management-process isolation.
 
@@ -398,6 +398,10 @@ N06未来实施清理已盘点的TTS_ENABLED、TTS_ENGINE、TTS_VOICE、TTS_PROX
 本地空对白静音与本地ASR不属于TTS模型兜底。现有其它连接凭据、网络设置和授权不因这项清理被重写。
 
 ### 维护窗口与升级顺序
+
+本节历史 D7 的角色/RLS 表述不代表当前产品的数据授权。
+现行私有/公共访问验证在[应用入口](DATA_MODEL.md#当前应用授权与后台归属)；
+升级脚本仍检查运行登录及其角色成员关系不具备 superuser / BYPASSRLS，但此项不是行隔离证据。
 
 宿主升级命令使用 Python 3 和本机 Docker。由 Owner 确认维护窗口、当前部署身份、可恢复的密钥及隔离还原目标后执行。
 Windows 入口为 `./install.ps1 -UpgradeConfig <配置文件>`；Linux／WSL 入口为

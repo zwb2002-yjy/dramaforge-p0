@@ -26,6 +26,7 @@ from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunP
 from app.director.master_runs import MasterRunService
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
 from app.director.turn_models import DirectorTurn
+from app.director.turn_service import DirectorTurnService
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.film_port import FilmProduction, require_film_first_frame
 from app.production.final_film import _assert_planned_formal_selections
@@ -427,7 +428,9 @@ async def test_planned_selection_refuses_fenced_or_rejected_candidate(
         decision = await fixture.decide(session, "rejected")
         assert decision.artifact_id == fixture.artifact.id
     elif condition == "shot_changed":
-        await ShotDesignService(session).update_shot_design(
+        await ShotDesignService(
+            session, save_effects_factory=DirectorTurnService,
+        ).update_shot_design(
             project_id=fixture.project.id, shot_id=fixture.shot.id, actor=fixture.actor,
             expected_version=fixture.shot.version, image_prompt="A moves toward the door",
         )
@@ -1342,15 +1345,26 @@ async def test_planned_draft_without_first_frame_requires_a_verified_destination
 async def test_planned_first_frame_materializes_original_reference_and_real_wire(
     session: AsyncSession,
     planned_selection_fixture: _PlannedSelectionFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
 
     from app.access.guard import select_access_scope
+    from app.contracts.delivered_film import (
+        DeliveredEpisodeEvidence,
+        DeliveredEpisodeSnapshot,
+        DeliveredFirstFrameBinding,
+        DeliveredFirstFrameChoice,
+        DeliveredMediaBinding,
+    )
+    from app.contracts.production_film import CompleteFilmDraftGeneration
     from app.director.complete_film_plan import (
         CompleteFilmEpisodeInput,
         freeze_generation,
         materialize_film_generation,
     )
+    from app.production import film_port
     from app.providers.destinations import DestinationService, destination_configuration_hash
     from app.providers.models import (
         ProviderConnection,
@@ -1560,6 +1574,209 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
     assert command.compiler_wire_fingerprint is not None and len(command.references) == 1
     assert command.references[0].artifact_id == fixture.artifact.id
     assert command.references[0].fingerprint == fixture.artifact.content_hash
+
+    # Keep the same artifact, model, compiler, contract and destination; isolate
+    # the source comparison after a verified historical receipt is available.
+    assert isinstance(motion, CompleteFilmDraftGeneration) and motion.first_frame is not None
+    historical_episode = CompleteFilmEpisodeInput.model_validate({
+        **episode.model_dump(mode="json"),
+        "generations": [{
+            **motion.model_dump(mode="json"),
+            "first_frame": {
+                "generation_key": motion.first_frame.generation_key,
+                "source": "delivered_plan_formal_keyframe",
+            },
+        }],
+    })
+    [historical_motion] = historical_episode.generations
+    delivered = DeliveredFirstFrameBinding(
+        choice=DeliveredFirstFrameChoice(
+            episode_number=1, generation_key=motion.first_frame.generation_key,
+            scene_number=1, shot_number=1,
+        ),
+        original=DeliveredEpisodeEvidence(
+            episode_number=1, episode_id=UUID(str(story["episode_id"])),
+            edit_session_id=uuid4(), timeline_version=1, timeline_hash="a" * 64,
+            export_id=uuid4(), render_node_run_id=uuid4(),
+            mp4_artifact_id=uuid4(), mp4_content_hash="b" * 64,
+        ),
+        video=DeliveredMediaBinding(
+            clip_id="old-clip", source_kind="shot_formal", shot_id=fixture.shot.id,
+            artifact_id=uuid4(), artifact_hash="c" * 64,
+        ),
+        frame_selection=cast(dict[str, object], receipt["technical_selection"]),
+    )
+    read_historical = AsyncMock(return_value=(command.references[0], fixture.shot.version))
+    frozen_scopes = []
+    freeze_first_frame_approval = film_port._freeze_first_frame_approval
+
+    async def record_scope(*args, **kwargs):
+        approval = await freeze_first_frame_approval(*args, **kwargs)
+        frozen_scopes.append(approval)
+        return approval
+
+    async def materialize_delivered(
+        frozen: CompleteFilmGenerationFacts, original: DeliveredFirstFrameBinding | None,
+    ):
+        return await materialize_film_generation(
+            production, actor=fixture.actor, project=fixture.project,
+            generation=historical_motion, story_receipt=story,
+            facts=frozen.model_dump(mode="json"), scope=fixture.origin,
+            delivered_first_frame=original,
+        )
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(film_port, "require_delivered_first_frame", read_historical)
+        isolated.setattr(film_port, "_freeze_first_frame_approval", record_scope)
+        delivered_facts = await freeze_generation(
+            session, actor=fixture.actor, project=fixture.project, film=historical_episode,
+            generation=historical_motion, story_receipt=story, production=production,
+        )
+        approved_scope = delivered_facts.reference_scope
+        assert approved_scope is not None
+        assert approved_scope.source == "delivered_plan_formal_keyframe"
+        delivered_shot, regenerated = await materialize_delivered(delivered_facts, delivered)
+        assert delivered_shot == shot_id
+        assert regenerated.references == command.references
+        assert regenerated.compiler_wire_fingerprint == command.compiler_wire_fingerprint
+
+        changed_source = delivered_facts.model_copy(update={
+            "reference_scope": approved_scope.model_copy(
+                update={"source": "approved_plan_formal_keyframe"},
+            ),
+        })
+        with pytest.raises(ConflictError) as mismatched_source:
+            await materialize_delivered(changed_source, delivered)
+        assert mismatched_source.value.details["code"] == "COMPLETE_FILM_PLAN_STALE"
+        with pytest.raises(ConflictError) as missing_receipt:
+            await materialize_delivered(delivered_facts, None)
+        assert missing_receipt.value.details["code"] == "COMPLETE_FILM_FIRST_FRAME_NOT_READY"
+
+    read_historical.assert_awaited_once_with(
+        session, project_id=fixture.project.id, actor_id=fixture.actor.id,
+        shot_id=fixture.shot.id, binding=delivered,
+    )
+    assert frozen_scopes == [approved_scope, approved_scope]
+
+    # An archive with the wrong video digest is not an original source, even
+    # if its video and shot IDs match. Exercise the real historical frame verifier.
+    with monkeypatch.context() as isolated:
+        load_original = AsyncMock(return_value=DeliveredEpisodeSnapshot(
+            evidence=delivered.original,
+            timeline={"clips": [{
+                "id": delivered.video.clip_id,
+                "source": {"artifact_id": str(delivered.video.artifact_id)},
+                "selection_snapshot": {"artifact_hash": "0" * 64},
+            }]},
+            technical_selections=[],
+        ))
+        isolated.setattr(film_port, "read_original_film_delivery", load_original)
+        with pytest.raises(ConflictError) as mismatched_original:
+            await materialize_delivered(delivered_facts, delivered)
+        assert mismatched_original.value.details["code"] == "COMPLETE_FILM_FIRST_FRAME_NOT_READY"
+    load_original.assert_awaited_once_with(
+        session, project_id=fixture.project.id, evidence=delivered.original,
+    )
+    assert await _generation_records(session) == before
+
+    async def read_confirmed_motion(episode, slot_facts, *, historical=None):
+        # Restore a confirmed snapshot, as already produced above by the real
+        # compiler. This fixture does not call the generation/approval path.
+        from app.contracts.delivered_film import DELIVERED_FILM_INPUT, DeliveredFilmEvidence
+        from app.director.complete_film_inputs import read_complete_film_inputs
+        from app.director.complete_film_plan import (
+            complete_film_workflows,
+            film_media_key,
+            freeze_timeline,
+            read_story_receipt,
+        )
+        from app.director.proposal_models import DirectorProposalItem
+        from tests.fixtures.director_master_runs import (
+            master_plan_payload,
+            seed_master_run_plan_proposal,
+            seed_master_run_turn,
+        )
+
+        project, actor = fixture.project, fixture.actor
+        scope = MasterRunService(session, actor=actor, project=project)
+        thread = await session.get(DirectorThread, fixture.run.source_thread_id)
+        assert thread is not None
+        turn = await seed_master_run_turn(session, project, actor, thread)
+        run = await scope.create_for_origin_turn(turn_id=turn.id, goal="复核首帧状态")
+        film = CompleteFilmPlanInput(title=episode.title, episodes=[episode])
+        flows, dependencies = complete_film_workflows(project.id, film)
+        current_story = {"episodes": {"1": await read_story_receipt(
+            session, project_id=project.id, episode_id=UUID(str(story["episode_id"])),
+            script_id=UUID(str(story["script_document_id"])), lock=False,
+        )}}
+        data = master_plan_payload(
+            run, flows=flows, dependencies=dependencies,
+            completion=fixture.plan.plan_data["completion"],
+            source_basis=fixture.plan.plan_data["source_basis"],
+            input_versions=await read_complete_film_inputs(
+                session, project_id=project.id, project_version=project.version,
+            ),
+            limits={**cast(dict, fixture.plan.plan_data["limits"]),
+                    "max_provider_calls": len(slot_facts)},
+            provider_reservations=0, new_provider_calls=len(slot_facts),
+            complete_film=film.model_dump(mode="json"),
+            timelines={"1": await freeze_timeline(
+                session, project_id=project.id, actor=actor, film=episode,
+            )},
+            carried_receipts={STORY_FLOW_KEY: {"apply_story": current_story}},
+            generation_facts={
+                film_media_key(1, key): facts.model_dump(mode="json")
+                for key, facts in slot_facts.items()
+            },
+        )
+        if historical is not None:
+            evidence = DeliveredFilmEvidence(
+                base={"master_run_id": fixture.run.id, "plan_id": fixture.plan.id,
+                      "plan_revision": fixture.plan.revision, "plan_hash": fixture.plan.plan_hash},
+                run_revision=fixture.run.revision, story=current_story,
+                episodes=(historical.original,), first_frames=(historical,),
+            ).model_dump(mode="json")
+            turn.intent_snapshot = {DELIVERED_FILM_INPUT: evidence}
+            data[DELIVERED_FILM_INPUT] = evidence
+        proposal = await seed_master_run_plan_proposal(session, project, actor, thread)
+        plan = await scope.append_plan(
+            run_id=run.id, proposal_id=proposal.id, plan_data=data, created_by_turn_id=turn.id,
+            schema_version=fixture.plan.schema_version,
+        )
+        decision = await session.get(DirectorProposalItem, plan.decision_ref)
+        assert decision is not None
+        decision.status, run.current_plan_id, run.status = "accepted", plan.id, "waiting"
+        await session.flush()
+        await scope._flows().create_from_plan(run=run, plan=plan)
+        confirmed = await scope.confirmed_complete_film(run)
+        assert confirmed is not None and confirmed.id == plan.id
+        return await scope.complete_film_preview(confirmed)
+
+    same_plan = await read_confirmed_motion(episode, {"still": still_facts, "motion": facts})
+    assert same_plan is not None and same_plan.input_stale_reasons == []
+    [pred] = [step for step in same_plan.episodes[0].steps
+              if step.generation_key == "still" and step.key == "adopt_media"]
+    assert pred.status == "pending"
+    [current_step] = [step for step in same_plan.episodes[0].steps
+                      if step.generation_key == "motion" and step.key == "generate_media"]
+    assert (current_step.status, current_step.wait_reason) == (
+        "pending", "COMPLETE_FILM_FIRST_FRAME_NOT_READY",
+    )
+
+    historical_plan = await read_confirmed_motion(
+        historical_episode, {"motion": delivered_facts}, historical=delivered,
+    )
+    assert historical_plan is not None and historical_plan.input_stale_reasons == []
+    historical_preview = historical_plan.episodes[0]
+    assert {step.generation_key for step in historical_preview.steps} == {"motion", None}
+    assert historical_preview.generation_facts["motion"].reference_scope == approved_scope
+    [historical_step] = [step for step in historical_preview.steps
+                         if step.generation_key == "motion" and step.key == "generate_media"]
+    assert (historical_step.status, historical_step.wait_reason, historical_step.retryable) == (
+        "pending", None, False,
+    )
+    assert await _generation_records(session) == before
+
     await DestinationService(session, actor=fixture.actor, workspace=workspace).declare(
         binding_ref=str(video.id), expected_revision=target.revision,
         expected_configuration_hash=destination_configuration_hash(video, connection),
@@ -1576,6 +1793,11 @@ async def test_planned_first_frame_materializes_original_reference_and_real_wire
             first_frame_receipt=receipt,
         )
     assert changed_destination.value.details["code"] == "COMPLETE_FILM_PLAN_STALE"
+    with monkeypatch.context() as isolated:
+        isolated.setattr(film_port, "require_delivered_first_frame", read_historical)
+        with pytest.raises(ConflictError) as stale_delivered_destination:
+            await materialize_delivered(delivered_facts, delivered)
+        assert stale_delivered_destination.value.details["code"] == "COMPLETE_FILM_PLAN_STALE"
     assert await _generation_records(session) == before
 
 

@@ -65,6 +65,10 @@ const errors: Record<string, string> = {
   DIRECTOR_TOKEN_COUNT_UNAVAILABLE: reconnect,
   DIRECTOR_TOKEN_CONTENT_UNSUPPORTED:
     "所选模型读不了这份附件。请改用支持图片的模型，或只发送文字。",
+  VISION_MODEL_UNSUPPORTED: "所选模型不支持图片审看，未检查画面。可继续人工审片。",
+  VISION_ATTACHMENT_UNAVAILABLE: "所选画面未能读取，未检查。请重新选帧或继续人工审片。",
+  FRAME_REVIEW_TARGET_STALE: "镜头已更新，未审看旧画面。请重新选择。",
+  FRAME_REVIEW_TARGET_UNAVAILABLE: "画面不属于当前镜头，未审看。请重新选择。",
   DIRECTOR_TOKEN_OPTION_UNSUPPORTED: "所选模型无法使用这组设置。请调整生成选项后再试。",
   DIRECTOR_CONTEXT_CONTRACT_STALE: "所选模型的设置已更新。请重新打开对话，核对后继续。",
   EGRESS_EXTERNAL_CLOUD_DISABLED:
@@ -98,6 +102,10 @@ const errors: Record<string, string> = {
   DELIVERY_OUTPUT_SLOT_UNAVAILABLE: "这一集已有交付任务，请查看制作进度。",
   PLAN_CONFIRMATION_UNAVAILABLE: "方案已更新，请查看最新版本。",
   PLAN_APPLY_CHOICE_CONFLICT: "这个方案已经处理，请查看最新状态。",
+  MEMORY_NOTE_NOT_FOUND: "这条记忆已更新，请刷新后重试。",
+  MEMORY_PROMOTION_UNAVAILABLE:
+    "只有你直接说出的偏好、约束或否决可以提升到全片；建议、来源资料和局部例外保持原范围。",
+  MEMORY_BUDGET_EXCEEDED: "全片记忆已满，请先撤回或忘记一条全片规则后再提升。",
 };
 
 export function agentErrorCode(error: unknown): string | undefined {

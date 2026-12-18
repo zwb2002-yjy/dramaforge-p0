@@ -12,7 +12,14 @@ import hashlib
 import json
 from collections.abc import Sequence
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from app.director.creative_capabilities.composer import (
     CreativeSkillComposer,
@@ -29,10 +36,100 @@ _MAX_SKILLS = 32
 _MAX_CONTEXT_BYTES = 65_536
 # Headroom for the tool receipt's call identity, provenance and JSON envelope.
 _MAX_PRODUCT_BYTES = 20_000
+_SKILL_VALUE_BYTES = 2_000
+SKILL_OUTPUT_CONFLICT = "SkillOutputConflict"
+SKILL_OUTPUT_CONFLICT_MESSAGE = "Methods disagree on draft fields; wait for the user's choice."
 
 
 class SkillProductTooLarge(ValueError):
     pass
+
+
+def _normalized_draft_value(candidate: str) -> str:
+    normalized = candidate.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized or len(normalized.encode("utf-8")) > _SKILL_VALUE_BYTES:
+        raise ValueError("Skill outputs must be nonempty and bounded")
+    return normalized
+
+
+class SkillConflictAlternative(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    skill_id: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_.-]+$")
+    skill_version: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_.+-]+$")
+    contract_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    display_name: str = Field(min_length=1, max_length=100)
+    kind: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_.-]+$")
+    value: str = Field(min_length=1, max_length=_SKILL_VALUE_BYTES)
+
+    @field_validator("display_name")
+    @classmethod
+    def safe_name(cls, value: str) -> str:
+        if not value.strip() or any(ord(char) < 32 for char in value):
+            raise ValueError("Method name is not usable in a choice")
+        return value
+
+    @field_validator("value")
+    @classmethod
+    def bounded_normalized(cls, value: str) -> str:
+        if (
+            _normalized_draft_value(value) != value
+            or any(ord(char) < 32 and char not in "\n\t" for char in value)
+        ):
+            raise ValueError("Skill evidence must contain normalized, displayable drafts")
+        return value
+
+
+class SkillFieldConflict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    field: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    alternatives: list[SkillConflictAlternative] = Field(min_length=2, max_length=4)
+
+    @model_validator(mode="after")
+    def distinct_alternatives(self) -> SkillFieldConflict:
+        if (
+            len({item.skill_id for item in self.alternatives}) != len(self.alternatives)
+            or len({(item.kind, item.value) for item in self.alternatives}) < 2
+        ):
+            raise ValueError("Alternatives do not represent distinct conflicting methods")
+        return self
+
+
+class SkillConflictEvidence(BaseModel):
+    """Bounded disputed fields and their frozen method identities, never a product."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    source_context_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    fields: list[SkillFieldConflict] = Field(min_length=1, max_length=24)
+    omitted_fields: int = Field(default=0, ge=0, le=23)
+
+    @model_validator(mode="after")
+    def bounded_fields(self) -> SkillConflictEvidence:
+        if (
+            len(self.fields) + self.omitted_fields > 24
+            or len({item.field for item in self.fields}) != len(self.fields)
+        ):
+            raise ValueError("Conflicting fields must be distinct and bounded")
+        return self
+
+
+class SkillOutputConflict(ValueError):
+    def __init__(self, evidence: SkillConflictEvidence) -> None:
+        super().__init__(SKILL_OUTPUT_CONFLICT_MESSAGE)
+        self.evidence = evidence
+
+
+def read_skill_conflict(details: object) -> SkillConflictEvidence | None:
+    """Reject untyped, oversize or unrelated details before retaining or using them."""
+    if not isinstance(details, dict) or set(details) != {"conflict"}:
+        return None
+    try:
+        evidence = SkillConflictEvidence.model_validate(details["conflict"])
+    except ValidationError:
+        return None
+    return evidence if _fits_product(evidence) else None
 
 
 class SkillDraftInvocation(BaseModel):
@@ -81,7 +178,7 @@ def compile_skill_product(
 ) -> SkillProduct:
     """Normalize and compose concrete draft outputs against the frozen method schemas."""
     skills = _selection([item.skill_id for item in request.methods], "applied")
-    output: dict[str, SkillProductField] = {}
+    drafts: dict[str, list[tuple[str, str, str]]] = {}
     hashes = {}
     verified_choices = []
     for invocation in request.methods:
@@ -107,21 +204,44 @@ def compile_skill_product(
             {"skill_id": invocation.skill_id, "inputs": invocation.draft_inputs}
         )
         for field, candidate in invocation.draft_outputs.items():
-            normalized = candidate.replace("\r\n", "\n").replace("\r", "\n").strip()
-            if not normalized or len(normalized.encode("utf-8")) > 2000:
-                raise ValueError("Skill outputs must be nonempty and bounded")
-            previous = output.get(field)
-            if previous is not None and (
-                previous.value != normalized or previous.kind != kind_by_field[field]
-            ):
-                raise ValueError("Selected methods produce conflicting values")
-            output[field] = SkillProductField(
+            drafts.setdefault(field, []).append((
+                invocation.skill_id, kind_by_field[field], _normalized_draft_value(candidate),
+            ))
+    values: list[SkillProductField] = []
+    conflicts: list[SkillFieldConflict] = []
+    for field, candidates in sorted(drafts.items()):
+        if len({(kind, value) for _, kind, value in candidates}) > 1:
+            conflicts.append(SkillFieldConflict(
                 field=field,
-                kind=kind_by_field[field],
-                value=normalized,
-                skills=[*(previous.skills if previous else []), invocation.skill_id],
-            )
-    values = [output[field] for field in sorted(output)]
+                alternatives=[
+                    SkillConflictAlternative.model_validate({
+                        "skill_id": key,
+                        "skill_version": contracts[key].get("skill_version"),
+                        "contract_hash": hashes[key],
+                        "display_name": contracts[key].get("display_name"),
+                        "kind": kind,
+                        "value": value,
+                    })
+                    for key, kind, value in candidates
+                ],
+            ))
+        else:
+            _, kind, value = candidates[0]
+            values.append(SkillProductField(
+                field=field, kind=kind, value=value, skills=[key for key, _, _ in candidates],
+            ))
+    if conflicts:
+        evidence = SkillConflictEvidence(source_context_hash=source_context_hash, fields=conflicts)
+        while len(evidence.fields) > 1 and not _fits_product(evidence):
+            # Keep complete alternatives for each retained field. Do not turn a verified
+            # conflict into an ordinary retry just because the complete list is too large.
+            evidence = evidence.model_copy(update={
+                "fields": evidence.fields[:-1],
+                "omitted_fields": evidence.omitted_fields + 1,
+            })
+        if not _fits_product(evidence):
+            raise SkillProductTooLarge("The combined conflict evidence exceeds the draft budget")
+        raise SkillOutputConflict(evidence)
     input_hash = hashlib.sha256(
         _json(
             {
@@ -145,9 +265,13 @@ def compile_skill_product(
         observed_versions=observed_versions,
         tools=sorted(allowed_tools),
     )
-    if len(product.model_dump_json().encode("utf-8")) > _MAX_PRODUCT_BYTES:
+    if not _fits_product(product):
         raise SkillProductTooLarge("The combined skill product exceeds the draft byte budget")
     return product
+
+
+def _fits_product(value: BaseModel) -> bool:
+    return len(value.model_dump_json().encode("utf-8")) <= _MAX_PRODUCT_BYTES
 
 
 def _json(value: object) -> str:

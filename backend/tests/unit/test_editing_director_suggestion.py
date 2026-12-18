@@ -321,10 +321,10 @@ async def test_editing_text_checks_the_actual_saved_subtitle_scope_before_submis
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.director.invocation_models import DirectorInvocation
-    from app.director.text_transport import DirectorTextRuntimeAdapter
     from app.editing.timeline_schema import timeline_hash
     from app.providers.model_profiles.orm import ProductionModelProfile
     from app.providers.model_profiles.slots import ModelSlot
+    from tests.fixtures.director_text import text_adapter
     from tests.unit.test_director_text_transport import MODEL_ID, _registry
 
     project, edit, user, *_ = await _seed(session)
@@ -358,7 +358,7 @@ async def test_editing_text_checks_the_actual_saved_subtitle_scope_before_submis
         "app.director.story_text_sources.read_applied_edit_sources", denied_save_context,
     )
     service = EditingDirectorSuggestionService(
-        session, text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        session, text_transport=text_adapter(session, registry=_registry(handler)),
     )
     with pytest.raises(ValidationAppError) as denied:
         await service.suggest(

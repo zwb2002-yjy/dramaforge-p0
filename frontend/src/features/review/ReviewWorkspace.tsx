@@ -92,7 +92,9 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
     ("shotId" in targetSearch && !targetSearch.shotId);
   const target = parseReviewTarget(targetSearch);
   const queryClient = useQueryClient();
-  const showPreview = useContext(StudioSelection)?.show;
+  const studio = useContext(StudioSelection);
+  const showPreview = studio?.show;
+  const showAttachment = studio?.showAttachment;
   const player = useRef<HTMLVideoElement>(null);
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [note, setNote] = useState("");
@@ -111,8 +113,8 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
   useEffect(() => {
     setNote("");
     setRepairOpen(false);
-    setEvidenceTime(null);
-  }, [shotId]);
+    setEvidenceTime(target?.frameTimeMs === undefined ? null : Number(target.frameTimeMs) / 1000);
+  }, [shotId, target?.frameTimeMs]);
 
   const workbench = useQuery({
     queryKey: queryKeys.shot.reviewWorkbench(projectId, shotId),
@@ -201,6 +203,31 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
   const previewHash = candidates.find(
     (candidate) => candidate.artifactId === previewId,
   )?.contentHash;
+  const repairTarget =
+    targetValid && target && shot
+      ? {
+          artifact_id: target.artifactId,
+          stage: target.stage,
+          expected_shot_version: shot.version,
+          ...(previewHash ? { artifact_hash: previewHash } : {}),
+        }
+      : undefined;
+  function attachReviewFrames(hash: string, times: (number | null)[]) {
+    if (!showAttachment || !shot || !previewId || !/^[0-9a-f]{64}$/.test(hash)) return;
+    showAttachment({
+      label: "本次审片的取样画面",
+      frameReview: {
+        shotId: shot.id,
+        shotVersion: shot.version,
+        parts: times.map((time) => ({
+          kind: "artifact",
+          artifact_id: previewId,
+          expected_content_hash: hash,
+          transform: { max_edge: 560, frame_time_ms: time },
+        })),
+      },
+    });
+  }
   const previewIsVideo = Boolean(videoId);
   const previewShotId = shot?.id;
   useEffect(() => {
@@ -361,6 +388,7 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
                       reviewKind="video_drift"
                       stage="formal_video"
                       onSelectTime={setEvidenceTime}
+                      onFrameReview={showAttachment ? attachReviewFrames : undefined}
                     />
                   </Disclosure>
                 </>
@@ -395,8 +423,23 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
             <p className="muted">尚未选择正式关键帧，当前没有可供图片批注的正式产物。</p>
           ) : null}
 
+          {previewHash && showAttachment && previewId && (
+            <Button
+              type="button"
+              onClick={() => {
+                const videoTime = player.current?.currentTime;
+                if (previewIsVideo && (videoTime === undefined || !Number.isFinite(videoTime)))
+                  return;
+                attachReviewFrames(previewHash, [
+                  previewIsVideo && videoTime !== undefined ? Math.floor(videoTime * 1000) : null,
+                ]);
+              }}
+            >
+              附上当前画面问导演
+            </Button>
+          )}
           <section className="review-decisions">
-            <SectionHeader title="人工判断" />
+            <SectionHeader title="审片结论" />
             {shot && keyframeId ? (
               <HumanReviewDecisionPanel
                 projectId={projectId}
@@ -472,14 +515,16 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
               type="button"
               data-testid="review-open-repair"
               onClick={() => setRepairOpen((open) => !open)}
-              disabled={!shotId}
+              disabled={!shotId || (explicitTarget && !repairTarget)}
             >
               {repairOpen ? "收起修复计划" : "创建修复计划"}
             </Button>
-            {repairOpen && shotId && (
+            {repairOpen && shotId && (!explicitTarget || repairTarget) && (
               <RepairPlanPanel
                 projectId={projectId}
                 shotId={shotId}
+                target={repairTarget}
+                linkedRepairId={target?.repairRequestId}
                 onClose={() => setRepairOpen(false)}
               />
             )}

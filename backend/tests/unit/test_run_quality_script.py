@@ -4,8 +4,87 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 # Execution order, failures and resource ownership are exercised by the native shell suite.
+
+_QUALITY_RUN_ID = "INSTITUTION_QUALITY_RUN_ID"
+_QUALITY_PROJECT_EXPRESSION = "${COMPOSE_PROJECT_NAME:-}"
+_QUALITY_RUN_ID_SERVICES = frozenset({
+    "institution-api-quality", "institution-worker-quality",
+    "institution-gateway-bootstrap-quality", "institution-upstream-quality",
+})
+
+
+def _assert_institution_environment(service: str, environment: dict[str, object]) -> None:
+    # This is the project identity supplied by the runner's explicit Compose
+    # -p, not a credential or transport setting. Only the synthetic peer and
+    # the three consumers that authenticate it need to see it.
+    assert isinstance(environment, dict), service
+    if service in _QUALITY_RUN_ID_SERVICES:
+        assert environment.get(_QUALITY_RUN_ID) == _QUALITY_PROJECT_EXPRESSION, service
+    else:
+        assert _QUALITY_RUN_ID not in environment, service
+    for key, value in environment.items():
+        if key == _QUALITY_RUN_ID:
+            continue
+        assert value is not None and "${" not in key and "${" not in str(value), (service, key)
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        assert not environment.get(key), (service, key)
+
+
+@pytest.mark.parametrize(("service", "overrides"), [
+    ("institution-browser-quality", {_QUALITY_RUN_ID: _QUALITY_PROJECT_EXPRESSION}),
+    ("institution-bootstrap-quality", {_QUALITY_RUN_ID: _QUALITY_PROJECT_EXPRESSION}),
+    ("institution-gateway-bootstrap-quality", {_QUALITY_RUN_ID: "${CALLER_RUN_ID:-}"}),
+    ("institution-worker-quality", {_QUALITY_RUN_ID: "${COMPOSE_PROJECT_NAME:-other}"}),
+    ("institution-upstream-quality", {_QUALITY_RUN_ID: ""}),
+    ("institution-api-quality", {"LITELLM_API_KEY": _QUALITY_PROJECT_EXPRESSION}),
+    ("institution-api-quality", {"LITELLM_GATEWAY_URL": "${LITELLM_GATEWAY_URL}"}),
+    ("institution-worker-quality", {"HTTPS_PROXY": "${HTTPS_PROXY}"}),
+    ("institution-api-quality", {"LITELLM_API_KEY": None}),
+])
+def test_quality_run_identity_does_not_allow_other_environment_inheritance(
+    service: str, overrides: dict[str, object],
+) -> None:
+    environment: dict[str, object] = (
+        {_QUALITY_RUN_ID: _QUALITY_PROJECT_EXPRESSION}
+        if service in _QUALITY_RUN_ID_SERVICES else {}
+    )
+    environment.update(overrides)
+    with pytest.raises(AssertionError):
+        _assert_institution_environment(service, environment)
+
+
+def _assert_run_id_consumers(services: dict[str, dict[str, object]]) -> None:
+    consumers = set()
+    for name, service in services.items():
+        environment = service.get("environment", {})
+        if isinstance(environment, dict):
+            keys = set(environment)
+        elif isinstance(environment, list):
+            keys = {item.partition("=")[0] for item in environment if isinstance(item, str)}
+        else:
+            continue
+        if _QUALITY_RUN_ID in keys:
+            consumers.add(name)
+    assert consumers == _QUALITY_RUN_ID_SERVICES
+
+
+@pytest.mark.parametrize("unexpected", [
+    {_QUALITY_RUN_ID: _QUALITY_PROJECT_EXPRESSION},
+    [_QUALITY_RUN_ID],
+    [f"{_QUALITY_RUN_ID}={_QUALITY_PROJECT_EXPRESSION}"],
+])
+def test_only_named_isolated_roles_can_consume_the_quality_run_identity(unexpected: object) -> None:
+    services = {
+        name: {"environment": {_QUALITY_RUN_ID: _QUALITY_PROJECT_EXPRESSION}}
+        for name in _QUALITY_RUN_ID_SERVICES
+    }
+    services["backend-quality"] = {"environment": unexpected}
+    with pytest.raises(AssertionError):
+        _assert_run_id_consumers(services)
 
 
 def test_ci_and_release_invoke_unfiltered_full_gate() -> None:
@@ -58,17 +137,18 @@ def test_ci_and_release_invoke_unfiltered_full_gate() -> None:
 
 
 def test_institution_business_processes_use_only_the_isolated_proxy() -> None:
-    """An inherited Compose change must not expose the real-API fixture to providers."""
+    """Real-API fixtures may reach only the isolated proxy and same-run synthetic peer."""
     import yaml
 
     compose = yaml.safe_load((REPO_ROOT / "docker-compose.quality.yml").read_text(encoding="utf-8"))
     services = compose["services"]
+    _assert_run_id_consumers(services)
     assert compose["networks"]["institution-quality"]["internal"] is True
     institution = {
         name: value for name, value in services.items() if name.startswith("institution-")
     }
     assert set(institution) >= {
-        "institution-worker-quality", "institution-api-quality", "institution-browser-quality",
+        *_QUALITY_RUN_ID_SERVICES, "institution-browser-quality",
     }
     proxy_name = "institution-litellm-quality"
     gateway_seed = "institution-gateway-bootstrap-quality"
@@ -91,11 +171,7 @@ def test_institution_business_processes_use_only_the_isolated_proxy() -> None:
             assert not service.get(forbidden), (name, forbidden)
         assert service.get("volumes", []) == allowed_mounts.get(name, []), name
         assert set(service.get("depends_on", {})) <= dependencies, name
-        environment = service.get("environment", {})
-        for key, value in environment.items():
-            assert "${" not in str(value), (name, key)
-        for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
-            assert not environment.get(key), (name, key)
+        _assert_institution_environment(name, service.get("environment", {}))
     for name in data_services:
         assert set(services[name]["networks"]) == {"default", "institution-quality"}
         assert not services[name].get("ports"), name
@@ -116,8 +192,21 @@ def test_institution_business_processes_use_only_the_isolated_proxy() -> None:
     }
     seed = institution[gateway_seed]
     assert seed["depends_on"] == {proxy_name: {"condition": "service_healthy"}}
-    assert seed["command"][-2:] == ["tests/fixtures/institution_bootstrap.py", "gateway"]
-    assert seed["environment"]["INSTITUTION_QUALITY_FIXTURE"] == "1"
+    quality_python = "/workspace/backend/.venv/bin/python"
+    assert institution["institution-bootstrap-quality"]["command"] == [
+        quality_python, "tests/fixtures/institution_bootstrap.py",
+    ]
+    for name, role in (
+        (gateway_seed, "gateway"), ("institution-api-quality", "api"),
+        ("institution-worker-quality", "worker"),
+    ):
+        assert institution[name]["command"] == [
+            quality_python, "tests/fixtures/institution_runtime.py", role,
+        ]
+        assert institution[name]["environment"]["INSTITUTION_QUALITY_FIXTURE"] == "1"
+    upstream = institution["institution-upstream-quality"]
+    assert upstream["command"] == [quality_python, "backend/tests/fixtures/mock_llm_server.py"]
+    assert upstream["environment"]["INSTITUTION_QUALITY_FIXTURE"] == "1"
     master = proxy["environment"]["LITELLM_MASTER_KEY"]
     assert "LITELLM_MASTER_KEY" not in seed["environment"]
     data_key = proxy["environment"]["LITELLM_API_KEY"]

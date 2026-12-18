@@ -213,10 +213,10 @@ CI/Release 另保留 `always()` 回收以覆盖取消场景；仅当入口通过
 是本地反馈入口。恢复 dev PR CI 须另行决定并同步 workflow、测试、RELEASE 与 Ruleset，
 不把历史方案中的路径分层视为已实现或自动生效。main 的必需检查名称只在 RELEASE 维护。
 
-单元测试的共享 SQLite client 夹具只证明功能路径；RLS、迁移和真实
-并发必须由 `tests/integration` 的 PostgreSQL 套件证明（种子阶段用管理员角色建库/种数据，
-测试主体再 `SET ROLE dramaforge_app`）。Worker 测试中注入 typed error 或 claim 是为了
-隔离编排行为，不替代 PG 的 claim/RLS 语义。
+单元测试的共享 SQLite client 夹具只证明功能路径。迁移、真实并发以及依赖持久数据的归属与拒绝行为
+须由 `tests/integration` 在隔离 PostgreSQL 中核对。现行用户隔离由真实 HTTP/服务入口的
+应用授权实现，不以 `SET ROLE` 或数据库 RLS 代替跨 Owner/Workspace/Project 负例。
+Worker 注入 typed error 或 claim 只隔离编排行为，不代替真实 PostgreSQL 的领取与恢复验证。
 
 当前前端 dev 工具链的 critical/high 已通过 vitest 5 / vite 补丁升级以及 `ws`、
 `cross-spawn` 的兼容版本更新消除；剩余 moderate 项来自 typescript-eslint / minimatch
@@ -310,7 +310,7 @@ Owner 发布门禁；不会运行真实 Provider 生成。
 |---|---|---|
 | 文档检查 | `git diff --check`；核对相对链接、显式锚点、需求编号、范围和目标状态一致性 | 文档可读取且无已发现合同冲突；不证明实现 |
 | 离线行为回归 | mock 协议、compiler/wire、API/权限/幂等、前端状态与 DOM/网络断言 | 可重复的用户行为与拒绝路径，不证明真实账号可用 |
-| 数据与恢复集成 | PostgreSQL 前向迁移/RLS、冻结历史、Outbox/租约/重启与未知提交 | 身份、隔离、单次提交及恢复正确；不能以 SQLite 替代 |
+| 数据与恢复集成 | PostgreSQL 前向迁移、应用授权、冻结历史、Outbox/租约/重启与未知提交 | 身份、隔离、单次提交及恢复正确；不能以 SQLite 替代 |
 | 容器完整门 | 现有权威质量脚本及 CI required checks | 当前候选满足代码、契约、构建和集成门；不证明作品可接受 |
 | 体验与资源 | AC-10/11/14/17 固定视口、媒体 fixture、时间精度、RSS/并发/查询测量 | 在声明硬件与负载上达标；不推广成任意设备性能保证 |
 | 真实作品与评审 | T16 三类作品、精确模型/模式、逐操作授权、人工评审及局部修改 | 该候选与相应模型组合的实际作品交付和修改结果 |
@@ -408,11 +408,11 @@ CI 调用同一 `-Stage Full`。远端运行与生效规则以实际远端结果
 ### 测试数据与证据级别
 
 - unit：纯领域输入、Fake/MockTransport和真实受理/编译代码，断言业务结果、错误与副作用计数，避免只匹配源代码字符串。
-- PG：独立临时库、真实Alembic/触发器/组合FK/GRANT/FORCE RLS，运行角色非owner、NOBYPASSRLS；
-  admin只建fixture和核对不可见事实，受测调用不能借admin session绕过权限。
+- PG：独立临时库，验证真实 Alembic、触发器、复合 FK、应用授权与恢复。区分建库/种子连接与
+  实际受测入口的认证用户和作用域；不可用直接数据库查询绕过应用授权而当成隔离通过。
 - processor/media：固定合成PDF/DOCX/TXT/扫描图/音视频/CSV/XLSX，实际运行锁定处理器/FFmpeg并核验定位/hash/时长，
   不能把stub OCR/ASR返回字符串称全格式通过。离线模型/二进制缺失是未通过，正式门不可skip。
-- 浏览器：固定 API fixture 验证交互边界。连接真实隔离 API、PG、对象存储和 Workers 的机构旅程验证产品三栏流程与持久行为，
+- 浏览器：固定 API fixture 验证交互边界。连接真实隔离 API、PG、对象存储和 Workers 的机构旅程验证产品项目工作台流程与持久行为，
   两种证据分别命名，不能用professional-mocks代替真实受理/持久恢复。
 - 上游：默认所有quality新调用都去受限计数Mock服务，拒绝路径断言0，未知提交断言Create累计仍1；
   真实Provider与真实机构资料均有独立Owner授权及明确操作上限，没有授权不执行，也不以mock填通过。
@@ -453,7 +453,8 @@ institution-upstream-quality、institution-browser-quality。它们复用业务�
 所有业务URL/密钥/数据库/桶均显式合成配置，不继承本地.env中的真实Provider信息，不挂载Docker socket。
 真实业务测试进程只连internal网络，模型流量仅准入计数Mock，不能走互联网fallback。
 新测试库/桶与其他quality测试隔离，Redis使用独立DB14；institution-bootstrap-quality只接受固定合成目标、拒绝已有同名库，
-执行迁移并核对app/checkpoint角色不绕过RLS。清理由Full现有资源所有权检查负责，不能用于现有实例。
+在固定应用数据库身份下执行迁移；checkpoint 使用该库内独立 schema 与应用范围检查。
+这不是数据库 RLS 证明。清理由 Full 现有资源所有权检查负责，不能用于现有实例。
 
 Full 在同一次运行中启动这组服务、核对就绪、执行机构浏览器套件并收集退出码。任一必需阶段最终未通过，
 本次 Full 不通过。

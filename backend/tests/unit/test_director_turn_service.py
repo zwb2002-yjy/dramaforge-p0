@@ -305,7 +305,9 @@ async def test_user_shot_save_marks_active_turn_stale_and_late_state_cannot_revi
         turn_id=turn.id,
         expected_revision=turn.revision,
     )
-    updated = await ShotDesignService(session).update_shot_design(
+    updated = await ShotDesignService(
+        session, save_effects_factory=DirectorTurnService,
+    ).update_shot_design(
         project_id=project.id,
         shot_id=shot.id,
         actor=user,
@@ -507,7 +509,7 @@ async def test_detached_design_save_and_discard_keep_original_decision(
     assert turn.output_hash is not None
     ref = ShotSuggestionDraftRef(turn_id=turn.id, output_hash=turn.output_hash)
     wrong = ShotSuggestionDraftRef(turn_id=turn.id, output_hash="a" * 64)
-    design = ShotDesignService(session)
+    design = ShotDesignService(session, save_effects_factory=DirectorTurnService)
     for supplied, code in (
         (None, "SHOT_SUGGESTION_DRAFT_REQUIRED"), (wrong, "SHOT_SUGGESTION_DRAFT_STALE"),
     ):
@@ -520,6 +522,32 @@ async def test_detached_design_save_and_discard_keep_original_decision(
     assert shot.version == 1 and shot.image_prompt == "saved image prompt"
 
     if save:
+        workflow, _ = await turns.create_or_get(
+            project=project, actor=user, scope_type="shot", scope_entity_id=shot.id,
+            request_key="other-workflow", context_snapshot={"shot_version": shot.version},
+        )
+        original_workflow_revision = workflow.revision
+        save_receipt = select(EventLog.event_id).where(
+            EventLog.project_id == project.id, EventLog.aggregate_id == shot.id,
+            EventLog.event_type == SHOT_SUGGESTION_SAVED_EVENT,
+        )
+        async with session.begin_nested() as savepoint:
+            await design.update_shot_design(
+                project_id=project.id, shot_id=shot.id, actor=user, expected_version=1,
+                image_prompt="new image", video_prompt="saved video prompt", suggestion=ref,
+            )
+            await session.refresh(workflow)
+            assert shot.version == 2
+            assert workflow.status == "stale"
+            assert workflow.revision == original_workflow_revision + 1
+            assert await session.scalar(save_receipt) is not None
+            await savepoint.rollback()
+
+        await session.refresh(shot)
+        await session.refresh(workflow)
+        assert shot.version == 1 and shot.image_prompt == "saved image prompt"
+        assert workflow.status == "queued" and workflow.revision == original_workflow_revision
+        assert await session.scalar(save_receipt) is None
         await design.update_shot_design(
             project_id=project.id, shot_id=shot.id, actor=user, expected_version=1,
             image_prompt="new image", video_prompt="saved video prompt", suggestion=ref,

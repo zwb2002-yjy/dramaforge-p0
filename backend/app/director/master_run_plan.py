@@ -64,6 +64,7 @@ from app.director.delivered_film import (
     delivered_render_media,
     retained_film_deliveries,
 )
+from app.director.film_expressions import read_film_expression_plan, require_film_expression_sources
 from app.director.film_revision import (
     FilmRevisionDiff,
 )
@@ -104,6 +105,7 @@ from app.shared.production_source_evidence import (
     PLAN_SOURCE_BASIS,
     RENDER_PLAN_CONTEXT_SOURCES,
 )
+from app.shared.story_expression import FILM_EXPRESSION_PLAN
 
 PLAN_TOP_LEVEL_KEYS = frozenset(
     {"goal", "flows", "dependencies", "completion", "input_versions", "limits", "decision_basis"}
@@ -147,7 +149,7 @@ def validate_plan_data(
         optional |= {
             _PREVIOUS_FILM_CANDIDATE, "film_revision", PLAN_SOURCE_BASIS,
             RENDER_PLAN_CONTEXT_SOURCES,
-            "story_before", "story_update_previews",
+            "story_before", "story_update_previews", FILM_EXPRESSION_PLAN,
             DELIVERED_FILM_INPUT, RETAINED_FILM_DELIVERIES, DELIVERED_RENDER_MEDIA,
         }
     if schema_version == SHOT_BATCH_SCHEMA:
@@ -192,6 +194,12 @@ def validate_plan_data(
     if schema_version == COMPLETE_FILM_SCHEMA:
         try:
             film = CompleteFilmPlanInput.model_validate(plan_data["complete_film"])
+            expression_plan = read_film_expression_plan(plan_data, film)
+            if expression_plan is not None and (
+                "story_before" in plan_data
+                or STORY_FLOW_KEY in cast(FilmReceipts, plan_data["carried_receipts"])
+            ):
+                raise ValidationAppError("原稿复用和局部改稿不能自动建立新的表达点证据。")
             generation_facts = cast(dict[str, object], plan_data["generation_facts"])
             keys = set(film_generation_keys(film))
             if generation_facts.keys() != keys:
@@ -554,6 +562,11 @@ class MasterRunPlans:
                 await require_empty_story(self._session, self._project.id)
             frozen_facts = cast(dict[str, object], plan.plan_data["generation_facts"])
             sources = read_source_basis(plan.plan_data.get(PLAN_SOURCE_BASIS))
+            if expression_plan := read_film_expression_plan(plan.plan_data, film):
+                await require_film_expression_sources(
+                    self._session, project=self._project, actor=self._actor,
+                    frozen=expression_plan, sources=sources,
+                )
             original = delivered_film_input(plan.plan_data)
             media: dict[int, dict[str, DeliveredMediaBinding]] = {}
             if original is not None:

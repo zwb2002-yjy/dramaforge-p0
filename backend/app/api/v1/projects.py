@@ -13,6 +13,7 @@ from app.access.models import Project, ProjectCreativeProfile
 from app.access.project_intent import ProjectIntent, ProjectUpdateImpact
 from app.access.projects import ProjectService
 from app.api.deps import CsrfDep, CurrentUser, SessionDep, require_selected_workspace
+from app.api.project_creation import prepare_project_creative_profile
 from app.api.schemas.projects import (
     CreativeDirectionBody,
     CreativeDirectionRead,
@@ -29,21 +30,21 @@ from app.api.schemas.projects import (
     ProjectUpdate,
     RepairCloseBody,
     RepairCreateBody,
-    RepairExecuteRead,
-    RepairStepExecuteBody,
-    RepairStepPlanBody,
     ShotDesignRead,
     ShotDesignUpdate,
     WorkspaceStateRead,
     WorkspaceStateUpdate,
 )
 from app.api.schemas.workbench import ShotWorkbenchRead
+from app.api.v1 import project_repair_steps
 from app.assets.schemas import editable_shot_director_state
 from app.assets.voice import VoiceOptionsRead
 from app.contracts.domain_events import FormalSelected, ProjectChanged
 from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
 from app.director.assistant_models import DirectorMessage, DirectorThread
+from app.director.story_expression import resolve_direction_expressions
 from app.director.turn_models import DirectorTurn
+from app.director.turn_service import DirectorTurnService
 from app.execution.models import NodeRun
 from app.production.application.commands import (
     ProductionCommands,
@@ -61,9 +62,9 @@ from app.production.repair_service import (
     RepairPlanRead,
     RepairRequestRead,
     RepairService,
-    RepairStepPlanRead,
     record_repair_adoption,
 )
+from app.production.repair_target import RepairArtifactTarget
 from app.production.trace import ExecutionTraceRead, build_execution_trace
 from app.production.workbench_execution import (
     WorkbenchExecutionService,
@@ -157,8 +158,9 @@ async def create_project(
         planned_duration_seconds=body.planned_duration_seconds,
         planned_episode_count=body.planned_episode_count,
         target_platform=body.target_platform,
-        genre_key=body.genre_key,
-        style_key=body.style_key,
+        prepare_creative=lambda: prepare_project_creative_profile(
+            genre_key=body.genre_key, style_key=body.style_key,
+        ),
     )
     await session.commit()
     profile = await _profile_for_project(session, project.id)
@@ -245,13 +247,21 @@ async def set_creative_direction(
     service = ProjectService(session)
     if not body.direction and body.comparison is not None:
         raise ValidationAppError("清除创作方向时不能保留旧方向比较")
-    if body.comparison and body.comparison.source_message_id:
+    comparison = body.comparison
+    if comparison is not None and any(option.expression_points for option in comparison.options):
+        source_project = await service.get_project_for_owner(project_id=project_id, actor=user)
+        # Same Project -> source lock order as the existing text/Apply gates.
+        await session.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
+        comparison = await resolve_direction_expressions(
+            session, project=source_project, actor=user, comparison=comparison,
+        )
+    if comparison and comparison.source_message_id:
         await service.get_project_for_owner(project_id=project_id, actor=user)
         origin = await session.scalar(
             select(DirectorMessage.id)
             .join(DirectorThread, DirectorThread.id == DirectorMessage.thread_id)
             .where(
-                DirectorMessage.id == body.comparison.source_message_id,
+                DirectorMessage.id == comparison.source_message_id,
                 DirectorMessage.project_id == project_id,
                 DirectorMessage.role == "assistant",
                 DirectorThread.project_id == project_id,
@@ -266,12 +276,12 @@ async def set_creative_direction(
         actor=user,
         expected_profile_version=body.expected_profile_version,
         direction=body.direction,
-        comparison=body.comparison,
+        comparison=comparison,
     )
     await append_delivery_facts_changed(session, project_id=project_id, actor_id=user.id)
     await session.commit()
     return CreativeDirectionRead(
-        profile_version=version, direction=direction, comparison=body.comparison
+        profile_version=version, direction=direction, comparison=comparison
     )
 
 
@@ -367,7 +377,9 @@ async def update_shot_design(
     session: SessionDep,
     _csrf: CsrfDep,
 ) -> ShotDesignRead:
-    shot = await ShotDesignService(session).update_shot_design(
+    shot = await ShotDesignService(
+        session, save_effects_factory=DirectorTurnService,
+    ).update_shot_design(
         project_id=project_id,
         shot_id=shot_id,
         actor=user,
@@ -636,12 +648,14 @@ async def get_repair_plan(
     shot_id: UUID,
     user: CurrentUser,
     session: SessionDep,
+    body: RepairArtifactTarget | None = None,
 ) -> RepairPlanRead:
-    """Compute a repair plan from open annotations (03 §57)."""
+    """Compute a shot-level or exact Artifact repair plan from open annotations."""
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     return await RepairService(session).build_repair_plan(
         project=project,
         shot_id=shot_id,
+        target=body,
     )
 
 
@@ -668,6 +682,7 @@ async def create_repair(
         option=body.repair_option,
         plan_hash=body.plan_hash,
         request_key=body.idempotency_key,
+        target=body.target,
     )
     state = await service.read_repair(project=project, shot_id=shot_id, repair_id=request.id)
     await session.commit()
@@ -707,68 +722,7 @@ async def read_repair(
     )
 
 
-@router.post(
-    "/projects/{project_id}/shots/{shot_id}/repairs/{repair_id}/steps",
-    response_model=RepairExecuteRead,
-)
-async def execute_repair_step(
-    project_id: UUID,
-    shot_id: UUID,
-    repair_id: UUID,
-    body: RepairStepExecuteBody,
-    user: CurrentUser,
-    session: SessionDep,
-    _csrf: CsrfDep,
-) -> RepairExecuteRead:
-    """Dispatch the next confirmed step; review steps are refused here."""
-    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    service = RepairService(session)
-    request, step, run = await service.execute_step(
-        project=project,
-        user=user,
-        shot_id=shot_id,
-        repair_id=repair_id,
-        expected_plan_fingerprint=body.expected_plan_fingerprint,
-        expected_step_ordinal=body.expected_step_ordinal,
-        expected_compiler_wire_fingerprint=body.expected_compiler_wire_fingerprint,
-        accept_approximations=body.accept_approximations,
-        idempotency_key=body.idempotency_key,
-    )
-    # Read before committing: the repair tables are RLS-scoped per transaction,
-    # so a post-commit read starts a fresh scope and finds nothing.
-    state = await service.read_repair(project=project, shot_id=shot_id, repair_id=request.id)
-    await session.commit()
-    return RepairExecuteRead(
-        node_run_id=run.id,
-        status=run.status,
-        repair_option=request.option,
-        repair_id=request.id,
-        step_ordinal=step.ordinal,
-        next_action=state.next_action,
-    )
-
-
-@router.post(
-    "/projects/{project_id}/shots/{shot_id}/repairs/{repair_id}/step-plan",
-    response_model=RepairStepPlanRead,
-)
-async def preview_repair_step(
-    project_id: UUID,
-    shot_id: UUID,
-    repair_id: UUID,
-    user: CurrentUser,
-    session: SessionDep,
-    body: RepairStepPlanBody | None = None,
-) -> RepairStepPlanRead:
-    """Read-only media plan preview; no provider submission or queued run."""
-    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    return await RepairService(session).build_step_plan(
-        project=project,
-        user=user,
-        shot_id=shot_id,
-        repair_id=repair_id,
-        accept_approximations=body.accept_approximations if body else False,
-    )
+router.include_router(project_repair_steps.router)
 
 
 @router.post(

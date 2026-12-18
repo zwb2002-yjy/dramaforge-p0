@@ -313,7 +313,7 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
 
 def test_retired_migration_chain_requires_separate_install(upgrade):
     with pytest.raises(upgrade.UpgradeError, match="separate empty instance"):
-        upgrade.require_supported_migration("20261203_0145", "0004_director_personal_skill")
+        upgrade.require_supported_migration("20261203_0145", "0005_director_task_root")
     upgrade.require_supported_migration(
-        "0003_director_interjections", "0004_director_personal_skill",
+        "0004_director_personal_skill", "0005_director_task_root",
     )

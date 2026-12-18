@@ -63,6 +63,14 @@ test("keyboard opens project tools and returns to the same studio and shot", asy
   const state = await installProfessionalMock(page);
   await page.goto(`/projects/${PROJECT_ID}?sceneId=${SCENE_ID}&shotId=${SHOT_ID}`);
   await expect(page.getByTestId("project-workspace")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "项目工具" }).getByRole("button")).toHaveText([
+    "剧本精修",
+    "项目资料",
+    "素材",
+    "审片",
+    "字幕与剪辑",
+    "制作进度",
+  ]);
   const trigger = page.getByRole("button", { name: "剧本精修", exact: true });
   await trigger.focus();
   await page.keyboard.press("Enter");
@@ -83,6 +91,9 @@ test("global settings do not adopt a remembered project", async ({ page }) => {
   );
   await page.goto("/?settings=models");
   const settings = page.getByTestId("global-settings-drawer");
+  await expect(
+    settings.getByRole("navigation", { name: "设置分类" }).getByRole("button"),
+  ).toHaveText(["账号", "工作空间", "模型", "系统运维"]);
   await expect(settings.getByTestId("model-settings-page")).toBeVisible();
   await expect(settings.getByRole("button", { name: "当前项目模型" })).toHaveCount(0);
   await expect(settings.getByTestId("project-settings-page")).toHaveCount(0);

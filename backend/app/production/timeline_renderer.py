@@ -80,7 +80,8 @@ async def _probe(path: Path, *, local_input: bool = False) -> dict[str, Any]:
             "-v",
             "error",
             "-show_entries",
-            "format=duration,format_name:stream=index,codec_type,codec_name,width,height,channels,sample_rate",
+            "format=duration,format_name:stream=index,codec_type,codec_name,"
+            "width,height,channels,sample_rate,duration",
             "-of",
             "json",
             *(["-protocol_whitelist", "file,pipe"] if local_input else []),

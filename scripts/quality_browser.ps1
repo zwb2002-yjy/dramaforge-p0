@@ -153,9 +153,15 @@ function Invoke-QualityBrowserAttempt([string]$Kind, [string]$Project, [string]$
                 if (-not $institution -or (Test-QualityBrowserMemory $Probe 'before_browser')) {
                     $existing = @(docker container ls --all --quiet --filter "name=^/${name}$")
                     if ($LASTEXITCODE -ne 0 -or $existing.Count) { throw 'Browser container name is unavailable.' }
-                    # Compose must not create this bind root as root:0755. The caller
-                    # owns the mount directory; the QA image umask covers its children.
-                    New-Item -ItemType Directory -Path (Join-Path $output 'playwright-results') | Out-Null
+                    # Do not let Compose create this bind root as root:0755.
+                    $browserOutput = Join-Path $output 'playwright-results'
+                    New-Item -ItemType Directory -Path $browserOutput | Out-Null
+                    if ($institution -and $IsLinux) {
+                        # Inherit the caller's group on every nested path. The
+                        # institution entrypoint permits that group to clean up.
+                        chmod g+s -- $browserOutput
+                        if ($LASTEXITCODE -ne 0) { throw 'Cannot set group inheritance on institution browser output.' }
+                    }
                     $attempt.browser_started = $true
                     $service = if ($institution) { 'institution-browser-quality' } else { 'frontend-quality' }
                     $attempt.browser_exit = Invoke-QualityBrowserCompose $compose (@('run', '--no-deps', '--pull', 'never', '--name', $name, $service) + $Command) $browserLog

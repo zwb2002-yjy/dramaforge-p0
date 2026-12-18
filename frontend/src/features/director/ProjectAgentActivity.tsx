@@ -15,6 +15,36 @@ const states: Record<string, string> = {
   unknown_submission: "结果待核对",
 };
 
+function latencyLabel(value: unknown): string | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? `${Math.round(value)} ms`
+    : null;
+}
+
+function failureCode(
+  row: Record<string, unknown>,
+): { code: string; message: string | null } | null {
+  if (row.ok !== false) return null;
+  const error = row.error;
+  if (error === null || typeof error !== "object" || Array.isArray(error)) return null;
+  const code = "code" in error && typeof error.code === "string" && error.code ? error.code : null;
+  if (!code) return null;
+  return {
+    code,
+    message: "message" in error && typeof error.message === "string" ? error.message : null,
+  };
+}
+
+function versionCount(value: unknown): number | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const count = Object.keys(value).length;
+  return count > 0 ? count : null;
+}
+
+function shortResultHash(value: unknown): string | null {
+  return typeof value === "string" && value.length >= 8 ? value.slice(0, 8) : null;
+}
+
 export function ProjectAgentActivity({ projectId, turnId }: { projectId: string; turnId: string }) {
   const [open, setOpen] = useState(false);
   const [offset, setOffset] = useState(0);
@@ -41,17 +71,32 @@ export function ProjectAgentActivity({ projectId, turnId }: { projectId: string;
         </p>
       )}
       <ol>
-        {rows.map((row, index) => (
-          <li key={typeof row.call_id === "string" ? row.call_id : index}>
-            {typeof row.name === "string" ? directorToolLabel(row.name) : "待核对操作"}
-            {" · "}
-            {row.status === "completed" && row.ok === false
-              ? "操作未完成"
-              : typeof row.status === "string"
-                ? (states[row.status] ?? "待核对状态")
-                : "待核对状态"}
-          </li>
-        ))}
+        {rows.map((row, index) => {
+          const latency = latencyLabel(row.latency_ms);
+          const failure = failureCode(row);
+          const versions = versionCount(row.observed_versions);
+          const hash = shortResultHash(row.result_hash);
+          return (
+            <li key={typeof row.call_id === "string" ? row.call_id : index}>
+              {typeof row.name === "string" ? directorToolLabel(row.name) : "待核对操作"}
+              {" · "}
+              {row.status === "completed" && row.ok === false
+                ? "操作未完成"
+                : typeof row.status === "string"
+                  ? (states[row.status] ?? "待核对状态")
+                  : "待核对状态"}
+              {latency && <> · {latency}</>}
+              {failure && (
+                <>
+                  {" · "}
+                  <span title={failure.message ?? undefined}>{failure.code}</span>
+                </>
+              )}
+              {versions !== null && <> · {versions} 个对象版本</>}
+              {hash && <> · 回执 {hash}</>}
+            </li>
+          );
+        })}
       </ol>
       {offset > 0 && (
         <Button onClick={() => setOffset(Math.max(0, offset - 20))}>上一页记录</Button>

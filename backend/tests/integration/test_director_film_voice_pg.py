@@ -166,7 +166,7 @@ async def _propose_voice_revision(world, shot_id, speaker, binding, retained_aud
     return plan, request, turn["turn_id"]
 
 
-@pytest.mark.parametrize("speech_duration", [1.5, 3])
+@pytest.mark.parametrize("speech_duration", [1.5, 2.0, 3])
 async def test_revised_speaker_voice_is_confirmed_once_and_delivered(
     comic, monkeypatch, tmp_path, speech_duration,
 ):
@@ -205,9 +205,14 @@ async def test_revised_speaker_voice_is_confirmed_once_and_delivered(
     assert requests == [] and await film._state(world) == before
     await comic_flow._check_work(agent, existing)
     applied = await film._apply(world, plan, continue_after_apply=True)
+    assert applied.status_code == 200, applied.text
     assert applied.json()["accepted"] == [plan["decision_ref"]], applied.text
     flows = await film._flows(world, plan["id"])
     assert set(flows) == {STORY_FLOW_KEY, comic_flow.EPISODE, film_media_key(1, VOICE_KEY)}
+    replayed = await film._apply(world, plan, continue_after_apply=True)
+    assert replayed.status_code == 200 and replayed.json() == applied.json()
+    assert await film._flows(world, plan["id"]) == flows
+    assert requests == []
     await director.execute_business_flow({}, str(flows[STORY_FLOW_KEY]))
     await comic_flow._reopen(world, old_choice, (request, turn_id))
     assert requests == []
@@ -227,6 +232,13 @@ async def test_revised_speaker_voice_is_confirmed_once_and_delivered(
     assert len(requests) == 1
     assert requests[0]["input"] == comic_flow.REVISED and requests[0]["voice"] == "v2"
     if speech_duration > 2:
+        preview = await film._plan(world, plan["id"])
+        [step] = [item for item in preview["complete_film"]["episodes"][0]["steps"]
+                  if item["key"] == "save_edit"]
+        assert step["status"] == "waiting_user" and step["retryable"] is False
+        assert step["receipt"]["voice_duration_mismatch"] == {
+            "voice_duration_seconds": speech_duration, "clip_duration_seconds": 2,
+        }
         final = await film._state(world)
         assert final["episodes"][1]["edits"] == [] and final["renders"] == []
         assert [await comic_flow._pinned_media(world, track) for track in tracks] == original_bytes
@@ -248,8 +260,11 @@ async def test_revised_speaker_voice_is_confirmed_once_and_delivered(
         )
         assert abs(crossings - frequency) < 20
         assert max(abs(value) for value in segment) > 2000
-    for start in (28800, 60800):
-        assert max(abs(value) for value in samples[start:start + 2400]) < 600
+    assert max(abs(value) for value in samples[28800:31200]) < 600
+    if speech_duration < 2:
+        assert max(abs(value) for value in samples[60800:63200]) < 600
+    else:
+        assert max(abs(value) for value in samples[60800:63200]) > 2000
     final = await film._state(world)
     [edit] = final["episodes"][1]["edits"]
     first, revised = edit[2]["clips"]

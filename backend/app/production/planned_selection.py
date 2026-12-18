@@ -13,6 +13,7 @@ from app.delivery.models import HumanReviewDecision
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.execution.synchronous_results import has_resumable_media_operation
 from app.production.application.events import append_production_notice
+from app.production.execution_plan import read_planned_private_tail
 from app.production.review_gate import evaluate_artifact_admission, latest_review_decision
 from app.shared.errors import ConflictError, ValidationAppError
 
@@ -53,15 +54,27 @@ def matches_planned_first_frame(
     artifact_id: UUID,
     artifact_hash: str,
     mime_type: str,
+    allow_saved_last_frame: bool = False,
 ) -> bool:
-    """Check that the compiled plan sends exactly the adopted first frame."""
-    if not isinstance(workbench_plan, dict) or (
-        (workbench_plan.get("ui_mode_id") or workbench_plan.get("mode_id")) != "first_frame"
-    ):
+    """Match the adopted first exactly, optionally with one ordered saved video tail."""
+    if not isinstance(workbench_plan, dict):
+        return False
+    mode = workbench_plan.get("ui_mode_id") or workbench_plan.get("mode_id")
+    pair = mode == "first_last_frame" and allow_saved_last_frame
+    if mode != "first_frame" and not pair:
         return False
     refs = workbench_plan.get("planned_references")
-    if not isinstance(refs, list) or len(refs) != 1 or not isinstance(ref := refs[0], dict):
+    if not isinstance(refs, list) or len(refs) != (2 if pair else 1) or not isinstance(
+        ref := refs[0], dict,
+    ):
         return False
+    if pair:
+        tail = read_planned_private_tail(workbench_plan)
+        if (
+            tail is None or tail.artifact_id == artifact_id or tail.fingerprint == artifact_hash
+            or ref.get("binding_id") is not None
+        ):
+            return False
     return (
         ref.get("artifact_id") == str(artifact_id)
         and ref.get("fingerprint") == artifact_hash

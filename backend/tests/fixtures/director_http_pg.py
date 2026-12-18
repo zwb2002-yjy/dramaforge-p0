@@ -28,6 +28,7 @@ from app.director.runtime import checkpoint
 from app.director.text_transport import content_hash
 from app.director.turn_models import DirectorTurn
 from app.main import create_app
+from app.model_registry import load_all_models
 from app.production.model_tools import DirectorModelTools
 from app.providers.destinations import DestinationService
 from app.providers.litellm_gateway.client import LiteLLMGatewayClient
@@ -37,7 +38,6 @@ from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.models import ProviderConnection
 from app.shared.db import get_session
 from app.shared.errors import AppError
-from app.shared.model_registry import load_all_models
 from app.shared.security import CSRF_HEADER, hash_password
 from cryptography.fernet import Fernet
 from langgraph.checkpoint.memory import MemorySaver

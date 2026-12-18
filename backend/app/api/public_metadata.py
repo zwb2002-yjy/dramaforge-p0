@@ -10,11 +10,13 @@ from app.contracts.delivered_film import (
     DELIVERED_TECHNICAL_SELECTIONS,
 )
 from app.shared.production_source_evidence import INTERNAL_PRODUCTION_SOURCE_FIELDS
+from app.shared.story_expression import FILM_EXPRESSION_PLAN, FILM_EXPRESSION_PROOF
 
 _SOURCE_FIELDS = INTERNAL_PRODUCTION_SOURCE_FIELDS | {
     "private_source_grants", "public_source_grants", "source_grants", "source_revisions",
     "source_admissions", "tool_source_bases", "conversation_memory",
     DELIVERED_FILM_INPUT, DELIVERED_RENDER_MEDIA, DELIVERED_TECHNICAL_SELECTIONS,
+    FILM_EXPRESSION_PLAN, FILM_EXPRESSION_PROOF,
 }
 _TIMELINE_OBSERVATIONS = (
     ("clips", "*", "selection_snapshot"),
@@ -75,6 +77,8 @@ def public_source_metadata(
 def public_film_plan_data(record: Mapping[str, object]) -> PublicMetadata:
     return public_source_metadata(record, paths=(
         ("generation_facts", "*"), ("carried_receipts", "*", "*"),
+        ("carried_receipts", "*", "*", "episodes", "*"),
+        ("carried_receipts", "*", "*", "story"), ("story_before", "episodes", "*"),
         *(("timelines", "*", *path) for path in _TIMELINE_OBSERVATIONS),
     ))
 

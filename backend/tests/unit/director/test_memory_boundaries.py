@@ -3,16 +3,19 @@
 import json
 
 import pytest
+from app.access.models import Project
 from app.assets.models import Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
 from app.director.assistant_models import DirectorMessage
 from app.director.turn_models import DirectorTurn
+from app.shared.errors import ValidationAppError
 from tests.unit.test_director_agent_service import (
     ScriptedModel,
     _memory_reply,
     _note,
     _visible_memory,
+    read_shot,
     submit,
 )
 from tests.unit.test_director_agent_service import agent_world as agent_world
@@ -24,6 +27,33 @@ async def _pin(world, thread, key, quote, *, ui=None, **relationship):
     ), model=ScriptedModel(_memory_reply("收到。", [
         _note("constraint", "current_user", quote, **relationship),
     ])))
+
+
+async def test_changed_focus_rejects_memory_update_but_keeps_answer(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate(
+        scope_type="shot", scope_entity_id=world.shot_id,
+    ))
+    quote = "本镜只听风声"
+
+    class EditShotWhileAnswering(ScriptedModel):
+        async def generate(self, **kwargs):
+            async with world.factory.begin() as session:
+                shot = await session.get(Shot, world.shot_id)
+                shot.version += 1
+            return await super().generate(**kwargs)
+
+    result = await submit(world, thread.id, AgentRequest(
+        content=quote, request_key="late-scoped-note",
+    ), model=EditShotWhileAnswering(_memory_reply("收到。", [
+        _note("constraint", "current_user", quote),
+    ])))
+
+    assert result.status == "completed" and result.memory_status == "invalid"
+    async with world.factory() as session:
+        message = await session.get(DirectorMessage, result.assistant_message_id)
+        assert message.content == "收到。"
+        assert "conversation_memory" not in message.metadata_json
 
 
 async def _forget(world, thread, identity):
@@ -409,6 +439,339 @@ async def test_parent_correction_expires_only_the_confirmed_exception(agent_worl
     ]
     stale = (await world.service.read_thread(thread.id))["memory"].items[-1]
     assert stale.id == items[-1].id and stale.stale_reason == "exception_parent_changed"
+
+
+@pytest.mark.parametrize("focused", [False, True], ids=["project", "shot-ui"])
+async def test_project_thread_preference_survives_unrelated_shot_edit(agent_world, focused):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    quote = "我偏好全片使用自然光"
+    context = {"selected_refs": [{"kind": "shot", "id": world.shot_id}]} if focused else None
+    remembered = await submit(world, thread.id, AgentRequest(
+        content=quote, request_key="thread-preference", ui_context=context,
+        memory_scope="project" if focused else None,
+        expected_versions={f"shot:{world.shot_id}": 1} if focused else {},
+    ), model=ScriptedModel(
+        read_shot(world.shot_id),
+        _memory_reply("收到。", [_note("preference", "current_user", quote)]),
+    ))
+    assert remembered.memory_status == "updated"
+    async with world.factory.begin() as session:
+        row = await session.get(DirectorMessage, remembered.assistant_message_id)
+        [note] = row.metadata_json["conversation_memory"]["entries"]
+        assert note["stability"] == "thread" and note["scope_type"] == "project"
+        project = await session.get(Project, world.service.project_id)
+        assert note["observed_versions"] == {f"project:{project.id}": project.version}
+        shot = await session.get(Shot, world.shot_id)
+        shot.version += 1
+        # Simulate an unrelated edit that also advances the coarse project revision.
+        project.version += 1
+    following = ScriptedModel(AgentModelResponse(text="继续讨论。"))
+    result = await submit(world, thread.id, AgentRequest(
+        content="继续讨论全片风格", request_key="after-edit", ui_context=context,
+    ), model=following)
+    assert result.status == "completed"
+    [visible] = _visible_memory(following)["items"]
+    assert visible["id"] == note["id"] and visible["quotes"] == [quote]
+
+
+@pytest.mark.parametrize(
+    "damage", ["three-records", "four-records", "malformed-order", "missing-message", "repair"],
+)
+async def test_fallback_recovers_only_proven_survivors_within_three_records(agent_world, damage):
+    from app.director.memory_records import _hash
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    survivor = "全片使用自然光"
+    secret = "全片禁用旧城钟声"
+    first = await submit(world, thread.id, AgentRequest(
+        content=f"{survivor}，{secret}", request_key="start",
+    ), model=ScriptedModel(_memory_reply("收到。", [
+        _note("constraint", "current_user", survivor),
+        _note("constraint", "current_user", secret),
+    ])))
+    assert first.memory_status == "updated"
+    kept, removed = (await world.service.read_thread(thread.id))["memory"].items
+    forgotten = await _forget(world, thread, removed.id)
+    updates = [forgotten]
+    if damage in {"three-records", "four-records"}:
+        followups = ["全片采用低饱和色调", "全片使用固定机位", "全片保留胶片颗粒"]
+        for index, wording in enumerate(followups[:3 if damage == "four-records" else 2]):
+            update = await _pin(world, thread, f"add-{index}", wording)
+            assert update.memory_status == "updated"
+            updates.append(update)
+    async with world.factory.begin() as session:
+        for update in updates:
+            row = await session.get(DirectorMessage, update.assistant_message_id)
+            if damage in {"missing-message", "repair"}:
+                await session.delete(row)
+            elif damage == "malformed-order":
+                raw = {**row.metadata_json["conversation_memory"], "suppression_order": []}
+                row.metadata_json = {"conversation_memory": raw}
+                turn = await session.get(DirectorTurn, update.turn_id)
+                audit = {**turn.response_summary["memory_update"], "record_hash": _hash(raw)}
+                turn.response_summary = {**turn.response_summary, "memory_update": audit}
+            else:
+                row.metadata_json = {}
+    if damage == "repair":
+        repair = await _pin(world, thread, "repair", "全片保留胶片颗粒")
+        assert repair.memory_status == "updated"
+        async with world.factory.begin() as session:
+            row = await session.get(DirectorMessage, repair.assistant_message_id)
+            row.metadata_json = {}
+    expected_ids = [] if damage == "four-records" else [kept.id]
+    disclosure = (await world.service.read_thread(thread.id))["memory"]
+    assert [item.id for item in disclosure.items] == expected_ids
+    model = await _recall(world, thread, "旧城")
+    assert [item["id"] for item in _visible_memory(model)["items"]] == expected_ids
+    assert all(secret not in m.content for call in model.calls for m in call["messages"])
+
+
+async def test_history_search_reads_parent_conversations_with_origin(agent_world):
+    world = agent_world
+    project = await world.service.open_thread(AgentThreadCreate())
+    async with world.factory() as session:
+        shot = await session.get(Shot, world.shot_id)
+        assert shot is not None
+        scene_id = shot.scene_id
+    scene = await world.service.open_thread(AgentThreadCreate(
+        scope_type="scene", scope_entity_id=scene_id,
+    ))
+    child = await world.service.open_thread(AgentThreadCreate(
+        scope_type="shot", scope_entity_id=world.shot_id,
+    ))
+    film_quote = "全片禁用旧城钟声"
+    scene_quote = "本场只听脚步声"
+    child_quote = "本镜采用逆光"
+    assert (await _pin(world, project, "parent-film", film_quote)).memory_status == "updated"
+    assert (await _pin(world, scene, "parent-scene", scene_quote)).memory_status == "updated"
+    assert (await _pin(world, child, "local-shot", child_quote)).memory_status == "updated"
+
+    async def search(thread, query, key):
+        model = ScriptedModel(AgentModelResponse(tool_calls=[
+            AgentToolCall(name="history_search", call_id="search", arguments={"query": query}),
+        ]), AgentModelResponse(text="检查完成。"))
+        result = await submit(world, thread.id, AgentRequest(
+            content="回看当前要求", request_key=key,
+        ), model=model)
+        assert result.status == "completed"
+        receipt = {
+            message.tool_call_id: json.loads(message.content)
+            for message in model.calls[1]["messages"] if message.role == "tool"
+        }["search"]
+        assert receipt["ok"], receipt
+        return receipt["data"]["hits"]
+
+    film_hits = await search(child, "旧城", "search-film")
+    assert [
+        (hit["source_thread_id"], hit["scope_type"], hit["scope_entity_id"], hit["excerpt"])
+        for hit in film_hits
+    ] == [(str(project.id), "project", str(world.service.project_id), film_quote)]
+    scene_hits = await search(child, "脚步声", "search-scene")
+    assert [
+        (hit["source_thread_id"], hit["scope_type"], hit["scope_entity_id"])
+        for hit in scene_hits
+    ] == [(str(scene.id), "scene", str(scene_id))]
+    # Parent conversations never search downward into child notes.
+    assert await search(project, "逆光", "search-child-from-parent") == []
+    own_hits = await search(child, "逆光", "search-own")
+    assert [
+        (hit["source_thread_id"], hit["scope_type"]) for hit in own_hits
+    ] == [(str(child.id), "shot")]
+
+
+async def test_promote_scoped_note_to_project_and_withdraw(agent_world):
+    world = agent_world
+    project = await world.service.open_thread(AgentThreadCreate())
+    async with world.factory() as session:
+        shot = await session.get(Shot, world.shot_id)
+        assert shot is not None
+        scene_id = shot.scene_id
+    scene = await world.service.open_thread(AgentThreadCreate(
+        scope_type="scene", scope_entity_id=scene_id,
+    ))
+    child = await world.service.open_thread(AgentThreadCreate(
+        scope_type="shot", scope_entity_id=world.shot_id,
+    ))
+    quote = "本场只听脚步声"
+    assert (await _pin(world, scene, "scene-rule", quote)).memory_status == "updated"
+    [note] = (await world.service.read_thread(scene.id))["memory"].items
+    assert note.promotion_eligible and not note.promoted
+
+    promoted = await world.service.promote_thread_memory(scene.id, note.id)
+    assert [
+        (item.quotes, item.scope_type, item.promoted, item.promotion_eligible)
+        for item in promoted.items
+    ] == [([quote], "scene", True, False)]
+    repeated = await world.service.promote_thread_memory(scene.id, note.id)
+    assert [item.id for item in repeated.items] == [note.id]
+
+    project_memory = (await world.service.read_thread(project.id))["memory"]
+    assert [
+        (item.quotes, item.scope_type, item.promoted) for item in project_memory.items
+    ] == [([quote], "project", True)]
+    child_model = ScriptedModel(AgentModelResponse(text="继续讨论。"))
+    child_result = await submit(world, child.id, AgentRequest(
+        content="继续讨论本场", request_key="child-after-promote",
+    ), model=child_model)
+    assert child_result.status == "completed"
+    assert [
+        (item["quotes"], item["scope_type"]) for item in _visible_memory(child_model)["items"]
+    ] == [([quote], "project")]
+
+    withdrawn = await world.service.withdraw_thread_memory_promotion(scene.id, note.id)
+    assert withdrawn.items[0].promoted is False and withdrawn.items[0].promotion_eligible is True
+    assert (await world.service.read_thread(project.id))["memory"] is None
+    child_after = ScriptedModel(AgentModelResponse(text="继续讨论。"))
+    await submit(world, child.id, AgentRequest(
+        content="继续讨论本场", request_key="child-after-withdraw",
+    ), model=child_after)
+    assert [
+        (item["quotes"], item["scope_type"]) for item in _visible_memory(child_after)["items"]
+    ] == [([quote], "scene")]
+
+
+@pytest.mark.parametrize("change", ["promote", "withdraw"])
+@pytest.mark.parametrize("during", ["model", "tool"])
+async def test_inflight_project_turn_rechecks_rule_promotions(
+    agent_world, monkeypatch, change, during,
+):
+    from app.director.assistant_models import DirectorToolCall
+    from app.director.proposal_bridge import ProposalBridge
+    from sqlalchemy import select
+
+    world = agent_world
+    project_thread = await world.service.open_thread(AgentThreadCreate())
+    scoped = await world.service.open_thread(AgentThreadCreate(
+        scope_type="shot", scope_entity_id=world.shot_id,
+    ))
+    quote = "本镜禁用旧城钟声"
+    assert (await _pin(world, scoped, "promotion-root", quote)).memory_status == "updated"
+    [note] = (await world.service.read_thread(scoped.id))["memory"].items
+    assert note.promotion_eligible
+    if change == "withdraw":
+        await world.service.promote_thread_memory(scoped.id, note.id)
+
+    async def change_promotion():
+        if change == "withdraw":
+            await world.service.withdraw_thread_memory_promotion(scoped.id, note.id)
+        else:
+            await world.service.promote_thread_memory(scoped.id, note.id)
+
+    if during == "tool":
+        execute = ProposalBridge.tool_step
+
+        async def finish_read(self, context, lease, call, step):
+            result = await execute(self, context, lease, call, step)
+            assert result["ok"]
+            await change_promotion()
+            return result
+
+        monkeypatch.setattr(ProposalBridge, "tool_step", finish_read)
+
+    class ReturnAfterChange(ScriptedModel):
+        async def generate(self, **kwargs):
+            first = not self.calls
+            response = await super().generate(**kwargs)
+            if first and during == "model":
+                await change_promotion()
+            return response
+
+    model = ReturnAfterChange(
+        read_shot(world.shot_id, "read-before-memory-change"),
+        AgentModelResponse(text="旧选择不应继续发布。"),
+    )
+    result = await submit(world, project_thread.id, AgentRequest(
+        content="查看这个镜头，不更改作品。", request_key="promotion-inflight",
+    ), model=model)
+    expected = [quote] if change == "withdraw" else []
+    assert [item["quotes"][0] for item in _visible_memory(model)["items"]] == expected
+    assert result.status == "stale" and result.stop_reason == "context_stale", result
+    assert result.assistant_message_id is None and len(model.calls) == 1
+    assert not result.proposal_ids
+    async with world.factory() as session:
+        rows = list(await session.scalars(select(DirectorToolCall).where(
+            DirectorToolCall.turn_id == result.turn_id,
+        )))
+        # A read committed before the rule changed remains an honest historical receipt.
+        assert len(rows) == (1 if during == "tool" else 0)
+    finished = (await world.service.read_thread(project_thread.id))["messages"]
+    assert all("旧选择不应继续发布" not in item["content"] for item in finished)
+
+
+async def test_rule_snapshot_is_scoped_to_actor_and_project_even_when_empty(agent_world):
+    from uuid import uuid4
+
+    from app.director.memory_promotions import promotion_snapshot
+
+    world = agent_world
+    actor, project = world.service.actor_id, world.service.project_id
+    other_actor = uuid4()
+    scoped = await world.service.open_thread(AgentThreadCreate(
+        scope_type="shot", scope_entity_id=world.shot_id,
+    ))
+    quote = "此镜不配旁白"
+    assert (await _pin(world, scoped, "isolated-rule", quote)).memory_status == "updated"
+    [note] = (await world.service.read_thread(scoped.id))["memory"].items
+
+    async def all_scopes():
+        async with world.factory() as session:
+            own = await promotion_snapshot(session, actor_id=actor, project_id=project)
+            bystander = await promotion_snapshot(session, actor_id=other_actor, project_id=project)
+            other = await promotion_snapshot(
+                session, actor_id=actor, project_id=world.other_project_id,
+            )
+        return own, bystander, other
+
+    own, bystander, other = await all_scopes()
+    assert own[0] == bystander[0] == other[0] == frozenset()
+    assert len({own[1], bystander[1], other[1]}) == 3
+    await world.service.promote_thread_memory(scoped.id, note.id)
+    updated, same_bystander, same_other = await all_scopes()
+    assert updated[0] == frozenset({note.id}) and updated[1] != own[1]
+    assert (same_bystander, same_other) == (bystander, other)
+    await world.service.withdraw_thread_memory_promotion(scoped.id, note.id)
+    assert await all_scopes() == (own, bystander, other)
+
+
+async def test_legacy_accepted_turn_still_checks_original_memory_identity(agent_world):
+    from tests.unit.test_director_agent_service import accept_turn, execute
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    model = ScriptedModel(AgentModelResponse(text="继续当前讨论。"))
+    accepted = await accept_turn(world, thread.id, AgentRequest(
+        content="继续讨论。", request_key="legacy-memory-snapshot",
+    ), model=model)
+    async with world.factory.begin() as session:
+        turn = await session.get(DirectorTurn, accepted.turn_id)
+        frozen = dict(turn.intent_snapshot)
+        selection = dict(frozen["conversation_memory_selection"])
+        assert len(selection.pop("promotion_fingerprint")) == 64
+        frozen["conversation_memory_selection"] = selection
+        turn.intent_snapshot = frozen
+    assert (await execute(world, accepted, model=model)).status == "completed"
+    assert len(model.calls) == 1
+
+
+async def test_only_direct_user_rules_can_be_promoted(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate(
+        scope_type="shot", scope_entity_id=world.shot_id,
+    ))
+    answer = "建议本镜逆光。"
+    result = await submit(world, thread.id, AgentRequest(
+        content="给我一个建议", request_key="suggestion",
+    ), model=ScriptedModel(_memory_reply(answer, [
+        _note("suggestion", "current_answer", answer),
+    ])))
+    assert result.memory_status == "updated"
+    [note] = (await world.service.read_thread(thread.id))["memory"].items
+    assert note.quotes == [answer] and not note.promotion_eligible
+    with pytest.raises(ValidationAppError) as rejected:
+        await world.service.promote_thread_memory(thread.id, note.id)
+    assert rejected.value.details["code"] == "MEMORY_PROMOTION_UNAVAILABLE"
 
 
 async def test_corrupt_record_restarts_only_from_new_user_evidence(agent_world):

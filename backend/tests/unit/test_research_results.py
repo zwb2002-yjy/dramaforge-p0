@@ -326,3 +326,98 @@ def test_quote_range_and_invalid_old_override():
     view = CitationSourceView(citation, fragment, "县志.pdf", 1, 2, False)
     assert view.location_override() == (None, ["low_ocr_confidence", "unverified_locator_override"])
     assert view.citation.locator_override == sub
+
+
+async def test_event_time_review_keeps_each_source_and_only_accepts_a_cited_year(research):
+    service = research["service"]
+    first_fragment = research["fragments"][0]
+    first = await service.create_result(
+        kind="event", body={"description": "古桥初建（地方志）"},
+        verification="unverified", citations=[_citation(first_fragment)],
+        request_key="event-first",
+    )
+    files = ProjectFileService(
+        research["session"], store=InMemoryObjectStore(),
+        actor=service.actor, project_id=service.project_id,
+    )
+    oral = await files.upload(
+        filename="合成访谈摘录.txt", data="口述记载古桥初建于1892年。".encode(),
+        mime_type="text/plain", request_key="event-second-file",
+    )
+    await files.extract(oral.id)
+    fragments, _ = await files.list_fragments(oral.current_extraction_id, limit=10)
+    second = await service.create_result(
+        kind="event", body={"description": "古桥初建（口述）"},
+        verification="unverified", citations=[_citation(fragments[0])],
+        request_key="event-second",
+    )
+    [left] = await service.list_citations(first.revision_id)
+    [right] = await service.list_citations(second.revision_id)
+    review = {
+        "stage": "first_build",
+        "evidence": [
+            {"revision_id": str(first.revision_id), "citation_id": str(left.id)},
+            {"revision_id": str(second.revision_id), "citation_id": str(right.id)},
+        ],
+        "choice": "second",
+        "year": "1892",
+    }
+
+    async def save(choice, request_key):
+        return await service.append_revision(
+            first.result_id, expected_version=2, base_revision_id=first.revision_id,
+            body={"description": "古桥初建", "time_review": choice},
+            verification="user_asserted", citations=[], request_key=request_key,
+        )
+
+    with pytest.raises(ValidationAppError) as uncited:
+        await save({**review, "year": "1902"}, "bad-date")
+    assert uncited.value.details["code"] == "RESEARCH_TIME_YEAR_NOT_CITED"
+    assert (await service.read_result(first.result_id)).current_revision_id == first.revision_id
+    with pytest.raises(ValidationAppError) as not_manual:
+        await service.create_result(
+            kind="event", body={"description": "古桥初建", "time_review": review},
+            verification="unverified", citations=[], request_key="not-a-review",
+        )
+    assert not_manual.value.details["code"] == "RESEARCH_TIME_REVIEW_USER_REQUIRED"
+
+    caused = await save(review, "choose-date")
+    replay = await save(review, "choose-date")
+    assert replay.revision_id == caused.revision_id
+    current = await service.read_revision(caused.revision_id)
+    assert current.body["time"] == {"precision": "year", "label": "", "start": "1892", "end": None}
+    assert current.body["time_review"] == review
+    assert (await service.read_result(second.result_id)).current_revision_id == second.revision_id
+    facts = await service.citation_views(current.id)
+    assert {row.filename for row in facts} == {"地方志.txt", "合成访谈摘录.txt"}
+    else_side = next(row for row in facts if row.filename == "地方志.txt")
+    assert else_side.citation.claim_key == "time"
+    assert all(row.source_available for row in facts)
+    revised = await service.append_revision(
+        first.result_id, expected_version=3, base_revision_id=current.id,
+        body={"description": "古桥初建背景（人工改写）"},
+        verification="user_asserted", citations=[], request_key="retained-review",
+    )
+    after = await service.read_revision(revised.revision_id)
+    assert after.body["time_review"] == review and after.body["time"] == current.body["time"]
+    assert len(await service.list_citations(after.id)) == 2
+
+    current_left = next(
+        row for row in await service.list_citations(after.id)
+        if row.file_revision_id == left.file_revision_id
+    )
+    no_date = {
+        **review, "choice": "unknown", "year": None,
+        "evidence": [
+            {"revision_id": str(after.id), "citation_id": str(current_left.id)},
+            review["evidence"][1],
+        ],
+    }
+    unknown = await service.append_revision(
+        first.result_id, expected_version=4, base_revision_id=after.id,
+        body={"description": "古桥初建，年份待核", "time_review": no_date},
+        verification="user_asserted", citations=[], request_key="explicit-unknown",
+    )
+    unknown_revision = await service.read_revision(unknown.revision_id)
+    assert unknown_revision.body["time"] is None
+    assert len(await service.list_citations(unknown.revision_id)) == 2

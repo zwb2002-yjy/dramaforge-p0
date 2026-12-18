@@ -7,6 +7,8 @@
  * Formal confirmations still refetch, Candidate previews stay zero-write,
  * and stale operations remain fail-closed.
  */
+import type { components } from "../shared/api/generated";
+
 export const queryKeys = {
   health: () => ["health"] as const,
 
@@ -158,8 +160,11 @@ export const queryKeys = {
       reviewKind: string,
       stage: string,
     ) => ["review-summary", projectId, shotId, artifactId, reviewKind, stage] as const,
-    repairPlan: (projectId: string, shotId: string | null | undefined) =>
-      ["repair-plan", projectId, shotId] as const,
+    repairPlan: (
+      projectId: string,
+      shotId: string | null | undefined,
+      target?: components["schemas"]["RepairArtifactTarget"],
+    ) => ["repair-plan", projectId, shotId, ...(target ? [target] : [])] as const,
     repairs: (projectId: string, shotId: string | null | undefined) =>
       ["repairs", projectId, shotId] as const,
     targetRepair: (

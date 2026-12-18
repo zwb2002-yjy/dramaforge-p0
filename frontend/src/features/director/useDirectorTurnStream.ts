@@ -6,6 +6,7 @@ import { getDirectorTurnLive } from "./api";
 
 type ReadReason = "fallback" | "proposal" | "activity" | "state" | "terminal";
 type ModelUsage = components["schemas"]["DirectorUsageRead"];
+type UsageAdvisory = components["schemas"]["UsageAdvisory"];
 export type DirectorTraceRow = {
   /** The turn-wide operation number shared by a tool call and its result. */
   step: number;
@@ -25,6 +26,7 @@ type TranscriptUpdate = WorkTrace & {
   proposalIds: string[];
   finished: boolean;
   modelUsage: ModelUsage | null;
+  usageAdvisory: UsageAdvisory | null;
 };
 
 const TRACE_ROWS = 4;
@@ -105,6 +107,38 @@ function modelUsageFromEvent(context: unknown): ModelUsage | null {
   };
 }
 
+function usageAdvisoryFromEvent(context: unknown): UsageAdvisory | null {
+  if (!context || typeof context !== "object" || !("usage_advisory" in context)) return null;
+  const raw = context.usage_advisory;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (
+    !("code" in raw) ||
+    raw.code !== "long_turn_usage" ||
+    !("message" in raw) ||
+    typeof raw.message !== "string"
+  )
+    return null;
+  return {
+    code: "long_turn_usage",
+    message: raw.message,
+    prompt_tokens:
+      "prompt_tokens" in raw && typeof raw.prompt_tokens === "number" ? raw.prompt_tokens : null,
+    completion_tokens:
+      "completion_tokens" in raw && typeof raw.completion_tokens === "number"
+        ? raw.completion_tokens
+        : null,
+    total_tokens:
+      "total_tokens" in raw && typeof raw.total_tokens === "number" ? raw.total_tokens : null,
+    model_calls: "model_calls" in raw && typeof raw.model_calls === "number" ? raw.model_calls : 0,
+    token_limit:
+      "token_limit" in raw && typeof raw.token_limit === "number" ? raw.token_limit : 100_000,
+    model_call_limit:
+      "model_call_limit" in raw && typeof raw.model_call_limit === "number"
+        ? raw.model_call_limit
+        : 20,
+  };
+}
+
 const terminalStatuses = new Set([
   "completed",
   "cancelled",
@@ -178,6 +212,10 @@ export function useDirectorTurnStream({
             (kind === "metrics" ? modelUsageFromEvent(data.context) : null) ??
             prior?.modelUsage ??
             null,
+          usageAdvisory:
+            (kind === "metrics" ? usageAdvisoryFromEvent(data.context) : null) ??
+            prior?.usageAdvisory ??
+            null,
           message: message ?? prior?.message ?? "",
           proposalIds: Array.isArray(data.proposal_ids)
             ? [...new Set(data.proposal_ids.filter((id): id is string => typeof id === "string"))]
@@ -229,6 +267,8 @@ export function useDirectorTurnStream({
               proposalIds: [...new Set(snapshot.proposal_ids)],
               finished: terminal,
               modelUsage: snapshot.model_usage ?? (terminal ? null : (watched?.modelUsage ?? null)),
+              usageAdvisory:
+                snapshot.usage_advisory ?? (terminal ? null : (watched?.usageAdvisory ?? null)),
               rows,
               toolSteps: Math.max(watched?.toolSteps ?? 0, ...rows.map((row) => row.step)),
               modelSteps: watched?.modelSteps ?? 0,

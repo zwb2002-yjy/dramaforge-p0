@@ -43,12 +43,14 @@ async def _seed_film_projects() -> None:
     from app.assets.from_artifact_service import AssetFromArtifactRequest, AssetFromArtifactService
     from app.assets.source_use import SourceUseService
     from app.execution.models import Artifact
+    from app.model_registry import load_all_models
     from app.shared.db import get_session_factory
-    from app.shared.model_registry import load_all_models
     from app.storage.minio_store import MinioObjectStore
+    from institution_narration import PROJECT_NAME, SEGMENTS
     from mock_llm_server import FILM_SHAPES, FILM_STILL
     from PIL import Image
     from sqlalchemy import select
+    from tests.fixtures.film_narration import seed_narration_still
 
     load_all_models()
     settings = _fixture_settings()
@@ -97,6 +99,19 @@ async def _seed_film_projects() -> None:
                 ),
             )
             await session.commit()
+        session.info["selected_workspace_id"] = workspace.id
+        narration_project = await ProjectService(session).create_project(
+            workspace_id=workspace.id, actor=actor, name=PROJECT_NAME,
+            aspect_ratio="16:9", work_type="animation_promo",
+            creative_goal="用明确获准的合成资料和双段中文旁白制作本地试片",
+            audience="机构隔离技术验收",
+        )
+        for segment, color in zip(SEGMENTS, ((139, 45, 25), (36, 85, 120)), strict=True):
+            await seed_narration_still(
+                session, narration_project, actor, store, name=segment.source_title,
+                key=segment.key, color=color, grant_model_processing=True,
+            )
+        await session.commit()
 
 
 async def _seed_film_gateway() -> None:
@@ -104,6 +119,7 @@ async def _seed_film_gateway() -> None:
 
     from app.access.models import Project, Workspace
     from app.access.service import AccessService
+    from app.model_registry import load_all_models
     from app.providers.contracts.text import TextContextContract
     from app.providers.litellm_gateway.management import (
         GatewayManagementError,
@@ -117,7 +133,6 @@ async def _seed_film_gateway() -> None:
     from app.providers.model_profiles.slots import ModelSlot
     from app.providers.models import ProviderConnection
     from app.shared.db import get_session_factory
-    from app.shared.model_registry import load_all_models
     from mock_llm_server import FILM_MODEL, FILM_SHAPES
     from pydantic import SecretStr
     from sqlalchemy import select
@@ -186,6 +201,108 @@ async def _seed_film_gateway() -> None:
             # default denial until an Owner grants it in project settings.
             project.allow_external_cloud = True
         await session.commit()
+        await _seed_narration_gateway(session, actor, workspace, service)
+        await session.commit()
+
+
+async def _seed_narration_gateway(session, actor, workspace, gateway_service) -> None:
+    from uuid import uuid4
+
+    from app.access.guard import select_access_scope
+    from app.access.models import Project
+    from app.providers.catalog_service import ModelCatalogService
+    from app.providers.connection_service import ProviderConnectionService
+    from app.providers.contracts.text import TextContextContract
+    from app.providers.destinations import DestinationService, destination_configuration_hash
+    from app.providers.litellm_gateway.management import GatewayModelWrite, GatewayReference
+    from app.providers.model_profiles.models import ModelSlotBinding
+    from app.providers.model_profiles.schemas import ProjectMediaUpdate, ProjectProfileUpdate
+    from app.providers.model_profiles.service import ProductionModelProfileService
+    from app.providers.model_profiles.slots import ModelSlot
+    from app.shared.production_source_evidence import media_execution_hash
+    from institution_narration import (
+        DIRECTOR_FIXTURE_MODEL,
+        PROJECT_NAME,
+        SPEECH_FIXTURE_KEY,
+        SPEECH_FIXTURE_MODEL,
+        SPEECH_FIXTURE_VOICE,
+    )
+    from pydantic import SecretStr
+    from sqlalchemy import select
+
+    # The test-only launcher has already proved this is its own internal peer
+    # and installed exactly one /32 permission. No new default provider trust.
+    speech_url = os.environ["INSTITUTION_SYNTHETIC_SPEECH_URL"]
+    await select_access_scope(session, user_id=actor.id, workspace_id=workspace.id)
+    project = (await session.scalars(select(Project).where(
+        Project.workspace_id == workspace.id, Project.name == PROJECT_NAME,
+    ))).one()
+    if project.allow_external_cloud:
+        raise RuntimeError("Synthetic narration must run in a project with cloud egress off")
+    connection = await gateway_service.register(
+        workspace_id=workspace.id, actor=actor, body=GatewayModelWrite(
+            request_id=uuid4(), display_name="合成旁白导演",
+            base_url="http://institution-upstream-quality:9000/n13-narration-text/v1",
+            model_id=DIRECTOR_FIXTURE_MODEL, api_key=SecretStr("synthetic-narration-director-key"),
+            contract_profile="chat_tools_v1",
+            context_budget=TextContextContract(
+                context_window_tokens=32_768, max_output_tokens=4_096,
+                reserved_output_tokens=4_096,
+            ),
+        ),
+    )
+    gateway = GatewayReference.model_validate(connection.gateway_ref)
+    if gateway.state != "ready":
+        raise RuntimeError("Synthetic narration Director route was not registered")
+    await select_access_scope(
+        session, user_id=actor.id, workspace_id=workspace.id, project_id=project.id,
+    )
+    destinations = DestinationService(session, actor=actor, workspace=workspace)
+    text_ref = f"litellm/{connection.id}/{gateway.alias}"
+    await destinations.declare(
+        binding_ref=text_ref, expected_revision=0, purposes=["director_text"],
+        expected_configuration_hash=media_execution_hash(gateway.execution_reference()),
+        processing_location="local",
+    )
+    voice = ProviderConnectionService(session)
+    profile, provider = "openai_speech_v1", "openai_compatible_media"
+    catalog = await ModelCatalogService(session).active_entry_for(
+        provider_type=provider, protocol_profile=profile, model_id="@contract/openai-speech-wav",
+    )
+    if catalog is None:
+        raise RuntimeError("Standard WAV speech protocol contract is missing")
+    local = await voice.create_connection(
+        workspace_id=workspace.id, actor=actor, display_name="隔离合成旁白模型",
+        api_key=SPEECH_FIXTURE_KEY, enabled=True, provider_type=provider,
+        protocol_profile=profile, base_url=speech_url,
+    )
+    evidence = await voice.probe(
+        workspace_id=workspace.id, connection_id=local.id, actor=actor, capability="auth_models",
+    )
+    if evidence.status != "passed" or SPEECH_FIXTURE_MODEL not in evidence.discovered_model_ids:
+        raise RuntimeError("Synthetic local account did not enumerate its voice model")
+    binding = await voice.create_model_binding(
+        workspace_id=workspace.id, connection_id=local.id, actor=actor,
+        media_type="voice", model_id=SPEECH_FIXTURE_MODEL, purpose="voice",
+        enabled=True, capability_contract_id=catalog.id,
+    )
+    await destinations.declare(
+        binding_ref=str(binding.id), expected_revision=0, purposes=["voice_generation"],
+        expected_configuration_hash=destination_configuration_hash(binding, local),
+        processing_location="local",
+    )
+    await ProductionModelProfileService(session).save_project_configuration(
+        project=project, actor_id=actor.id, body=ProjectProfileUpdate(
+            expected_version=0,
+            media=ProjectMediaUpdate.model_validate({
+                "voice": {
+                    "model_binding_id": binding.id, "options": {"voice_id": SPEECH_FIXTURE_VOICE},
+                },
+            }),
+        ), bindings={ModelSlot.PLANNING_SCRIPT: ModelSlotBinding(
+            slot=ModelSlot.PLANNING_SCRIPT, model_id=text_ref,
+        )},
+    )
 
 
 def main() -> None:

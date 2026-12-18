@@ -60,6 +60,169 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
 }
 
 describe("Complete film plan in the project conversation", () => {
+  it("shows the exact fixed character and scene images without expanding the episode", () => {
+    const plan = fixture();
+    const episode = plan.episodes[0];
+    const images = [
+      { purpose: "identity", name: "小林", label: "人物正面", version: 2 },
+      { purpose: "generic_reference", name: "河岸", label: "清晨全景", version: 4 },
+    ] as const;
+    const pins = images.map(({ purpose, name, label, version }) => ({
+      source: {
+        kind: "asset_version" as const,
+        asset_id: "asset-" + purpose,
+        asset_version_id: "fixed-version-" + purpose,
+        asset_version_reference_id: "member-" + purpose,
+        purpose,
+      },
+      artifact_id: "image-" + purpose,
+      fingerprint: "e".repeat(64),
+      mime_type: "image/png",
+      display_name: name,
+      member_label: label,
+      asset_version_number: version,
+      asset_ai_permission_revision: 1,
+    }));
+    episode.generations = [
+      {
+        key: "motion",
+        draft_shot: { scene_number: 1, shot_number: 1 },
+        selection_rule: "approved_plan_technical_selection_v1",
+        execution: {
+          stage: "video",
+          mode_id: "omni_reference",
+          prompt: "小林走向河岸",
+          requested_binding_id: "video-binding",
+          output: { aspect_ratio: "9:16", duration_seconds: 5 },
+        },
+        image_references: pins.map((pin) => pin.source),
+      },
+    ];
+    episode.generation_facts.motion = {
+      model_id: "h3",
+      model_revision: "v3",
+      binding_id: "video-binding",
+      connection_revision_id: "connection-version",
+      credential_revision_id: null,
+      manifest_hash: "a".repeat(64),
+      wire_fingerprint: "b".repeat(64),
+      effective_prompt: "小林走向河岸",
+      pinned_image_references: pins,
+      egress: {
+        mode: "current",
+        policy_revision: 1,
+        policy_revision_id: null,
+        actual_processing_location: "local",
+        destination_revision_id: "destination-version",
+        destination_host: "127.0.0.1",
+        purpose: "video_generation",
+        required_purposes: [],
+        payload_summary: { text_count: 1, reference_count: 2, file_count: 0, fragment_count: 0 },
+        source_eligibility: {
+          allowed: true,
+          status: "eligible",
+          eligibility_fingerprint: "c".repeat(64),
+        },
+        blockers: [],
+      },
+    };
+    render(
+      <UiProvider>
+        <CompleteFilmPlanCard projectId="project-1" plan={plan} />
+      </UiProvider>,
+    );
+    expect(screen.getByRole("region", { name: "本方案使用的参考图" })).toBeVisible();
+    expect(screen.getByText("角色参考图：小林 · 人物正面（版本 2）")).toBeVisible();
+    expect(screen.getByText("场景参考图：河岸 · 清晨全景（版本 4）")).toBeVisible();
+    expect(
+      screen.getAllByRole("link", { name: "查看原图" }).map((link) => link.getAttribute("href")),
+    ).toEqual([
+      "/api/v1/projects/project-1/artifacts/image-identity/content",
+      "/api/v1/projects/project-1/artifacts/image-generic_reference/content",
+    ]);
+  });
+
+  it("discloses the saved second frame and the no-downgrade rule before generation", () => {
+    const plan = fixture();
+    const episode = plan.episodes[0];
+    const draft = {
+      key: "motion",
+      draft_shot: { scene_number: 1, shot_number: 1 },
+      selection_rule: "approved_plan_technical_selection_v1" as const,
+      execution: {
+        stage: "video" as const,
+        mode_id: "first_last_frame" as const,
+        prompt: "灯笼渐渐亮起",
+        requested_binding_id: "video-binding",
+        output: { aspect_ratio: "9:16" as const, duration_seconds: 5 },
+      },
+      first_frame: {
+        generation_key: "frame",
+        role: "first_frame" as const,
+        source: "delivered_plan_formal_keyframe" as const,
+      },
+      last_frame: { binding_id: "saved-tail", binding_version: 2 },
+    };
+    episode.generations = [draft];
+    const referenceScope = {
+      ...draft.first_frame,
+      role: "first_frame" as const,
+      max_count: 1 as const,
+      contracts_by_mime: { "image/png": null },
+      transport: "bytes" as const,
+      source_verified_at: "materialization" as const,
+      model_native_options: {},
+      last_frame: {
+        selection: draft.last_frame,
+        shot_id: "actual-shot",
+        binding_owner_id: "owner",
+        artifact_id: "tail-artifact",
+        fingerprint: "e".repeat(64),
+        mime_type: "image/png",
+        resolution_mode: "direct_artifact" as const,
+        stage: "video" as const,
+        label: "河岸灯影尾帧",
+      },
+    };
+    episode.generation_facts.motion = {
+      model_id: "fl2va-contract",
+      model_revision: "v2",
+      binding_id: "video-binding",
+      connection_revision_id: "connection-revision",
+      credential_revision_id: null,
+      manifest_hash: "a".repeat(64),
+      wire_fingerprint: null,
+      effective_prompt: draft.execution.prompt,
+      reference_scope: referenceScope,
+      egress: {
+        mode: "current",
+        policy_revision: 1,
+        policy_revision_id: null,
+        actual_processing_location: "local",
+        destination_revision_id: "destination",
+        destination_host: "127.0.0.1",
+        purpose: "video_generation",
+        required_purposes: [],
+        payload_summary: { text_count: 1, reference_count: 2, file_count: 0, fragment_count: 0 },
+        source_eligibility: {
+          allowed: true,
+          status: "eligible",
+          eligibility_fingerprint: "c".repeat(64),
+        },
+        blockers: [],
+      },
+    };
+    render(
+      <UiProvider>
+        <CompleteFilmPlanCard projectId="project-1" plan={plan} />
+      </UiProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "第 1 集 · 灯会1" }));
+    fireEvent.click(screen.getByRole("button", { name: "第 1 项生成 · fl2va-contract" }));
+    expect(screen.getByText(/第二张是此镜头已保存的尾帧「河岸灯影尾帧」/)).toBeVisible();
+    expect(screen.getByText(/按首帧、尾帧的顺序提交两张图；尾帧或许可变化时停止/)).toBeVisible();
+  });
+
   it("explains why an overlong new voice needs an updated plan", () => {
     const plan = fixture();
     plan.episodes[0].steps.unshift({
@@ -78,79 +241,132 @@ describe("Complete film plan in the project conversation", () => {
     expect(screen.getByText("新配音长于片段，请调整片段时长并重新确认方案。")).toBeVisible();
   });
 
-  it("shows a new voice operation with its frozen voice and dialogue before confirmation", () => {
+  it("shows the measured voice and picture lengths without offering another production run", () => {
     const plan = fixture();
-    plan.new_provider_calls = 1;
-    plan.max_provider_calls = 1;
-    const episode = plan.episodes[0];
-    episode.clips[0].audio_source = { kind: "generated_media", generation_key: "dialogue" };
-    episode.generations = [
-      {
-        key: "dialogue",
-        draft_shot: { scene_number: 1, shot_number: 1 },
-        after: [],
-        selection_rule: "approved_plan_technical_selection_v1",
-        execution: {
-          stage: "voice",
-          mode_id: "speech",
-          prompt: episode.clips[0].subtitle,
-          requested_binding_id: "voice-binding",
-          voice_id: "narrator-a",
-          rate_percent: 10,
-          speaker_asset_version_id: "speaker-version",
-        },
+    plan.episodes[0].steps.unshift({
+      key: "save_edit",
+      flow_key: "episode-1",
+      status: "waiting_user",
+      retryable: false,
+      wait_reason: "COMPLETE_FILM_VOICE_DURATION_MISMATCH",
+      receipt: {
+        voice_duration_mismatch: { voice_duration_seconds: 7.2, clip_duration_seconds: 6 },
       },
-    ];
-    episode.generation_facts.dialogue = {
-      model_id: "speech-model",
-      model_revision: null,
-      binding_id: "voice-binding",
-      connection_revision_id: "connection-version",
-      credential_revision_id: null,
-      manifest_hash: "a".repeat(64),
-      wire_fingerprint: "b".repeat(64),
-      effective_prompt: episode.clips[0].subtitle,
-      voice_execution: {
-        engine: "voice_model",
-        voice: "narrator-a",
-        rate_percent: 10,
-        engine_version: "v1",
-        output_format: "audio/wav",
-        binding_id: "voice-binding",
-        model_id: "speech-model",
-      },
-      egress: {
-        mode: "current",
-        policy_revision: 1,
-        policy_revision_id: null,
-        actual_processing_location: "external",
-        destination_revision_id: "destination-version",
-        destination_host: "speech.example",
-        purpose: "voice_generation",
-        required_purposes: [],
-        payload_summary: { text_count: 1, reference_count: 0, file_count: 0, fragment_count: 0 },
-        source_eligibility: {
-          allowed: true,
-          status: "no_source_inputs",
-          eligibility_fingerprint: "c".repeat(64),
-        },
-        blockers: [],
-      },
-    };
+    });
     render(
       <UiProvider>
         <CompleteFilmPlanCard projectId="project-1" plan={plan} />
       </UiProvider>,
     );
     fireEvent.click(screen.getByRole("button", { name: "第 1 集 · 灯会1" }));
-    fireEvent.click(screen.getByRole("button", { name: "本集故事与片段安排" }));
-    expect(screen.getByText("使用本方案批准的新配音。")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "第 1 项生成 · speech-model" }));
-    expect(screen.getByText("第 1 场 · 第 1 镜配音")).toBeVisible();
-    expect(screen.getByText("音色 narrator-a，语速调整 10%，输出 WAV。")).toBeVisible();
-    expect(screen.getByText(episode.clips[0].subtitle, { selector: ".pre-wrap" })).toBeVisible();
-    expect(screen.getByText(/本次预计新增 1 次供应商操作/)).toBeVisible();
+    expect(screen.getByText("新配音长 7.2 秒，片段长 6 秒。请调整方案后重新确认。")).toBeVisible();
   });
+
+  it.each([false, true])(
+    "shows the frozen voice before confirmation (narration=%s)",
+    (narration) => {
+      const plan = fixture();
+      plan.new_provider_calls = 1;
+      plan.max_provider_calls = 1;
+      const episode = plan.episodes[0];
+      episode.clips[0].audio_source = { kind: "generated_media", generation_key: "dialogue" };
+      const voice = {
+        stage: "voice" as const,
+        prompt: episode.clips[0].subtitle,
+        requested_binding_id: "voice-binding",
+        voice_id: "narrator-a",
+        rate_percent: 10,
+      };
+      episode.generations = [
+        narration
+          ? {
+              key: "dialogue",
+              after: [],
+              selection_rule: "approved_plan_technical_selection_v1",
+              execution: { ...voice, mode_id: "narration", language: "zh-CN" },
+            }
+          : {
+              key: "dialogue",
+              draft_shot: { scene_number: 1, shot_number: 1 },
+              after: [],
+              selection_rule: "approved_plan_technical_selection_v1",
+              execution: {
+                ...voice,
+                mode_id: "speech",
+                speaker_asset_version_id: "speaker-version",
+              },
+            },
+      ];
+      episode.generation_facts.dialogue = {
+        model_id: "speech-model",
+        model_revision: null,
+        binding_id: "voice-binding",
+        connection_revision_id: "connection-version",
+        credential_revision_id: null,
+        manifest_hash: "a".repeat(64),
+        wire_fingerprint: "b".repeat(64),
+        effective_prompt: episode.clips[0].subtitle,
+        ...(narration
+          ? {
+              narration_scope: {
+                episode_number: 1,
+                segment_key: "dialogue",
+                text_hash: "d".repeat(64),
+                language: "zh-CN" as const,
+                clip_ordinal: 1,
+                clip_duration_seconds: 5,
+                duration_policy: "fit_fixed_clip" as const,
+              },
+            }
+          : {}),
+        voice_execution: {
+          engine: "voice_model",
+          voice: "narrator-a",
+          rate_percent: 10,
+          engine_version: "v1",
+          output_format: "audio/wav",
+          binding_id: "voice-binding",
+          model_id: "speech-model",
+        },
+        egress: {
+          mode: "current",
+          policy_revision: 1,
+          policy_revision_id: null,
+          actual_processing_location: "external",
+          destination_revision_id: "destination-version",
+          destination_host: "speech.example",
+          purpose: "voice_generation",
+          required_purposes: [],
+          payload_summary: { text_count: 1, reference_count: 0, file_count: 0, fragment_count: 0 },
+          source_eligibility: {
+            allowed: true,
+            status: "no_source_inputs",
+            eligibility_fingerprint: "c".repeat(64),
+          },
+          blockers: [],
+        },
+      };
+      render(
+        <UiProvider>
+          <CompleteFilmPlanCard projectId="project-1" plan={plan} />
+        </UiProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "第 1 集 · 灯会1" }));
+      fireEvent.click(screen.getByRole("button", { name: "本集故事与片段安排" }));
+      expect(screen.getByText("使用本方案批准的新配音。")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "第 1 项生成 · speech-model" }));
+      if (narration) {
+        expect(screen.getByText("含 1 段中文旁白，不绑定角色。")).toBeVisible();
+        expect(screen.getByText(/中文旁白 · 第 1 段，/)).toBeVisible();
+        expect(screen.queryByText("第 1 场 · 第 1 镜配音")).not.toBeInTheDocument();
+      } else {
+        expect(screen.getByText("第 1 场 · 第 1 镜配音")).toBeVisible();
+      }
+      expect(screen.getByText("音色 narrator-a，语速调整 10%，输出 WAV。")).toBeVisible();
+      expect(screen.getByText(episode.clips[0].subtitle, { selector: ".pre-wrap" })).toBeVisible();
+      expect(screen.getByText(/本次预计新增 1 次供应商操作/)).toBeVisible();
+    },
+  );
 
   it("shows selected audio while keeping the visual source label", () => {
     const plan = fixture();
@@ -230,7 +446,7 @@ describe("Complete film plan in the project conversation", () => {
       fireEvent.change(screen.getByRole("textbox", { name: "视频审片判断理由" }), {
         target: { value: "画面不符" },
       });
-      const reject = screen.getByRole("button", { name: "人工拒绝此素材" });
+      const reject = screen.getByRole("button", { name: "拒绝此素材" });
       if (evidence === "replaced") {
         expect(await screen.findByText("审片证据已变化，请重新读取当前制作目标。")).toBeVisible();
         expect(reject).toBeDisabled();

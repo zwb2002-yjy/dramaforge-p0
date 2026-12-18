@@ -50,6 +50,7 @@ from app.director.interjections import (
     require_interjection_scope,
 )
 from app.director.library_citations import visible_citations
+from app.director.memory_promotions import promote_memory, withdraw_promotion
 from app.director.model_calls import AgentModelCalls
 from app.director.personal_skill import (
     DirectorPersonalSkillRead,
@@ -90,7 +91,10 @@ class DirectorAgentService:
         registry = ToolRegistry(include_model_tools=model_tools is not None)
         self._sources = TurnSources(self._sessions)
         film = FilmPlanBridge(self._sessions, film_production_factory, run_production_factory)
-        self._context = ContextAssembler(self._sessions, self._sources, film, registry)
+        self._context = ContextAssembler(
+            self._sessions, self._sources, film, registry,
+            shot_media_candidates=run_production_factory,
+        )
         self._admission = AgentAdmission(self._sessions, self._context, film)
         self._model_calls = AgentModelCalls(self._sessions, self._sources, self._context)
         proposals = ProposalBridge(
@@ -245,6 +249,7 @@ class DirectorAgentService:
                 await session.execute(
                     select(DirectorMessage, DirectorTurn.intent_snapshot["ui_context"],
                            DirectorTurn.intent_snapshot["vision"]["parts"],
+                           DirectorTurn.intent_snapshot["frame_review_shot_id"].as_string(),
                            DirectorTurn.intent_snapshot["research"]["ref"],
                            DirectorTurn.status, DirectorTurn.wait_reason, DirectorInterjection)
                     .outerjoin(DirectorTurn, DirectorMessage.turn_id == DirectorTurn.id)
@@ -296,6 +301,7 @@ class DirectorAgentService:
                         ),
                         **({"context": ui_context} if ui_context and command is None else {}),
                         **({"media_parts": parts} if parts and command is None else {}),
+                        "frame_review": True if review_shot and command is None else None,
                         "advisory": turn_advisory(status, reason) if row.ordinal == 0 else None,
                         "question": stored_question((row.metadata_json or {}).get("question")),
                         **({
@@ -306,7 +312,9 @@ class DirectorAgentService:
                             ),
                         } if command is not None else {}),
                     }
-                    for row, ui_context, parts, research_ref, status, reason, command in rows
+                    for (
+                        row, ui_context, parts, review_shot, research_ref, status, reason, command
+                    ) in rows
                 ],
                 "memory": (
                     await self._read_thread_memory(session, thread) if offset is None else None
@@ -333,12 +341,34 @@ class DirectorAgentService:
             scope_type=thread.scope_type, scope_entity_id=thread.scope_entity_id,
             model_resolution=None,
         )
-        if memory.message_id is None:
+        if memory.message_id is None and not memory.entries and not memory.stale_entries:
             return None
         return DirectorMemoryRead(
             items=memory.public_items(),
             forgotten_in_last_update=memory.forgotten_in_last_update,
         )
+
+    async def promote_thread_memory(
+        self, thread_id: UUID, item_id: str,
+    ) -> DirectorMemoryRead:
+        require_new_work()
+        async with self._sessions.transaction() as session:
+            project = await self._sessions.lock_project(session)
+            return await promote_memory(
+                session, project=project, actor_id=self.actor_id,
+                thread_id=thread_id, item_id=item_id,
+            )
+
+    async def withdraw_thread_memory_promotion(
+        self, thread_id: UUID, item_id: str,
+    ) -> DirectorMemoryRead:
+        require_new_work()
+        async with self._sessions.transaction() as session:
+            project = await self._sessions.lock_project(session)
+            return await withdraw_promotion(
+                session, project=project, actor_id=self.actor_id,
+                thread_id=thread_id, item_id=item_id,
+            )
 
     async def update_personal_creative_skill(
         self, *, expected_version: int, source: DirectorPersonalSkillSave | None = None,

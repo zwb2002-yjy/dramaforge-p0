@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.creative_direction import direction_forbidden_phrases
 from app.access.models import ProjectCreativeProfile
 from app.contracts.production_facts import ProductionRunPort
 from app.director.business_flow_models import (
@@ -91,12 +92,15 @@ async def read_complete_film_inputs(
     row = (await session.execute(statement)).one_or_none()
     profile = None
     if row is not None:
-        direction = (row.strategy_snapshot or {}).get("creative_direction")
+        strategy = row.strategy_snapshot or {}
+        direction = strategy.get("creative_direction")
+        forbidden = direction_forbidden_phrases(strategy)
         profile = {
             "id": str(row.id),
             "version": row.version,
             "direction_hash": sha256(str(direction).encode()).hexdigest()
             if direction is not None else None,
+            **({"forbidden_phrases": forbidden} if forbidden else {}),
         }
     return {"project": project_version, "creative_profile": profile}
 

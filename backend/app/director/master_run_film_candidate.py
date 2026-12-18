@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.creative_direction import require_story_avoids
 from app.access.models import Project, User
 from app.contracts.delivered_film import (
     DELIVERED_FILM_INPUT,
@@ -65,11 +66,14 @@ from app.director.delivered_film import (
     delivered_film_stale,
     retained_film_deliveries,
 )
+from app.director.film_character_impact import FilmCharacterImpactReader
+from app.director.film_expressions import freeze_film_expressions, require_film_expression_sources
 from app.director.film_revision import (
     FilmRevisionBase,
     FilmRevisionDiff,
     FilmRevisionInput,
     FilmRevisionProviderCalls,
+    delivered_revision_impacts,
     describe_formal_revision,
     revise_film_plan,
 )
@@ -103,6 +107,7 @@ from app.director.plan_retirement import (
     is_retired_film_plan,
     retired_film_plan,
 )
+from app.director.story_expression import current_direction_expressions
 from app.director.turn_models import DirectorTurn
 from app.editing.models import EditSession
 from app.editing.timeline_schema import timeline_hash
@@ -111,6 +116,7 @@ from app.shared.production_source_evidence import (
     PLAN_SOURCE_BASIS,
     RENDER_PLAN_CONTEXT_SOURCES,
 )
+from app.shared.story_expression import FILM_EXPRESSION_PLAN
 
 
 class MasterRunFilmCandidate:
@@ -253,8 +259,16 @@ class MasterRunFilmCandidate:
         film, changes, affected, preserved = revise_film_plan(original, revision)
         limit = cast(dict[str, int], base.plan_data["limits"])["max_provider_calls"]
         prior_new_calls = cast(int, base.plan_data["new_provider_calls"])
+        character_impacts = (
+            await FilmCharacterImpactReader(
+                self._session, project=self._project, actor=self._actor, catalog=self._catalog,
+                flows=self._flows, production=self._film_production,
+            ).revision(base, revision=revision, before=original, after=film, delivered=delivered)
+            if self._film_production is not None else None
+        )
         diff = FilmRevisionDiff(
             base=revision.base, changes=changes, affected_generation_keys=affected,
+            character_version_impacts=character_impacts,
             preserved_episode_numbers=preserved, provider_calls=FilmRevisionProviderCalls(
                 before_total=limit, before_new=prior_new_calls, after_total=0, after_new=0,
             ),
@@ -385,6 +399,7 @@ class MasterRunFilmCandidate:
         delivered_media: dict[int, dict[str, DeliveredMediaBinding]] = {}
         original_plan = None
         original_film = None
+        previous: CompleteFilmPlanInput | None = None
         if delivered is not None:
             original_run, original_plan = await self._catalog.original_film_plan(
                 delivered.base, thread_id=run.source_thread_id,
@@ -555,8 +570,26 @@ class MasterRunFilmCandidate:
             )
         ):
             carried[STORY_FLOW_KEY] = {"apply_story": story}
+        expression_plan = None
         if story_before is None and STORY_FLOW_KEY not in carried:
             await require_empty_story(self._session, self._project.id)
+            if direction := await current_direction_expressions(self._session, run.project_id):
+                expression_plan = freeze_film_expressions(film, direction)
+                await require_film_expression_sources(
+                    self._session, project=self._project, actor=self._actor,
+                    frozen=expression_plan, sources=sources,
+                )
+
+        profile = inputs.get("creative_profile")
+        if isinstance(profile, dict) and profile.get("forbidden_phrases"):
+            phrases = cast(list[str], profile["forbidden_phrases"])
+            before = {
+                item.episode_number: item.story_markdown for item in previous.episodes
+            } if previous is not None else {}
+            if previous is not None or STORY_FLOW_KEY not in carried:
+                for draft_episode in film.episodes:
+                    if draft_episode.story_markdown != before.get(draft_episode.episode_number):
+                        require_story_avoids(draft_episode.story_markdown, phrases)
 
         new_calls = sum(
             "generate_media" not in carried.get(key, {}) for key in film_generation_keys(film)
@@ -606,6 +639,8 @@ class MasterRunFilmCandidate:
             "generation_facts": generation_facts,
             PLAN_SOURCE_BASIS: sources.model_dump(mode="json"),
         }
+        if expression_plan is not None:
+            data[FILM_EXPRESSION_PLAN] = expression_plan.model_dump(mode="json")
         if revision_diff is not None:
             calls = revision_diff.provider_calls.model_copy(
                 update={"after_total": total_calls, "after_new": new_calls},
@@ -621,8 +656,33 @@ class MasterRunFilmCandidate:
                 ]
                 for episode in film.episodes if episode.episode_number in updated_episodes
             }}
+            impacts = None
+            if original_film is not None:
+                impacts = delivered_revision_impacts(
+                    original_film, film,
+                    story_changes={
+                        change.episode_number for change in revision_diff.changes
+                        if change.kind in {
+                            "replace_story_segment", "update_formal_story", "add_formal_story",
+                        }
+                    },
+                    retained_deliveries=set(retained_deliveries),
+                    retained_edits={
+                        episode.episode_number for episode in film.episodes
+                        if "save_edit" in carried.get(film_episode_key(episode.episode_number), {})
+                    },
+                    provider_calls={
+                        episode.episode_number: sum(
+                            "generate_media" not in carried.get(
+                                film_media_key(episode.episode_number, command.key), {},
+                            )
+                            for command in episode.generations
+                        )
+                        for episode in film.episodes
+                    },
+                )
             data["film_revision"] = revision_diff.model_copy(
-                update={"provider_calls": calls, "changes": [
+                update={"provider_calls": calls, "episode_impacts": impacts, "changes": [
                     describe_formal_revision(change, verified[change.story_entity_id])
                     if change.story_entity_id is not None else change
                     for change in revision_diff.changes

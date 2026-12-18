@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.egress_admission import AdmissionDecision, EgressAdmission
 from app.access.models import Project, User
 from app.assets.knowledge_references import KnowledgeReferenceService
+from app.assets.research_bodies import research_text_projection
 from app.assets.research_models import ResearchResult, ResearchResultRevision
 from app.assets.research_source_access import research_source_permissions
 from app.contracts.agent import AgentMessage, AgentToolCall
@@ -127,6 +128,8 @@ async def read_discussion(
                     ResearchResultRevision.project_id == project.id,
                 )
             )
+        if isinstance(ref, ResearchDiscussionRef) and isinstance(body, dict):
+            body = research_text_projection(body)
         evidence = json.dumps(
             {"kind": head, "body": body}, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )

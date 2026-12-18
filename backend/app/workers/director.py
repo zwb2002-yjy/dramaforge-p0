@@ -26,7 +26,6 @@ from app.production.application.run_facts import ProductionRunFacts
 from app.production.film_port import FilmProduction
 from app.production.model_tools import DirectorModelTools
 from app.shared.db import get_session_factory
-from app.shared.model_registry import load_all_models
 from app.shared.runtime_admission import record_ready, require_new_work
 from app.workers.jobs import reconcile_waiting_director_turns, recover_interrupted_director_turns
 
@@ -35,6 +34,8 @@ QUEUE_NAME = os.environ.get("DIRECTOR_QUEUE_NAME", "arq:director")
 
 
 async def startup(ctx: dict[str, Any]) -> None:
+    from app.model_registry import load_all_models
+
     load_all_models()
     settings = get_settings()
     if settings.runtime_admission_mode != "normal":

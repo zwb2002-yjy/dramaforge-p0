@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from time import monotonic_ns
 from typing import TYPE_CHECKING, TypedDict
 from uuid import UUID
 
-from pydantic import (
-    ValidationError,
-)
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,14 +25,14 @@ from app.director.agent_budget import (
 )
 from app.director.agent_context import (
     DIRECTOR_PROMPT_VERSION,
+    SYSTEM_INSTRUCTION,
     AgentContext,
     fit_agent_context,
     next_omission_after_limit,
+    prompt_evidence,
+    refit_without_optional_facts,
 )
-from app.director.agent_harness import (
-    AgentHalt,
-    AgentLimits,
-)
+from app.director.agent_harness import AgentHalt, AgentLimits
 from app.director.agent_leases import AgentLease, owns_agent_lease
 from app.director.agent_sessions import AgentSessions
 from app.director.agent_sources import (
@@ -43,12 +42,7 @@ from app.director.agent_sources import (
     read_source_basis,
 )
 from app.director.context_calibration import model_identity
-from app.director.context_metrics import (
-    context_with_usage,
-    measure_context,
-    project_invocation_usage,
-    turn_context_metrics,
-)
+from app.director.context_metrics import context_with_usage, project_invocation_usage
 from app.director.history_vision import (
     PreparedVision,
     prepare_history_vision,
@@ -56,25 +50,28 @@ from app.director.history_vision import (
 )
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
+from app.director.model_context_evidence import (
+    invocation_context_projection,
+    measure_model_context,
+    project_context_pass,
+)
 from app.director.personal_skill import PERSONAL_SKILL_VERSION
 from app.director.research_discussion import (
     KnowledgeDiscussionRef,
     ResearchDiscussionRef,
     discussion_messages,
 )
+from app.director.text_gate import text_submission_gate
 from app.director.text_transport import (
     PreparedAgentTextRequest,
     ResolvedAgentTextModel,
-    agent_chat_messages,
     director_egress_decision,
 )
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.providers.errors import ProviderErrorCode
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
-from app.shared.vision import (
-    SourceMediaInput,
-)
+from app.shared.vision import SourceMediaInput
 
 if TYPE_CHECKING:
     from app.director.context_assembler import ContextAssembler
@@ -90,8 +87,9 @@ class _AgentModelKwargs(TypedDict, total=False):
 
 # One guarded pass decides whether a strict window may be submitted. Counting runs
 # between passes, so a turn costs at most this many rebuilds; the fitter's omittable
-# history groups bound the real number well below it.
-_MAX_CONTEXT_PREFLIGHTS = 16
+# history groups and measured jump bound the real number well below it. Exhausting
+# the bound halts closed with context_limit instead of stepping one group forever.
+_MAX_CONTEXT_PREFLIGHTS = 4
 _PROVIDER_HALT_REASONS: dict[str, str] = {
     ProviderErrorCode.INSUFFICIENT_BALANCE: "insufficient_balance",
     ProviderErrorCode.QUOTA_EXHAUSTED: "quota_exhausted",
@@ -180,20 +178,28 @@ class AgentModelCalls:
         checked: PreparedAgentTextRequest | None = None
         counted_requests: set[str] = set()
         minimum_omitted_history_groups = 0
+        omit_optional_facts = False
+        gate = text_submission_gate(model.resolution)
         for _attempt in range(_MAX_CONTEXT_PREFLIGHTS):
-            outcome = await self._model_call_pass(
-                turn_id, lease, model, original_messages, tools, step,
-                context_evidence=context_evidence, prepared=prepared,
-                history_frames=history_frames, initial_sources=initial_sources, checked=checked,
-                minimum_omitted_history_groups=minimum_omitted_history_groups,
-            )
+            # Wait without a session or a submission marker. The same slot spans
+            # final admission, its committed marker, and the actual model request.
+            async with AsyncExitStack() as submission_slot:
+                await submission_slot.enter_async_context(gate)
+                outcome = await self._model_call_pass(
+                    turn_id, lease, model, original_messages, tools, step,
+                    context_evidence=context_evidence, prepared=prepared,
+                    history_frames=history_frames, initial_sources=initial_sources, checked=checked,
+                    minimum_omitted_history_groups=minimum_omitted_history_groups,
+                    omit_optional_facts=omit_optional_facts,
+                )
+                if isinstance(outcome, _Submission):
+                    return await self._generate(
+                        outcome, model=model, prepared=prepared, lease=lease, turn_id=turn_id,
+                        tools=tools, submission_slot=submission_slot,
+                        on_answer_delta=on_answer_delta, stream=stream,
+                    )
             if isinstance(outcome, _Replay):
                 return outcome.response
-            if isinstance(outcome, _Submission):
-                return await self._generate(
-                    outcome, model=model, prepared=prepared, lease=lease,
-                    turn_id=turn_id, tools=tools, on_answer_delta=on_answer_delta, stream=stream,
-                )
             identity = outcome.prepared_request.wire_identity()
             if (
                 identity in counted_requests
@@ -212,8 +218,16 @@ class AgentModelCalls:
                 if (
                     preflight_code == "DIRECTOR_TOKEN_CONTEXT_LIMIT"
                     and exc.details.get("generation_submitted") is False
-                    and outcome.projected.retained_history_groups > 0
                 ):
+                    if (
+                        not omit_optional_facts
+                        and (reduced := refit_without_optional_facts(outcome.projected)) is not None
+                    ):
+                        omit_optional_facts = True
+                        minimum_omitted_history_groups = reduced.omitted_history_groups
+                        continue
+                    if not outcome.projected.retained_history_groups:
+                        raise AgentHalt("context_limit") from exc
                     # The rejection measures the over-budget request; use that
                     # measurement to jump near a fitting omission instead of
                     # stepping one group per full re-count.
@@ -265,6 +279,7 @@ class AgentModelCalls:
         initial_sources: AgentSourceBasis,
         checked: PreparedAgentTextRequest | None,
         minimum_omitted_history_groups: int,
+        omit_optional_facts: bool,
     ) -> _PreflightRequested | _Replay | _Submission:
         """Rebuild every pre-submission check and either submit or ask for counting.
 
@@ -319,9 +334,13 @@ class AgentModelCalls:
                 if type(recorded) is not int:
                     raise AgentHalt("context_stale")
                 minimum_omitted_history_groups = recorded
+                omit_optional_facts = (
+                    previous_call.request_snapshot.get("optional_facts_refit") is True
+                )
             projected = (
                 context_evidence
                 if context_evidence is not None
+                and not omit_optional_facts
                 and minimum_omitted_history_groups <= context_evidence.omitted_history_groups
                 and (input_limit is None or context_evidence.estimated_input_tokens <= input_limit)
                 and (not restore_projection
@@ -336,7 +355,15 @@ class AgentModelCalls:
                     required_user_groups=(
                         context_evidence.required_user_groups if context_evidence is not None else 1
                     ),
-                    tokens_per_byte=tokens_per_byte,
+                    tokens_per_byte=(
+                        context_evidence.tokens_per_byte
+                        if context_evidence is not None else tokens_per_byte
+                    ),
+                    buckets=(
+                        dict(context_evidence.bucket_caps) if context_evidence is not None else None
+                    ),
+                    task_root=context_evidence.task_root if context_evidence is not None else None,
+                    omit_optional_facts=omit_optional_facts,
                 )
             )
             messages = list(projected.messages)
@@ -403,7 +430,10 @@ class AgentModelCalls:
                         max_input_tokens=input_limit,
                         minimum_omitted_history_groups=minimum_omitted_history_groups,
                         required_user_groups=projected.required_user_groups,
-                        tokens_per_byte=tokens_per_byte,
+                        tokens_per_byte=projected.tokens_per_byte,
+                        buckets=dict(projected.bucket_caps),
+                        task_root=projected.task_root,
+                        omit_optional_facts=omit_optional_facts,
                     )
                     messages = list(projected.messages)
                     attachment_evidence[
@@ -474,6 +504,18 @@ class AgentModelCalls:
                 for origin, frames in replayed.items()
             }
             version = turn.intent_snapshot.get("prompt_version")
+            prompt = turn.intent_snapshot.get("prompt")
+            if "prompt" in turn.intent_snapshot:
+                # Continuation prepends a trusted checkpoint notice to the policy.
+                # Never accept a copy from dialogue or a tool result as the policy.
+                matches = 0
+                for message in messages:
+                    if message.role != "system":
+                        break
+                    if message.content == SYSTEM_INSTRUCTION:
+                        matches += 1
+                if prompt != prompt_evidence() or matches != 1:
+                    raise AgentHalt("context_stale")
             if isinstance(model, ResolvedAgentTextModel):
                 prepared_request = model.prepare_request(
                     messages=messages, tools=tools, images=images, history_images=history_images,
@@ -499,21 +541,7 @@ class AgentModelCalls:
                     if receipt is None:
                         raise AgentHalt("context_stale")
                     budget_evidence = receipt.model_dump(mode="json")
-            context_summary = {
-                "request_bytes": projected.request_bytes,
-                "estimated_input_tokens": projected.estimated_input_tokens,
-                "context_hash": projected.context_hash,
-                "omitted_history_groups": projected.omitted_history_groups,
-                "retained_history_groups": projected.retained_history_groups,
-                # The declared identity of the wire request that was counted
-                # and submitted, so the invariant is observable in durable
-                # facts rather than only inside one turn's memory.
-                **(
-                    {"wire_request_identity": prepared_request.wire_identity()}
-                    if prepared_request is not None
-                    else {}
-                ),
-            }
+            context_summary = invocation_context_projection(projected, prepared_request)
             contract = AgentModelResponse
             if previous_call is not None and (
                 previous_call.output_schema == LegacyAgentModelResponse.model_json_schema()
@@ -531,6 +559,8 @@ class AgentModelCalls:
                     "messages": [m.model_dump(mode="json") for m in messages],
                     "tools": tools,
                     "context_projection": context_summary,
+                    **({"optional_facts_refit": True} if omit_optional_facts else {}),
+                    **({"prompt": prompt} if prompt is not None else {}),
                     "egress_admission": admission.evidence(),
                     "source_basis": sources.model_dump(mode="json"),
                     "source_admissions": source_admissions,
@@ -549,42 +579,10 @@ class AgentModelCalls:
                 project_id=self._sessions.project_id, invocation_id=invocation.id,
             ):
                 raise AgentHalt("unknown_submission")
-            uncompressed = None
-            if projected.omitted_history_groups or projected.directory_bytes:
-                original = list(projected.original_messages)
-                if isinstance(model, ResolvedAgentTextModel):
-                    uncompressed = model.prepare_request(
-                        messages=original, tools=tools, images=images,
-                        current_user_groups=projected.required_user_groups,
-                        history_images={
-                            origin: tuple(frame.png for _, frame in frames)
-                            for origin, frames in history_frames.items()
-                        },
-                    ).payload.messages
-                else:
-                    uncompressed = agent_chat_messages(original)
-            payload = prepared_request.payload if prepared_request is not None else None
-            history = turn.intent_snapshot.get("history_selection")
-            window_omissions = (
-                history.get("window_omitted_groups") if isinstance(history, dict) else None
-            )
-            measured = measure_context(
-                step=step,
-                messages=payload.messages if payload is not None else agent_chat_messages(messages),
-                tools=(payload.tools or ()) if payload is not None else tools,
-                budget=model.context_budget if isinstance(model, ResolvedAgentTextModel) else None,
-                receipt=payload.context_budget_receipt if payload is not None else None,
-                original_messages=uncompressed,
-                omitted_history_groups=projected.omitted_history_groups,
-                window_omitted_groups=window_omissions if type(window_omissions) is int else None,
-                tokens_per_byte=tokens_per_byte,
-                required_user_groups=projected.required_user_groups,
-                prompt_version=(
-                    DIRECTOR_PROMPT_VERSION if version == DIRECTOR_PROMPT_VERSION else None
-                ),
-                model_identity=identity,
-                omission_reasons=projected.omission_reasons,
-                directory_bytes=projected.directory_bytes,
+            measured = measure_model_context(
+                turn, step=step, model=model, identity=identity, projected=projected,
+                messages=messages, tools=tools, prepared_request=prepared_request,
+                tokens_per_byte=tokens_per_byte, images=images, history_frames=history_frames,
             )
             invocation.response_summary = {
                 **invocation.response_summary, "context_metrics": measured,
@@ -594,17 +592,10 @@ class AgentModelCalls:
             turn.provider_cost = None
             turn.cost_status = "unknown"
             turn.step_count = step
-            previous_context = turn.response_summary.get("context")
-            passes = previous_context.get("passes") if isinstance(previous_context, dict) else None
-            projected_passes = list(passes) if isinstance(passes, list) else []
-            projected_passes.append(context_with_usage(measured, {}))
             turn.response_summary = {
                 **turn.response_summary,
                 "model_calls": step,
-                "context": {
-                    **context_summary,
-                    **turn_context_metrics(projected_passes, turn.token_usage),
-                },
+                "context": project_context_pass(turn, context_summary, measured),
                 "source_basis": sources.model_dump(mode="json"),
             }
             turn.revision += 1
@@ -632,10 +623,11 @@ class AgentModelCalls:
         lease: AgentLease,
         turn_id: UUID,
         tools: list[dict[str, object]],
+        submission_slot: AsyncExitStack,
         on_answer_delta: TextDelta | None = None,
         stream: TurnStreamEmitter | None = None,
     ) -> AgentModelResponse:
-        """Call the provider for an already durable invocation; no open transaction."""
+        """Use the held slot to send the durable invocation, with no open transaction."""
         invocation_id = submission.invocation_id
         messages = submission.messages
         prepared_request = submission.prepared_request
@@ -653,25 +645,29 @@ class AgentModelCalls:
 
         # There is no open application transaction while awaiting the network.
         try:
-            lease.check_heartbeat()
-            model_kwargs: _AgentModelKwargs = {}
-            if prepared:
-                model_kwargs["images"] = tuple(frame.png for _, frame in prepared)
-            if prepared_request is not None:
-                model_kwargs["prepared_request"] = prepared_request
-            if on_answer_delta is not None:
-                model_kwargs["on_answer_delta"] = receive
-            started = monotonic_ns()
-            response = await model.generate(
-                messages=messages,
-                tools=tools,
-                project_id=self._sessions.project_id,
-                workspace_id=self._sessions.workspace_id,
-                actor_id=self._sessions.actor_id,
-                turn_id=turn_id,
-                invocation_id=invocation_id,
-                **model_kwargs,
-            )
+            try:
+                lease.check_heartbeat()
+                model_kwargs: _AgentModelKwargs = {}
+                if prepared:
+                    model_kwargs["images"] = tuple(frame.png for _, frame in prepared)
+                if prepared_request is not None:
+                    model_kwargs["prepared_request"] = prepared_request
+                if on_answer_delta is not None:
+                    model_kwargs["on_answer_delta"] = receive
+                started = monotonic_ns()
+                response = await model.generate(
+                    messages=messages,
+                    tools=tools,
+                    project_id=self._sessions.project_id,
+                    workspace_id=self._sessions.workspace_id,
+                    actor_id=self._sessions.actor_id,
+                    turn_id=turn_id,
+                    invocation_id=invocation_id,
+                    **model_kwargs,
+                )
+            finally:
+                # Persistence and its bounded retries do not occupy a connection slot.
+                await submission_slot.aclose()
             response = submission.output_contract.model_validate(response.model_dump())
         except (Exception, asyncio.CancelledError) as exc:
             code = exc.details.get("code") if isinstance(exc, ValidationAppError) else None

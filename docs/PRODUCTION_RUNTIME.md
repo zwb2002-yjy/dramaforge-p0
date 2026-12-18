@@ -44,7 +44,7 @@ Workbench execution-plan preview → executions dispatch → Outbox → Arq Work
 | `media_io.py` | HTTPS/DNS pinning、大小/MIME/魔数校验、媒体元数据解码 |
 | `artifact_inputs.py` | 同项目不可变 Artifact 绑定、哈希校验与 Review 输入血缘 |
 | `local_nodes.py` | 零成本 Review / subtitle / composite 完成路径 |
-| `run_state.py` | 共享执行结果与持久终态；保留 commit 后重新设置 RLS 的语义 |
+| `run_state.py` | 共享执行结果与持久终态；提交终态后按原 NodeRun 重新核对应用归属 |
 | `voice_path.py` | 冻结配音身份校验、显式语音实现执行及 Artifact 持久化 |
 
 这些模块不恢复已退役的 controlled Director workflow、budget、batch 或历史生产路径。

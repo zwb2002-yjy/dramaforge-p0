@@ -145,7 +145,7 @@ export function ShotCandidateTray({
       setFeedback({
         kind: "error",
         message: /has not been approved by a human review decision/.test(errorMessage(error))
-          ? "请先审查此候选并通过，再设为正式。"
+          ? "请先审片通过，再设为正式。"
           : errorMessage(error),
       });
     },
@@ -186,7 +186,7 @@ export function ShotCandidateTray({
         <strong>
           候选 <span className="df-num muted">{parsedCandidates.length}</span>
         </strong>
-        <span className="muted">预览 → 审查通过 → 设为正式</span>
+        <span className="muted">预览 → 审片通过 → 设为正式</span>
 
         {onToggleExpanded && (
           <Button
@@ -213,10 +213,13 @@ export function ShotCandidateTray({
               selectedCandidate !== null &&
               shotCandidateKey(selectedCandidate) === shotCandidateKey(candidate);
             const review = candidate.reviewAllowed
-              ? { tone: "ok", text: "审查已通过" }
+              ? { tone: "ok", text: "审片已通过" }
               : candidate.reviewDecision === "rejected"
                 ? { tone: "err", text: "已拒绝" }
-                : { tone: "warn", text: candidate.reviewNodeRunId ? "待人工判断" : "待审查" };
+                : {
+                    tone: "warn",
+                    text: candidate.reviewNodeRunId ? "待审片结论" : "待审片",
+                  };
             return (
               <article
                 key={shotCandidateKey(candidate)}
@@ -274,7 +277,7 @@ export function ShotCandidateTray({
                           onPreviewCandidate?.(candidate);
                         }}
                       >
-                        就地审查
+                        审片
                       </Button>
                       <ExternalLink
                         type="link"
@@ -293,7 +296,7 @@ export function ShotCandidateTray({
                           { from: "scene", sceneId: shot.scene_id },
                         )}
                       >
-                        审查
+                        审片
                       </ExternalLink>
                     </>
                   )}
@@ -303,7 +306,7 @@ export function ShotCandidateTray({
                     onClick={() => setAssetCandidate(candidate)}
                     tone="ghost"
                   >
-                    加入资产
+                    加入素材
                   </Button>
                   {characterReferences.length > 0 && (
                     <Button
@@ -386,20 +389,20 @@ export function ShotCandidateTray({
         <AddArtifactToAssetDialog
           projectId={projectId}
           artifactId={assetCandidate.artifactId}
-          defaultName={shot.shot_number ? `镜头 ${shot.shot_number}` : "未命名资产"}
+          defaultName={shot.shot_number ? `镜头 ${shot.shot_number}` : "未命名素材"}
           defaultKind={assetCandidate.artifactType === "video" ? "video" : "character"}
           artifactType={assetCandidate.artifactType}
           sourceLabel={`${shotCandidateStageLabel(assetCandidate.stage)}候选`}
           shotId={shot.id}
           onCreated={async (_receipt, displayName) => {
-            setFeedback({ kind: "success", message: `已加入资产：${displayName}` });
+            setFeedback({ kind: "success", message: `已加入素材：${displayName}` });
             await queryClient.invalidateQueries({ queryKey: queryKeys.asset.root(projectId) });
           }}
           onClose={() => setAssetCandidate(null)}
         />
       )}
       {reviewCandidate && (
-        <section data-testid="shot-inline-review" aria-label="当前候选审查">
+        <section data-testid="shot-inline-review" aria-label="当前候选审片">
           <Button tone="ghost" onClick={() => setReviewArtifactId(null)}>
             返回候选
           </Button>

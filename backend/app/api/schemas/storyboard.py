@@ -9,6 +9,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.contracts.film_character_impact import FilmCharacterVersionImpact
+from app.director.story_expression_read import AppliedStoryExpressionRead
 from app.director.text_transport import DirectorInvocationEvidence
 from app.production.asset_commands import (
     AssetVideoExecutionBody,
@@ -119,6 +121,7 @@ class ScriptDocumentRead(BaseModel):
 class ScriptWorkspaceRead(BaseModel):
     document: ScriptDocumentRead | None
     episodes: list[EpisodeRead]
+    expression_evidence: list[AppliedStoryExpressionRead] = Field(default_factory=list)
 
 
 class CanvasRevisionRead(BaseModel):
@@ -394,6 +397,9 @@ class AssetAdoptionEligibilityRead(BaseModel):
     generated_member_count: int
     generated_members: list[GeneratedAdoptionMemberRead]
     eligibility_fingerprint: str
+    character_version_impact: FilmCharacterVersionImpact | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 class AssetFromArtifactBody(BaseModel):

@@ -42,6 +42,7 @@ import {
   repairStepActionLabel,
   repairSubmissionScope,
   saveRepairSubmission,
+  type RepairArtifactTarget,
   type RepairOption,
   type RepairRequestRead,
   type RepairStepPlanBody,
@@ -52,6 +53,9 @@ import {
 type RepairPlanPanelProps = {
   projectId: string;
   shotId: string;
+  target?: RepairArtifactTarget;
+  /** The existing request when this review was opened directly from one of its steps. */
+  linkedRepairId?: string;
   /** Dismiss the panel, not the persisted repair or its running task. */
   onClose?: () => void;
 };
@@ -710,7 +714,31 @@ function ActiveRepair({
   );
 }
 
-function RepairPanelContent({ projectId, shotId, onClose }: RepairPlanPanelProps) {
+function matchesRepairArtifact(
+  saved: RepairRequestRead["target"],
+  target: RepairArtifactTarget,
+): boolean {
+  return Boolean(
+    saved &&
+    saved.artifact_id === target.artifact_id &&
+    saved.stage === target.stage &&
+    (!target.artifact_hash || saved.artifact_hash === target.artifact_hash),
+  );
+}
+
+const targetErrorMessages: Record<string, string> = {
+  REPAIR_TARGET_STALE: "镜头或素材已变化，请核对当前素材后重新预览。",
+  REPAIR_TARGET_UNAVAILABLE: "当前素材已不是可核对的审片对象，请重新选择。",
+  REPAIR_TARGET_NO_OPEN_ANNOTATIONS: "当前素材没有待处理的批注。",
+};
+
+function RepairPanelContent({
+  projectId,
+  shotId,
+  target,
+  linkedRepairId,
+  onClose,
+}: RepairPlanPanelProps) {
   const queryClient = useQueryClient();
   const [option, setOption] = useState<RepairOption | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -725,14 +753,32 @@ function RepairPanelContent({ projectId, shotId, onClose }: RepairPlanPanelProps
     refetchInterval: (query) =>
       query.state.data?.some((item) => item.closed_reason === null) ? 4000 : false,
   });
-  const active = repairs.data?.find((item) => item.closed_reason === null) ?? null;
-  const history = repairs.data?.filter((item) => item.closed_reason !== null) ?? [];
+  const activeOnShot = repairs.data?.find((item) => item.closed_reason === null) ?? null;
+  const otherActive = Boolean(
+    activeOnShot &&
+    target &&
+    activeOnShot.id !== linkedRepairId &&
+    !matchesRepairArtifact(activeOnShot.target, target),
+  );
+  const active = otherActive ? null : activeOnShot;
+  const history =
+    repairs.data?.filter(
+      (item) =>
+        item.closed_reason !== null &&
+        (!target || item.id === linkedRepairId || matchesRepairArtifact(item.target, target)),
+    ) ?? [];
+  const planKey = queryKeys.review.repairPlan(projectId, shotId, target);
   const plan = useQuery({
-    queryKey: queryKeys.review.repairPlan(projectId, shotId),
-    queryFn: () => fetchRepairPlan(projectId, shotId),
-    enabled: enabled && repairs.isSuccess && !active,
+    queryKey: planKey,
+    queryFn: () => fetchRepairPlan(projectId, shotId, target),
+    enabled: enabled && repairs.isSuccess && !activeOnShot,
     retry: false,
   });
+  const frozenTarget = plan.data?.target;
+  const planMatchesTarget = target
+    ? matchesRepairArtifact(frozenTarget, target) &&
+      frozenTarget?.expected_shot_version === target.expected_shot_version
+    : !frozenTarget;
   const selected = active?.option ?? option ?? plan.data?.suggested_option ?? "rerun_video";
 
   function receive(request: RepairRequestRead) {
@@ -757,11 +803,14 @@ function RepairPanelContent({ projectId, shotId, onClose }: RepairPlanPanelProps
   }
   const confirm = useMutation({
     mutationFn: () => {
-      if (!plan.data || !repairs.isSuccess) throw new Error("修复计划尚未加载");
+      if (!plan.data || !repairs.isSuccess || activeOnShot || !planMatchesTarget) {
+        throw new Error("修复计划尚未加载或未绑定当前素材");
+      }
       return createRepair(projectId, shotId, {
         repair_option: selected,
         plan_hash: plan.data.plan_hash,
         idempotency_key: confirmKey.current,
+        ...(frozenTarget ? { target: frozenTarget } : {}),
       });
     },
     retry: false,
@@ -771,8 +820,17 @@ function RepairPanelContent({ projectId, shotId, onClose }: RepairPlanPanelProps
       receive(created);
       refresh();
     },
-    onError: () => {
-      setFeedback("确认修复失败。已刷新计划和修复记录，请核对后再确认；不会自动执行生成。");
+    onError: (error) => {
+      const code = errorCode(error);
+      setFeedback(
+        targetErrorMessages[code] ??
+          "确认修复失败。已刷新计划和修复记录，请核对后再确认；不会自动执行生成。",
+      );
+      if (code === "REPAIR_TARGET_STALE" || code === "REPAIR_TARGET_UNAVAILABLE") {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.shot.reviewWorkbench(projectId, shotId),
+        });
+      }
       void queryClient.invalidateQueries({
         queryKey: queryKeys.review.repairPlan(projectId, shotId),
       });
@@ -805,7 +863,13 @@ function RepairPanelContent({ projectId, shotId, onClose }: RepairPlanPanelProps
           }
         />
       )}
-      {!active && plan.isError && (
+      {otherActive && (
+        <Alert
+          role="status"
+          description="此镜头已有针对其他素材或整个镜头的修复。请回到对应审片对象继续，本素材不会执行该计划。"
+        />
+      )}
+      {!activeOnShot && plan.isError && (
         <Alert
           data-testid="repair-plan-error"
           role="alert"
@@ -813,13 +877,19 @@ function RepairPanelContent({ projectId, shotId, onClose }: RepairPlanPanelProps
           showIcon
           description={
             <>
-              无法读取修复计划。<Button onClick={() => void plan.refetch()}>重新预览</Button>
+              {targetErrorMessages[errorCode(plan.error)] ?? "无法读取修复计划。"}
+              <Button onClick={() => void plan.refetch()}>重新预览</Button>
             </>
           }
         />
       )}
-      {!active && repairs.isSuccess && plan.isPending && <p role="status">正在预览修复方案…</p>}
-      {!active && repairs.isSuccess && plan.data && (
+      {!activeOnShot && repairs.isSuccess && plan.isPending && (
+        <p role="status">正在预览修复方案…</p>
+      )}
+      {!activeOnShot && plan.data && !planMatchesTarget && (
+        <Alert role="alert" description="预览未绑定当前审片素材，不能确认修复。" />
+      )}
+      {!activeOnShot && repairs.isSuccess && plan.data && planMatchesTarget && (
         <>
           <p className="muted" data-testid="repair-plan-summary">
             当前问题：{plan.data.annotation_count} 条待处理标注 · 本方案范围：
@@ -904,7 +974,13 @@ function RepairPanelContent({ projectId, shotId, onClose }: RepairPlanPanelProps
 export function RepairPlanPanel(props: RepairPlanPanelProps) {
   return (
     <RepairPanelContent
-      key={JSON.stringify([getSelectedWorkspaceId(), props.projectId, props.shotId])}
+      key={JSON.stringify([
+        getSelectedWorkspaceId(),
+        props.projectId,
+        props.shotId,
+        props.target,
+        props.linkedRepairId,
+      ])}
       {...props}
     />
   );

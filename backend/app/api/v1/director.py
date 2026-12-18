@@ -261,6 +261,7 @@ class DirectorAgentMessageRead(BaseModel):
     knowledge_ref: KnowledgeDiscussionRef | None = None
     context: AgentUIContext | None = None
     media_parts: list[SourceMediaInput] = Field(default_factory=list)
+    frame_review: bool | None = None
     citations: list[LibraryCitation] = Field(default_factory=list)
     advisory: TurnAdvisory | None = None
     interjection_status: Literal["pending", "consumed", "unused"] | None = None
@@ -514,6 +515,38 @@ async def read_director_thread(
     return DirectorAgentThreadRead.model_validate(
         await service.read_thread(thread_id, limit=limit, offset=offset)
     )
+
+
+@router.post(
+    "/projects/{project_id}/director/threads/{thread_id}/memory/{item_id}/promote",
+    response_model=DirectorMemoryRead,
+)
+async def promote_director_thread_memory(
+    project_id: UUID,
+    thread_id: UUID,
+    item_id: str,
+    user: CurrentUser,
+    session: SessionDep,
+    _csrf: CsrfDep,
+) -> DirectorMemoryRead:
+    service = await _agent_service(project_id, user, session)
+    return await service.promote_thread_memory(thread_id, item_id)
+
+
+@router.delete(
+    "/projects/{project_id}/director/threads/{thread_id}/memory/{item_id}/promote",
+    response_model=DirectorMemoryRead,
+)
+async def withdraw_director_thread_memory_promotion(
+    project_id: UUID,
+    thread_id: UUID,
+    item_id: str,
+    user: CurrentUser,
+    session: SessionDep,
+    _csrf: CsrfDep,
+) -> DirectorMemoryRead:
+    service = await _agent_service(project_id, user, session)
+    return await service.withdraw_thread_memory_promotion(thread_id, item_id)
 
 
 @router.put(

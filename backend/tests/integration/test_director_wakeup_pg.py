@@ -167,7 +167,7 @@ async def test_director_wakeup_failure_is_isolated_and_replayable(monkeypatch, d
 import asyncio, os
 from uuid import UUID
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from app.shared.model_registry import load_all_models
+from app.model_registry import load_all_models
 import app.director.wakeup as wakeup_module
 load_all_models()
 async def paused(*args, **kwargs):

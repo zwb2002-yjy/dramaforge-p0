@@ -22,11 +22,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
 from app.contracts.egress_preview import EgressPreview
 from app.providers.capabilities import Capability
@@ -88,6 +89,39 @@ class PlannedReference(BaseModel):
     fingerprint: str | None = Field(default=None, max_length=128)
     delivery: PlanDelivery = "exact"
     reason: str | None = Field(default=None, max_length=240)
+
+
+def read_planned_private_tail(workbench: object) -> PlannedReference | None:
+    """Decode the exact tail projection, not a new declaration of source authority.
+
+    PlannedReference does not store `source`. Require the explicit private saved
+    resolution mode and real member shape; extra source or link fields are invalid.
+    The film adapter separately rechecks the approved binding and permissions.
+    """
+    if not isinstance(workbench, dict) or workbench.get("ui_mode_id") != "first_last_frame":
+        return None
+    refs = workbench.get("planned_references")
+    if not isinstance(refs, list) or len(refs) != 2 or not isinstance(raw := refs[1], dict):
+        return None
+    if not {
+        "binding_id", "purpose", "role", "asset_version_id", "artifact_id",
+        "resolution_mode", "mime_type", "fingerprint", "delivery",
+    }.issubset(raw):
+        return None
+    try:
+        ref = PlannedReference.model_validate(raw)
+    except ValidationError:
+        return None
+    if (
+        ref.role != "last_frame" or ref.purpose != "last_frame" or ref.delivery != "exact"
+        or ref.resolution_mode not in {"direct_artifact", "current_formal", "pinned_version"}
+        or (ref.asset_version_id is None) != (ref.resolution_mode == "direct_artifact")
+        or ref.binding_id is None or ref.artifact_id is None
+        or ref.fingerprint is None or re.fullmatch(_FINGERPRINT_PATTERN, ref.fingerprint) is None
+        or not ref.mime_type.startswith("image/")
+    ):
+        return None
+    return ref
 
 
 class ControlTranslation(BaseModel):

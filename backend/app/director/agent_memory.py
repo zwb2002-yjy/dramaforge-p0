@@ -27,6 +27,13 @@ from app.director.agent_sources import (
 )
 from app.director.assistant_models import DirectorMessage, DirectorPersonalSkillRevision
 from app.director.invocation_models import DirectorInvocation
+from app.director.memory_audit import MemoryAuditReason as MemoryAuditReason
+from app.director.memory_audit import (
+    MemoryRejection,
+    MemoryUpdateResult,
+    invalid_memory_audit,
+)
+from app.director.memory_audit import memory_selection_matches as memory_selection_matches
 from app.director.memory_intent import (
     SourceLabel,
     _explicit_acceptance,
@@ -40,18 +47,22 @@ from app.director.memory_records import (
     MAX_RECORD_BYTES,
     MEMORY_KEY,
     DirectorMemoryRead,
-    MemoryAuditReason,
     MemoryEntry,
     MemoryRecord,
-    MemoryRejection,
+    MemoryRecovery,
     MemoryRoot,
     MemorySelection,
     _hash,
     _json,
     _merge_versions,
     _turn_versions,
+    _utc,
     _versions_match,
+    memory_focus_versions_match,
     read_local_record,
+    suppression_order,
+    thread_stability_allowed,
+    trim_suppression,
 )
 from app.director.memory_scope import (
     LEVELS,
@@ -116,15 +127,21 @@ async def select_memory(
     session: AsyncSession, *, project: Project, actor_id: UUID, thread_id: UUID,
     scope_type: str, scope_entity_id: UUID, model_resolution: dict[str, object] | None,
     preference_only: str | None = None, focus: MemoryFocus | None = None,
+    strict_versions: bool = False,
 ) -> MemorySelection:
     local = await read_local_record(
         session, project=project, actor_id=actor_id, thread_id=thread_id,
         scope_type=scope_type, scope_entity_id=scope_entity_id,
         model_resolution=model_resolution, preference_only=preference_only,
+        strict_versions=strict_versions,
     )
     # Reading the source thread for display or saving a skill never imports ancestors.
     if preference_only is not None:
         return local
+    from app.director.memory_promotions import filter_inherited, promotion_snapshot
+    promoted_item_ids, promotion_fingerprint = await promotion_snapshot(
+        session, project_id=project.id, actor_id=actor_id,
+    )
     inherited: list[MemoryEntry] = []
     # A thread read shows only its own notes. Verify any foreign dependencies without
     # exposing the parent quotes in the thread read or counting them as local writes.
@@ -142,7 +159,7 @@ async def select_memory(
             notes = await read_local_record(
                 session, project=project, actor_id=actor_id, thread_id=parent.id,
                 scope_type=parent.scope_type, scope_entity_id=parent.scope_entity_id,
-                model_resolution=model_resolution,
+                model_resolution=model_resolution, strict_versions=strict_versions,
             )
             inherited.extend(item for item in notes.entries if (
                 item.kind in _INHERITABLE_KINDS
@@ -160,6 +177,9 @@ async def select_memory(
             )))
             skill_roots = {r for i in inherited if i.id in revoked for r in i.roots}
             inherited = [i for i in inherited if skill_roots.isdisjoint(i.roots)]
+
+    inherited, inherited_promoted = filter_inherited(local.entries, inherited)
+    promoted_item_ids = promoted_item_ids | inherited_promoted
 
     def applies(item: MemoryEntry) -> bool:
         if not focus:
@@ -211,7 +231,8 @@ async def select_memory(
     return replace(
         local, entries=visible, focus=focus, stale_entries=tuple(stale), stale_reasons=reasons,
         inherited_ids=frozenset(i.id for i in inherited if i.id in live),
-        hidden_turns=frozenset(hidden),
+        hidden_turns=frozenset(hidden), promoted_item_ids=promoted_item_ids,
+        promotion_fingerprint=promotion_fingerprint,
     )
 
 
@@ -220,6 +241,7 @@ class MemorySelectionCache:
     """Reuse only local, unprotected records serialized by the current project thread.
 
     Parent writers and source permissions can change independently of this lease.
+    Explicit project rules can also change without a project-thread turn.
     Re-check them on each guard, including restore and final settlement.
     """
 
@@ -239,14 +261,34 @@ class MemorySelectionCache:
         model_resolution: dict[str, object],
         focus: MemoryFocus | None = None,
     ) -> MemorySelection:
-        if (self.turn_id == turn_id and self.selection is not None and scope_type == "project"
+        turn = await session.get(DirectorTurn, turn_id)
+        assert turn is not None
+        snapshot = turn.intent_snapshot
+        strict_versions = bool(snapshot.get("question_message_id"))
+        # A choice depends on the admitted focus even when it has no active notes.
+        if strict_versions and not await memory_focus_versions_match(session, turn, project):
+            raise ConflictError("Conversation focus changed", details={"code": "CONTEXT_STALE"})
+        if (not strict_versions and self.turn_id == turn_id
+                and self.selection is not None and scope_type == "project"
                 and not self.selection.sources.has_sources and self.selection.focus == focus
-                and all(i.independent_of_profile for i in self.selection.entries)):
+                and not self.selection.stale_entries
+                and all(i.thread_stable for i in self.selection.entries)):
+            from app.director.memory_promotions import promotion_snapshot
+
+            # The caller holds the project lock, also taken by explicit promotion
+            # and withdrawal. Even a cached empty selection may now be stale.
+            _, current_fingerprint = await promotion_snapshot(
+                session, project_id=project.id, actor_id=actor_id,
+            )
+            if current_fingerprint != self.selection.promotion_fingerprint:
+                raise ConflictError(
+                    "Conversation memory changed", details={"code": "CONTEXT_STALE"},
+                )
             return self.selection
         selection = await select_memory(
             session, project=project, actor_id=actor_id, thread_id=thread_id,
             scope_type=scope_type, scope_entity_id=scope_entity_id,
-            model_resolution=model_resolution, focus=focus,
+            model_resolution=model_resolution, focus=focus, strict_versions=strict_versions,
         )
         self.turn_id, self.selection = turn_id, selection
         return selection
@@ -369,12 +411,6 @@ def _root_for_quote(
     })
 
 
-@dataclass(frozen=True)
-class MemoryUpdateResult:
-    record: dict[str, object] | None
-    audit: dict[str, object]
-
-
 def memory_update_observation(selected: MemorySelection) -> dict[str, object]:
     return {"previous": selected.audit, "invalidated_reason": selected.invalidated_reasons}
 
@@ -386,6 +422,7 @@ def memory_entry_versions(
     """An explicit project preference need not depend on unrelated inventory reads."""
     if (
         kind in {"preference", "constraint", "rejection"}
+        and (scope != "project" or thread_stability_allowed(turn, scope, focus.path[scope]))
         and turn.scope_type == "project"
         and all(root.turn_id == turn.id and root.role == "user" for root in roots)
         and not sources.has_sources
@@ -484,16 +521,6 @@ def _check_replacement(
     raise MemoryRejection("replacement_unavailable")
 
 
-def invalid_memory_audit(
-    reason: MemoryAuditReason, *, previous: dict[str, object] | None = None,
-) -> MemoryUpdateResult:
-    """Audit for a rejected or unavailable note update: no record, no private text."""
-    audit: dict[str, object] = {"status": "invalid", "reasons": [reason]}
-    if previous is not None:
-        audit["previous"] = previous
-    return MemoryUpdateResult(None, audit)
-
-
 async def complete_memory(
     session: AsyncSession, *, project: Project, turn: DirectorTurn, message: DirectorMessage,
     history: AgentHistory, selected: MemorySelection, raw_update: object | None,
@@ -535,8 +562,8 @@ async def complete_memory(
         focus = selected.focus
         if not focus:
             raise MemoryRejection("selection_unavailable")
-        # Never reconstruct a damaged record from an earlier one. The first replacement
-        # starts empty, retains the closed history boundary, and needs fresh user evidence.
+        # Carry forward only proven survivors. Repair requires fresh user evidence
+        # and preserves the closed history boundary.
         if selected.invalidated_reasons.get("record") and (
             not selected.historical_update_restricted or not update.items or update.forget
             or any(item.replaces or item.exception_to or any(
@@ -547,11 +574,15 @@ async def complete_memory(
         entries = {item.id: item for item in selected.owned}
         writable = {i.id for i in (*selected.entries, *selected.stale_entries)} & entries.keys()
         suppressed = {key: list(value) for key, value in selected.suppressed.items()}
+        ordered_suppression = await suppression_order(session, selected)
         restricted = selected.historical_update_restricted
+        history_before = selected.history_before
         sources = read_source_basis(turn.response_summary.get("source_basis"))
         versions = await _turn_versions(session, turn)
         if versions[f"project:{project.id}"] != project.version:
             raise ConflictError("Project changed", details={"code": "CONTEXT_STALE"})
+        if not await memory_focus_versions_match(session, turn, project):
+            raise MemoryRejection("observed_versions_invalid")
         skills = turn.intent_snapshot.get("skills")
         profile_version = skills.get("profile_version") if isinstance(skills, dict) else None
         for forgotten in update.forget:
@@ -564,7 +595,7 @@ async def complete_memory(
                 forgotten.evidence.source, forgotten.evidence.quote, labels=labels, sent=sent,
             )
             forgotten_entry = entries.pop(forgotten.item_id)
-            _suppress(suppressed, forgotten_entry)
+            _suppress(suppressed, forgotten_entry, ordered_suppression)
             _discard_shared_quotes(entries, forgotten_entry)
         for item in update.items:
             entry_versions = dict(versions)
@@ -579,7 +610,7 @@ async def complete_memory(
                         raise MemoryRejection("root_turn_unavailable")
                     _merge_versions(entry_versions, prior.observed_versions)
                     entry_sources = merge_source_bases(entry_sources, prior.sources)
-                if restricted and source.source.startswith("h"):
+                if selected.history_closed and source.source.startswith("h"):
                     raise MemoryRejection("historical_update_restricted")
                 if any(start < root.start + len(root.quote) and end > root.start
                        for start, end in suppressed.get(_root_key(root), [])):
@@ -592,6 +623,9 @@ async def complete_memory(
                     ))
                     if origin is None:
                         raise MemoryRejection("root_turn_unavailable")
+                    if (source.source.startswith("h") and history_before is not None
+                            and _utc(origin.created_at) <= _utc(history_before)):
+                        raise MemoryRejection("historical_update_restricted")
                     observed = await _turn_versions(session, origin)
                     original_skills = origin.intent_snapshot.get("skills")
                     original_profile = (original_skills.get("profile_version")
@@ -644,6 +678,8 @@ async def complete_memory(
             if (not scope or scope not in focus.path
                     or LEVELS.index(scope) < LEVELS.index(turn.scope_type)):
                 raise MemoryRejection("scope_unconfirmed")
+            if scope != "project" and f"{scope}:{focus.path[scope]}" not in versions:
+                raise MemoryRejection("observed_versions_invalid")
             rules = [
                 i for i in selected.entries if i.id in selected.inherited_ids or i.id in entries
             ]
@@ -664,7 +700,7 @@ async def complete_memory(
                     ],
                 )
                 old_entry = entries.pop(replaced)
-                _suppress(suppressed, old_entry)
+                _suppress(suppressed, old_entry, ordered_suppression)
                 _discard_shared_quotes(entries, old_entry)
             if any(old.kind == item.kind and old.roots == roots for old in entries.values()):
                 continue
@@ -686,6 +722,12 @@ async def complete_memory(
                     and not entry_sources.has_sources
                     and all(r.turn_id == turn.id and r.role == "user" for r in roots)):
                 raw["independent_of_profile"] = True
+            raw["stability"] = (
+                "thread" if raw.get("independent_of_profile") and not item.exception_to
+                and current is not None and current.message.created_by == turn.actor_id
+                and all(r.message_id == current.message.id for r in roots)
+                and thread_stability_allowed(turn, scope, focus.path[scope]) else "scoped"
+            )
             entry = MemoryEntry.model_validate({"id": _hash(raw), **raw})
             entries[entry.id] = entry
         if any(
@@ -696,8 +738,12 @@ async def complete_memory(
         ):
             raise MemoryRejection("exception_unconfirmed")
         if len(suppressed) > 128:
-            # Preserve all live notes while closing imports from old conversation history.
-            suppressed = dict(list(suppressed.items())[-128:])
+            cutoff = await trim_suppression(
+                session, turn=turn, suppressed=suppressed, order=ordered_suppression,
+                history_before=history_before,
+            )
+            if not selected.history_closed:
+                history_before = cutoff
             restricted = True
         if not _fits(tuple(entries.values())):
             raise MemoryRejection("memory_budget_exceeded")
@@ -706,6 +752,7 @@ async def complete_memory(
             scope_type=turn.scope_type, scope_entity_id=turn.scope_entity_id,
             entries=tuple(entries.values()),
             suppressed=suppressed, historical_update_restricted=restricted,
+            suppression_order=tuple(ordered_suppression), history_before=history_before,
         )
         if len(record.model_dump_json().encode()) > MAX_RECORD_BYTES:
             raise MemoryRejection("memory_budget_exceeded")
@@ -722,6 +769,11 @@ async def complete_memory(
         thread_id=turn.thread_id, model_resolution=dict(turn.model_resolution),
     )
     raw_record = record.model_dump(mode="json")
+    recovery = MemoryRecovery(
+        parent_message_id=selected.message_id,
+        parent_record_hash=selected.committed_record_hash or selected.record_hash,
+        retained_ids=tuple(sorted({i.id for i in selected.owned} & entries.keys())),
+    ).model_dump(mode="json")
     return MemoryUpdateResult(raw_record, {
         **audit, "status": "updated", "message_id": str(message.id),
         "record_hash": _hash(raw_record), "items": len(record.entries),
@@ -730,9 +782,10 @@ async def complete_memory(
             str(root.message_id) for item in record.entries for root in item.roots
         }),
         "producer_invocation_id": str(invocation.id),
+        "recovery": recovery, "recovery_hash": _hash(recovery),
     })
 
 
 def require_same_selection(expected: object, selected: MemorySelection) -> None:
-    if expected is not None and expected != selected.audit:
+    if expected is not None and not memory_selection_matches(expected, selected.audit):
         raise ConflictError("Conversation memory changed", details={"code": "CONTEXT_STALE"})

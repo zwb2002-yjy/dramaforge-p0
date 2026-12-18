@@ -179,7 +179,7 @@ export function CreativeCapabilitiesPanel({
               "未指定局部覆盖，沿用生成时解析的配置。"}
           </small>
         </Field>
-        <Disclosure title="镜头语言、质量与创作手法">
+        <Disclosure title="镜头语言、质量与导演手法">
           <Field>
             镜头语言
             <Select aria-label="镜头语言" value={shotLanguage} onChange={(e) => setShotLanguage(e)}>

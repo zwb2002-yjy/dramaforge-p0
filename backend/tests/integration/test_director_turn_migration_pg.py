@@ -174,9 +174,24 @@ async def test_populated_director_upgrade_preserves_history_and_turn_constraints
                 checkpoint, {"checkpoint_thread": checkpoint_thread},
             ).one()
 
+        # Exercise a real forward upgrade from the populated task-root revision.
+        _alembic(dbname, "upgrade", "0005_director_task_root")
+        root_id = old_messages[0].id
+        with engine.begin() as connection:
+            assert connection.scalar(revision) == "0005_director_task_root"
+            connection.execute(text("""
+                UPDATE director_turns SET task_root_message_id=:root WHERE id=:turn
+            """), {"root": root_id, "turn": turn_id})
+
         _alembic(dbname, "upgrade", "head")
         with engine.connect() as connection:
             assert connection.scalar(revision) == alembic_head()
+            assert connection.scalar(text("""
+                SELECT memory_promotions FROM director_threads WHERE id=:thread
+            """), ids) == {}
+            assert connection.scalar(text("""
+                SELECT task_root_message_id FROM director_turns WHERE id=:turn
+            """), {"turn": turn_id}) == root_id
             assert connection.execute(turn_evidence, ids).one() == old_turn
             assert connection.execute(transcript, ids).all() == old_messages
             assert connection.execute(

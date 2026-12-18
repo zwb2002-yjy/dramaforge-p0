@@ -100,7 +100,7 @@ test("production separates progress from settings and has no duplicate scene can
   await page.getByRole("tab", { name: "导演手法", exact: true }).click();
   await expect(page.getByTestId("monitor-stats")).not.toBeVisible();
   await expect(page.getByRole("checkbox", { name: "角色一致性", exact: true })).not.toBeVisible();
-  await page.getByText("镜头语言、质量与创作手法", { exact: true }).first().click();
+  await page.getByText("镜头语言、质量与导演手法", { exact: true }).first().click();
   await expect(page.getByRole("checkbox", { name: "角色一致性", exact: true })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

@@ -35,7 +35,9 @@ from app.director.creative_capabilities.agent_skills import build_agent_skill_co
 from app.director.film_revision import FilmRevisionBase
 from app.director.master_run_models import DirectorMasterRun
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.execution.models import Artifact
 from app.production.application.run_facts import ProductionRunFacts
+from app.production.shot_reference_bindings import BindingCreate, ShotReferenceService
 from app.shared.base import Base
 from app.shared.errors import ConflictError, ForbiddenError, UnauthorizedError, ValidationAppError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -170,6 +172,52 @@ async def test_reads_real_services_and_preserves_domain_rows(world: World) -> No
                 "Documented stone bridge, no invented ornament."
             )
             assert result.data["video_prompt"] == "Slow pan along the bridge."
+    assert not any(
+        sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for sql in world.statements
+    )
+
+
+async def test_shot_get_reads_saved_tail_only_through_scoped_production_port(world: World) -> None:
+    async with world.factory() as session:
+        actor = await session.get(User, world.context.actor_id)
+        assert actor is not None
+        artifact = Artifact(
+            project_id=world.context.project_id, artifact_type="image", storage_state="available",
+            object_key="test-tail.png", content_hash="c" * 64, mime_type="image/png", byte_size=1,
+        )
+        session.add(artifact)
+        await session.flush()
+        binding = await ShotReferenceService(session).create_binding(
+            project_id=world.context.project_id, shot_id=world.shot_ids[0], actor=actor,
+            body=BindingCreate(
+                purpose="last_frame", stage="video", resolution_mode="direct_artifact",
+                artifact_id=artifact.id,
+            ),
+        )
+        await session.commit()
+    world.statements.clear()
+    scope = world.context.model_copy(update={
+        "scope_type": "shot", "scope_entity_id": world.shot_ids[0],
+    })
+    arguments = {"shot_id": str(world.shot_ids[0])}
+    no_port = await world.executor.execute(
+        name="shot_get", arguments=arguments, call_id="without-port", context=scope,
+    )
+    assert no_port.ok and no_port.data is not None and "saved_last_frame" not in no_port.data
+    executor = ToolExecutor(world.factory, run_production_factory=ProductionRunFacts)
+    read = await executor.execute(
+        name="shot_get", arguments=arguments, call_id="saved-tail", context=scope,
+    )
+    assert read.ok and read.data is not None, read.error
+    assert read.data["saved_last_frame"] == {
+        "binding_id": str(binding.id), "binding_version": binding.version,
+    }
+    rejected = await executor.execute(
+        name="shot_get", arguments={"shot_id": str(world.shot_ids[1])},
+        call_id="sibling-tail", context=scope,
+    )
+    assert rejected.error and rejected.error.code == "ToolPermissionDenied"
+    assert rejected.data is None
     assert not any(
         sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for sql in world.statements
     )

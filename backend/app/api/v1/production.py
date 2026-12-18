@@ -847,7 +847,9 @@ async def dispatch_batch_production(
 def _public_film_step(step: CompleteFilmStepPreview) -> tuple[CompleteFilmStepPreview, bool]:
     if step.receipt is None:
         return step, False
-    receipt = public_source_metadata(step.receipt, paths=(("technical_selection",),))
+    receipt = public_source_metadata(
+        step.receipt, paths=(("technical_selection",), ("episodes", "*"), ("story",)),
+    )
     return step.model_copy(update={"receipt": receipt.values}), receipt.source_evidence_redacted
 
 

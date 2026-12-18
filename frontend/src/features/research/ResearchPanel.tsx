@@ -1,6 +1,5 @@
 ﻿/** Project cultural research: typed findings, corrections and analysis acceptance. */
 
-import { EgressSummary } from "../../components/EgressSummary";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, useContext, useEffect } from "react";
 
@@ -46,6 +45,8 @@ import {
 import { bodyFromText, correctedBody, bodyText } from "./body";
 
 import { RevisionDetails } from "./ResearchContent";
+import { EventTimeComparison } from "./EventTimeComparison";
+import { ResearchAnalysisPreview } from "./ResearchAnalysisPreview";
 import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
 import { KnowledgeReferencePicker } from "../knowledge/KnowledgeReferencePicker";
 import {
@@ -55,11 +56,6 @@ import {
 
 function requestKey(prefix: string): string {
   return `${prefix}-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
-}
-
-function modelIdOf(preview: AnalysisPreviewRead): string {
-  const identity = preview.model_identity as { model_id?: string } | null | undefined;
-  return identity?.model_id ?? "不可用";
 }
 
 export function ResearchPanel({
@@ -97,17 +93,6 @@ export function ResearchPanel({
   const [sourceRevisionId, setSourceRevisionId] = useState<string | null>(source?.revision ?? null);
   const [expectedExtraction, setExpectedExtraction] = useState(source?.extraction);
   const [acceptedFlow, setAcceptedFlow] = useState<{ id: string; revisionId: string } | null>(null);
-  const flowId = acceptedFlow?.revisionId === sourceRevisionId ? acceptedFlow.id : null;
-  const analysisFlow = useQuery({
-    queryKey: ["business-flow", projectId, flowId],
-    queryFn: ({ signal }) => readBusinessFlow(projectId, flowId!, signal),
-    enabled: Boolean(flowId),
-    refetchInterval: (query) => {
-      const status = query.state.data?.status;
-      return status && ["succeeded", "failed", "cancelled"].includes(status) ? false : 1500;
-    },
-    retry: false,
-  });
 
   const results = useQuery({
     queryKey: queryKeys.research.results(projectId, kind, ""),
@@ -124,6 +109,24 @@ export function ResearchPanel({
     enabled: Boolean(selected?.current_revision_id),
     retry: false,
   });
+
+  // A reopened result still knows the file it cites, so the analysis card can
+  // start from that citation instead of asking the owner to pick the file again.
+  const citationRevision =
+    source?.revision ?? currentRevision.data?.citations[0]?.file_revision_id ?? null;
+  const effectiveRevisionId = sourceRevisionId ?? citationRevision;
+  const flowId = acceptedFlow?.revisionId === effectiveRevisionId ? acceptedFlow.id : null;
+  const analysisFlow = useQuery({
+    queryKey: ["business-flow", projectId, flowId],
+    queryFn: ({ signal }) => readBusinessFlow(projectId, flowId!, signal),
+    enabled: Boolean(flowId),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return status && ["succeeded", "failed", "cancelled"].includes(status) ? false : 1500;
+    },
+    retry: false,
+  });
+
   const attachToDirector = useContext(AttachToProjectDirector);
   function attachForDiscussion(prompt: string) {
     const rev = currentRevision.data;
@@ -163,9 +166,9 @@ export function ResearchPanel({
     retry: false,
   });
   const analyses = useQuery({
-    queryKey: queryKeys.research.analyses(projectId, sourceRevisionId),
-    queryFn: () => listAnalyses(projectId, sourceRevisionId!),
-    enabled: Boolean(sourceRevisionId),
+    queryKey: queryKeys.research.analyses(projectId, effectiveRevisionId),
+    queryFn: () => listAnalyses(projectId, effectiveRevisionId!),
+    enabled: Boolean(effectiveRevisionId),
     retry: false,
   });
   const analysisDetail = useQuery({
@@ -187,11 +190,6 @@ export function ResearchPanel({
     () => (files.data ?? []).filter((item) => item.status === "parsed" && item.source_available),
     [files.data],
   );
-  // A reopened result still knows the file it cites, so the analysis card can
-  // start from that citation instead of asking the owner to pick the file again.
-  const citationRevision =
-    source?.revision ?? currentRevision.data?.citations[0]?.file_revision_id ?? null;
-  const effectiveRevisionId = sourceRevisionId ?? citationRevision;
   const effectiveExtraction =
     expectedExtraction ??
     parsedFiles.find((item) => item.revision_id === citationRevision)?.current_extraction_id;
@@ -373,7 +371,7 @@ export function ResearchPanel({
       if (acceptance.flow_instance_id && decision) {
         setAcceptedFlow({ id: acceptance.flow_instance_id, revisionId: decision.revisionId });
       }
-      setNotice(`已受理分析（Turn ${acceptance.turn_id.slice(0, 8)}），执行结果稍后可见。`);
+      setNotice(`已受理分析（Turn ${acceptance.turn_id.slice(0, 8)}）。`);
       setDecision(null);
       refresh();
     },
@@ -451,6 +449,20 @@ export function ResearchPanel({
                 ]}
               />
               <RevisionDetails projectId={projectId} revision={currentRevision.data} />
+              {selected.kind === "event" && !selected.archived_at && (
+                <EventTimeComparison
+                  key={currentRevision.data.id}
+                  projectId={projectId}
+                  selected={selected}
+                  current={currentRevision.data}
+                  entries={results.data?.items ?? []}
+                  hasUnsavedCorrection={Boolean(correction.trim())}
+                  onSaved={() => {
+                    setNotice("已保留两条原文，并保存用户的年代判断。");
+                    refresh();
+                  }}
+                />
+              )}
               {attachToDirector &&
                 selected.current_revision_id === currentRevision.data.id &&
                 currentRevision.data.content_hash &&
@@ -483,6 +495,7 @@ export function ResearchPanel({
                   const body = { ...revision.body };
                   delete body.related_person_ids;
                   delete body.related_place_ids;
+                  delete body.time_review;
                   setPublication({
                     workspaceId,
                     kind: selected.kind as ResearchKind,
@@ -717,29 +730,11 @@ export function ResearchPanel({
             分析预览
           </Button>
           {preview && (
-            <div aria-label="分析预览结果">
-              {preview.egress && <EgressSummary egress={preview.egress} />}
-              <MetadataList
-                items={[
-                  { label: "指纹", value: preview.preview_fingerprint.slice(0, 12) },
-                  { label: "模型", value: modelIdOf(preview) },
-                  { label: "最大调用", value: String(preview.max_model_calls) },
-                  {
-                    label: "缺失类别",
-                    value: preview.missing_categories.length
-                      ? preview.missing_categories.join("、")
-                      : "无",
-                  },
-                ]}
-              />
-              {preview.blockers.length > 0 ? (
-                <Alert type="warning" description={`阻断：${preview.blockers.join("、")}`} />
-              ) : (
-                <Button disabled={accept.isPending} onClick={() => accept.mutate()}>
-                  确认分析
-                </Button>
-              )}
-            </div>
+            <ResearchAnalysisPreview
+              preview={preview}
+              accepting={accept.isPending}
+              onConfirm={() => accept.mutate()}
+            />
           )}
           {analysisFlow.data?.wait_reason === "unknown_submission" && (
             <Alert type="warning" description="分析提交结果未知，系统保留原操作并等待确认。" />

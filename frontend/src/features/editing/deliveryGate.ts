@@ -4,10 +4,10 @@
 import { ApiError } from "../../lib/api";
 
 export const DELIVERY_REVIEW_REASON_LABEL: Record<string, string> = {
-  REVIEW_AWAITING_HUMAN: "该素材的自动检查要求人工判断，尚未记录决定。",
-  REVIEW_DECISION_MISSING: "该素材尚未记录人工决定。",
-  REVIEW_DECISION_REJECTED: "该素材最近一次人工决定为拒绝。",
-  REVIEW_DECISION_STALE: "该素材或审查证据已变化，之前的人工决定不再适用。",
+  REVIEW_AWAITING_HUMAN: "该素材的自动检查要求人工审片，尚未记录审片结论。",
+  REVIEW_DECISION_MISSING: "该素材尚未记录审片结论。",
+  REVIEW_DECISION_REJECTED: "该素材最近一次审片结论为拒绝。",
+  REVIEW_DECISION_STALE: "该素材或审片证据已变化，之前的审片结论不再适用。",
 };
 
 /**
@@ -24,8 +24,8 @@ export function deliveryGateMessage(error: unknown): string {
       const reason = typeof details.reason === "string" ? details.reason : null;
       const explain = reason
         ? (DELIVERY_REVIEW_REASON_LABEL[reason] ?? "该素材尚未通过交付检查。")
-        : "缺少人工审查决定。";
-      return `${error.message}：${explain} 请在“待审内容”完成人工判断后再导出成片。`;
+        : "缺少审片结论。";
+      return `${error.message}：${explain} 请在“待审内容”完成审片后再导出成片。`;
     }
   }
   return error instanceof Error ? error.message : String(error);

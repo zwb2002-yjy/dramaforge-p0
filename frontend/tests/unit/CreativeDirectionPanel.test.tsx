@@ -8,6 +8,7 @@ import { UiProvider } from "../../src/components/ui";
 import { StudioSelection } from "../../src/components/workstation/StudioSelection";
 import { DirectorWorkTrace } from "../../src/features/director/DirectorWorkTrace";
 import { CreativeDirectionPanel } from "../../src/features/script/CreativeDirectionPanel";
+import { selectValue } from "./selectValue";
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
 
@@ -43,6 +44,114 @@ afterEach(() => {
 });
 
 describe("CreativeDirectionPanel", () => {
+  it("sends reviewed frames only on message submit and links the result to the same positions", async () => {
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    const parts = [250, 1250].map((frame_time_ms) => ({
+      kind: "artifact" as const,
+      artifact_id: "take-A",
+      expected_content_hash: "a".repeat(64),
+      transform: { frame_time_ms, max_edge: 560 },
+    }));
+    const context = {
+      selected_refs: [
+        { kind: "shot", id: "shot-A" },
+        { kind: "artifact", id: "take-A" },
+      ],
+    };
+    const writes: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = new URL(String(input), "http://local.test").pathname;
+        if (path.endsWith("/auth/me")) return json({ id: "owner" });
+        if (path.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+        if (path.endsWith("/threads")) return json(thread);
+        if (path.endsWith("/threads/thread/messages")) {
+          const body = JSON.parse(String(init?.body));
+          writes.push(body);
+          return json(
+            {
+              thread_id: thread.id,
+              turn_id: "review-turn",
+              request_key: body.request_key,
+              accepted_revision: 1,
+              status: "queued",
+            },
+            202,
+          );
+        }
+        if (path.endsWith("/requests")) {
+          return json({
+            acceptance: { request_key: writes[0]?.request_key },
+            turn: { status: "completed", transport_status: "succeeded" },
+          });
+        }
+        if (path.endsWith("/threads/thread")) {
+          return json({
+            ...thread,
+            offset: 0,
+            limit: 20,
+            total: writes.length ? 1 : 0,
+            messages: writes.length
+              ? [
+                  {
+                    id: "review-reply",
+                    turn_id: "review-turn",
+                    role: "assistant",
+                    content: "证据 2 有画面差异；其余画面、音频和字幕未检查。",
+                    context,
+                    media_parts: parts,
+                    frame_review: true,
+                  },
+                ]
+              : [],
+          });
+        }
+        return json(null);
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <UiProvider>
+        <QueryClientProvider client={client}>
+          <StudioSelection.Provider
+            value={{
+              media: null,
+              attachment: {
+                label: "本次审片",
+                frameReview: { shotId: "shot-A", shotVersion: 4, parts },
+              },
+              show: vi.fn(),
+              showAttachment: vi.fn(),
+            }}
+          >
+            <CreativeDirectionPanel projectId={PROJECT} />
+          </StudioSelection.Provider>
+        </QueryClientProvider>
+      </UiProvider>,
+    );
+    expect(await screen.findByLabelText("将随消息发送的审片画面")).toBeVisible();
+    expect(writes).toHaveLength(0);
+    const composer = screen.getByRole("textbox", { name: "给导演的想法" });
+    fireEvent.change(composer, { target: { value: "请比较这两帧" } });
+    const send = screen.getByRole("button", { name: "发送给导演" });
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toMatchObject({
+      frame_review: true,
+      intent: "conversation",
+      media_parts: parts,
+      ui_context: context,
+      expected_versions: { "shot:shot-A": 4 },
+    });
+    const link = await screen.findByRole("link", { name: /查看证据 2/ });
+    const location = new URL(link.getAttribute("href")!, "http://local.test");
+    expect(location.searchParams.get("artifactId")).toBe("take-A");
+    expect(location.searchParams.get("frameTimeMs")).toBe("1250");
+    expect(location.searchParams.get("tool")).toBe("review");
+  });
+
   it("discloses active and expired discussion memory and reports forgotten entries", async () => {
     const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
     vi.stubGlobal(
@@ -455,12 +564,14 @@ describe("CreativeDirectionPanel", () => {
     ]);
   });
 
-  it("sends an explicit interjection to the current turn and keeps one acceptance", async () => {
+  it("sends and retries an interjection with one identity on LAN HTTP", async () => {
     setSelectedWorkspaceId("studio");
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
     const writes: Array<{ target: string; body: Record<string, unknown> }> = [];
     const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
     let firstKey = "";
     let commandContent = "";
+    let lostResponse = false;
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -477,8 +588,12 @@ describe("CreativeDirectionPanel", () => {
         if (url.endsWith("/agent/turns/turn-1/interjections")) {
           const body = JSON.parse(String(init?.body));
           expect((init?.headers as Record<string, string>)["X-Workspace-Id"]).toBe("studio");
-          commandContent = body.content;
           writes.push({ target: "turn-1", body });
+          if (!lostResponse) {
+            lostResponse = true;
+            return Promise.reject(new TypeError("模拟网络断开"));
+          }
+          commandContent = body.content;
           return json(
             { turn_id: "turn-1", message_id: "command", sequence: 1, consumed: false },
             202,
@@ -514,9 +629,12 @@ describe("CreativeDirectionPanel", () => {
       const interject = await screen.findByRole("button", { name: "在本轮插话" });
       fireEvent.change(composer, { target: { value: "补充一下，只用一个人物" } });
       fireEvent.click(interject);
+      await screen.findByRole("alert");
+      expect(composer).toHaveValue("补充一下，只用一个人物");
+      fireEvent.click(interject);
       expect(await screen.findByText("运行中插话 · 等待导演读取")).toBeVisible();
       expect(composer).toHaveValue("");
-      expect(writes).toHaveLength(2);
+      expect(writes).toHaveLength(3);
       expect(writes[0]).toMatchObject({
         target: "new-turn",
         body: { content: "先制定灯会故事", intent: "conversation" },
@@ -528,7 +646,9 @@ describe("CreativeDirectionPanel", () => {
           thread_id: "thread",
         },
       });
+      expect(writes[1].body.request_key).toMatch(/^interject:[a-f0-9]{32}$/);
       expect(writes[1].body.request_key).not.toBe(firstKey);
+      expect(writes[2]).toEqual(writes[1]);
     } finally {
       panel.unmount();
       setSelectedWorkspaceId(null);
@@ -567,6 +687,18 @@ describe("CreativeDirectionPanel", () => {
                 id: "response",
                 role: "assistant",
                 content,
+                citations: [
+                  {
+                    doc_id: "fixed-knowledge",
+                    revision_id: "fixed-knowledge-version",
+                    scope: "institution",
+                    kind: "knowledge",
+                    chunk_id: "fixed-chunk",
+                    content_hash: "1".repeat(64),
+                    title: "合成访谈",
+                    locator: "第 3 段",
+                  },
+                ],
                 knowledge_ref: {
                   reference_id: "project-reference",
                   revision_id: "fixed-knowledge-version",
@@ -589,6 +721,23 @@ describe("CreativeDirectionPanel", () => {
       options[1].cultural_basis,
     );
     expect(screen.getByLabelText("创作方向")).toHaveValue("已有方向");
+    const option = within(screen.getByRole("group", { name: "方向 2" }));
+    fireEvent.click(option.getByRole("button", { name: "逐点标注出处或创作" }));
+    fireEvent.click(option.getByRole("button", { name: "增加表达点" }));
+    expect(option.getByRole("button", { name: "选方向 2 为草稿" })).toBeDisabled();
+    fireEvent.change(option.getByLabelText("方向 2 · 表达点 1"), {
+      target: { value: "此处保留灯市入口" },
+    });
+    await selectValue(
+      option.getByRole("combobox", { name: "方向 2 · 表达点 1 · 依据" }),
+      `fixed-chunk:${"1".repeat(64)}`,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "明确否决方向 1" }));
+    expect(screen.getByRole("button", { name: "选方向 2 为草稿" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("方向 1 · 禁用词句"), {
+      target: { value: "必去打卡" },
+    });
+    expect(screen.getByRole("button", { name: "选方向 1 为草稿" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "选方向 2 为草稿" }));
     expect(screen.getByLabelText("创作方向")).toHaveValue(options[1].direction);
     expect(posts).toEqual([]);
@@ -598,7 +747,32 @@ describe("CreativeDirectionPanel", () => {
         {
           expected_profile_version: 3,
           direction: options[1].direction,
-          comparison: { options, selected_index: 1, source_message_id: "response" },
+          comparison: {
+            options: [
+              options[0],
+              {
+                ...options[1],
+                expression_points: [
+                  {
+                    phrase: "此处保留灯市入口",
+                    kind: "cited",
+                    citation: {
+                      kind: "library",
+                      source_kind: "knowledge",
+                      scope: "institution",
+                      doc_id: "fixed-knowledge",
+                      revision_id: "fixed-knowledge-version",
+                      chunk_id: "fixed-chunk",
+                      content_hash: "1".repeat(64),
+                    },
+                  },
+                ],
+              },
+            ],
+            selected_index: 1,
+            source_message_id: "response",
+            rejections: [{ index: 0, forbidden_phrases: ["必去打卡"] }],
+          },
         },
       ]),
     );
@@ -607,8 +781,15 @@ describe("CreativeDirectionPanel", () => {
     await openDirectionTool();
     fireEvent.click(await screen.findByRole("button", { name: "比较故事方向" }));
     expect(await screen.findByRole("group", { name: "方向 2（已选）" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "方向 1（明确否决）" })).toBeInTheDocument();
+    expect(screen.getByLabelText("方向 1 · 禁用词句")).toHaveValue("必去打卡");
     fireEvent.click(screen.getByRole("button", { name: "查看原讨论与依据" }));
     expect(await screen.findByText("知识版本 · fixed-knowledge-version")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "方向来源" })).getByRole("button", {
+        name: "《合成访谈》第 3 段",
+      }),
+    ).toBeInTheDocument();
     expect(screen.getByLabelText("方向 1 · 叙事理由")).toHaveValue(options[0].reason);
     fireEvent.change(screen.getByLabelText("方向 1 · 叙事理由"), { target: { value: "" } });
     expect(screen.getByRole("button", { name: "选方向 2 为草稿" })).toBeDisabled();

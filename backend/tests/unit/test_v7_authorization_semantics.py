@@ -29,8 +29,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 async def context() -> AsyncIterator[tuple[AsyncSession, User, Project, Shot]]:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
+        from app.model_registry import load_all_models
         from app.shared.base import Base
-        from app.shared.model_registry import load_all_models
 
         load_all_models()
         await conn.run_sync(Base.metadata.create_all)

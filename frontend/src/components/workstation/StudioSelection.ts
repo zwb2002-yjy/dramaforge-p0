@@ -32,6 +32,14 @@ export type StudioAttachment =
   | {
       label: string;
       part: components["schemas"]["FileVisionInput"] | components["schemas"]["PublicVisionInput"];
+    }
+  | {
+      label: string;
+      frameReview: {
+        shotId: string;
+        shotVersion: number;
+        parts: components["schemas"]["ArtifactVisionInput"][];
+      };
     };
 export const StudioSelection = createContext<{
   media: StudioMedia | null;

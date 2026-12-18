@@ -33,7 +33,7 @@ Python 扫描范围内，其调用边界另由 API/client 检查、行为测试�
 | **backend_api** | `app/api/` | HTTP 入站适配，转发至应用入口 |
 | **backend_worker** | `app/workers/` | 异步任务消费和 Runtime/领域服务调用入口 |
 | **maintenance** | `app/maintenance/` | Owner 显式触发的恢复用例编排；仅恢复已有失败身份，不创建新的付费生产 |
-| **composition** | 仅 `app/main.py` | FastAPI 路由、生命周期资源与基础设施客户端的装配入口，不承载业务用例 |
+| **composition** | `app/main.py`、`app/prepare_database.py`、`app/model_registry.py`（精确装配入口） | FastAPI 路由、生命周期资源与基础设施客户端的装配入口，不承载业务用例 |
 | **bootstrap** | 仅 `app/install_env.py` | 独立安装配置生成入口，不被业务层反向调用 |
 | **contract** | `app/contracts/` | 共享的**类型化契约**：命令、事实、事件、Director Runtime 契约。不含持久化、不含 HTTP |
 | **director** | `app/director/`（不含 `creative_capabilities`） | 提案式编排：理解、推理、建议、等待、恢复、委派 |
@@ -55,10 +55,8 @@ director   → creative, domain, contract, shared
 creative   → domain, shared
 production → creative.contracts, provider, domain, contract, shared
 provider   → domain, shared
-domain     → shared          ← 初始化的 domain → creative 债务见
-                               ARCHITECTURE_MAPPING.md §4 问题 6
-shared     → 无内部层依赖     ← 注意：当前 shared/rls_scopes 与 model_registry 依赖域模型，见
-                               ARCHITECTURE_MAPPING.md §4
+domain     → shared          ← 项目初始化经 Backend API 装配同事务调用原 compiler
+shared     → 无内部层依赖
 ```
 
 ### 受限恢复与装配入口
@@ -75,8 +73,12 @@ maintenance 是应用编排职责，不是第三个 Runtime 或任意跨层入�
 composition 仅允许 `app.main` 依赖 `app.api.errors`、`app.api.v1.router`、`app.config`、
 `app.events.sse`、`app.providers.litellm_gateway.client`、`app.runtime.resources`、
 `app.shared.db`、`app.shared.observability`，用于装配和资源生命周期；不能在其中增加业务操作。
-bootstrap 仅允许依赖 shared。其他应用模块不得导入 composition/bootstrap；需要共享的逻辑
-应属于其实际责任模块，不能经启动入口转发。
+`app.prepare_database` 是数据库初始化入口，只允许依赖 `app.providers.catalog_sync`、`app.shared.db` 与 ORM 装配根。
+`app.model_registry` 仅执行既有 ORM 注册，其应用内调用方只允许 `app.prepare_database`、`app.workers.director`、
+`app.workers.dispatcher`、`app.workers.jobs`；注册根只允许导入扫描器 ORM_REGISTRY_MODELS 中的十八个既有模型模块，
+同层 composition 亦受该精确规则约束。Alembic、维护脚本及测试在初始化阶段使用同一注册函数。
+bootstrap 仅允许依赖 shared。除上述精确启动入口外，其他应用模块不得导入 composition/bootstrap；
+需要共享的逻辑应属于其实际责任模块，不能经启动入口转发。
 
 扫描到未分类的内部模块或内部导入时必须报错，包括没有跨层导入的新包；不再将 `other`
 当作自动放行。新增归属与允许方向须先按 Owner 边界决定，不能靠 baseline 豁免未知层。

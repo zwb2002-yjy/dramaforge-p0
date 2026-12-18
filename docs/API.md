@@ -197,8 +197,9 @@ Scene workspace 与 Shot workbench 的每镜头 `trace` 共用查询：按 NodeR
   `connection_revision_id` and `verified` result. This proves a successful matching
   unified ProviderOperation/NodeRun and a retained available Artifact record, not
   browser playback or quality approval. Directory and probe flags cannot substitute it.
-  The workspace read traverses only request-visible projects under ordinary project RLS
-  and restores its original project context; it creates no execution or privileged reader.
+  The route authorizes the selected workspace. The evidence query selects non-deleted projects
+  and available result Artifacts in that workspace and matches the exact connection revision.
+  It does not switch project context, create execution, or open a privileged reader.
 - GET /models reports `available=false` and `availability_reason` for blocked bindings while
   preserving their connection/configuration facts; directory visibility does not qualify a contract.
 - GET /projects/{project_id}/model-capabilities: exactly one explicit model_id, current media
@@ -266,6 +267,12 @@ validated server-side; a disabled button is never the only guard.
 | `POST …/repairs/{id}/close` | `completed` requires final reviewed/Formal candidate; `abandoned` ends only this repair, not remote work; neither closes an active or unknown-submission run | 409 `REPAIR_NOT_COMPLETE` / `REPAIR_RUN_ACTIVE` / `REPAIR_SUBMISSION_UNKNOWN` |
 
 机构审片的新判断仅接受 `approved`、`rejected`。历史 `demo_confirmed` 可读，表示演练，始终不满足 Formal 或真实媒体放行。工程验收不在普通审片页面提供新的演练写入。
+
+从指定素材审片进入修复时，`POST …/repair-plan` 接收 Artifact ID、审片阶段及预期镜头版本（有已知哈希时一并核对）。
+预览只取绑定到该 Artifact 的开放批注，返回服务端冻结的 `target` 和资料范围对应的 v2 `plan_hash`。
+`POST …/repairs` 确认时原样提交该 `target`，服务端在原确认锁内复查镜头版本、产物哈希和计划，
+无匹配批注或证据变化不会回退为整镜头修复。未指定目标的镜头级 v1 预览和历史回执保留；精确审片对象
+只限定问题证据，不替换生成素材，也不代替本步执行、外发、预算或采用确认。
 
 `GET …/batch-production/preview` is side-effect free. It classifies every Shot in scope as
 `ready`, `skipped` (`ALREADY_FORMAL`, `STAGE_ALREADY_ACTIVE`, `CANDIDATE_AWAITING_REVIEW`,
@@ -498,7 +505,18 @@ Artifact；正式关键帧若另行展示必须标明其不同身份，不默认
 - frames：sample_id、role、timestamp_seconds、frame_content_hash、delivery path、
   available/unavailable 状态及明确原因。
 
-当前 video-frames/{role} 仅返回 PNG、只接受 start/mid/end，无法独自承载上述合同。
+审片可以将当前静帧或所选视频的有限取样画面附给已有项目导演对话。以当前镜头版本、
+原 Artifact 哈希和每帧时间为依据，沿用既有视觉模型、项目用途及来源许可审查。导演返回的
+建议只能引用实际提交的编号，未见或无有效结论的画面须标明。音频和字幕轨道不进入视觉
+请求合同；此建议不能通过审片、正式选用或发起制作。
+
+在作品放映台的已交付成片上，可以主动核对音轨与字幕时间。音轨的存在和时长仅来自该 MP4
+交付时记录的探测，旧记录缺字段不推算。播放器只读取所选成片对应的独立 SRT；能核对 SRT
+字节哈希时才检查区间，只有从同一导出的固定剪辑、时间线哈希及片段时间表恢复出对应目标时，
+才比较字幕偏移。历史版本不读取现行草稿，未听声音，也不核验语义、字幕文字、烧录字幕或音画
+同步。此核对只读，不改变审片决定。
+
+当前 video-frames/{role} 返回 PNG，支持首中尾与抽样时记录的变化点，但无法独自承载上述合同。
 后续扩展其交付合同时必须绑定对应的审查身份/采样版本，并支持清单中的采样，而非
 接受任意对象路径。保留旧 PNG 读取不等于承诺它已经是完整的证据接口。
 
@@ -757,7 +775,26 @@ scenes/shots/media_defaults/formal_media）与`blockers`；纯读，不建Graph/
 可随同提交 `comparison`，其中 `options` 包含 2–4 个不同方向，每项填写 `direction`、`reason` 和
 `cultural_basis`，`selected_index` 从 0 开始。可选的 `source_message_id` 必须指向本项目项目级
 导演线程中的助手回复。两者随同一次版本校验保存并回读。普通方向写入清除旧的比较关联。
-故事生成使用已保存的 `direction` 作为上下文。
+故事生成使用已保存的 `direction` 作为上下文。可显式记录 `rejections:[{index,forbidden_phrases}]`；
+未选方向不是否决，选中项不能同时被否决。只有用户填入的具体禁用词句进入导演与编剧上下文，不发送其他备选正文。
+禁用词句随方向版本冻结，生成剧本若仍含其中的精确词句，拒绝形成新的故事/制作方案；文风等语义要求仍由用户审阅。
+
+方向可选填最多 8 个 `expression_points`，每点说明拟采用的精确短句：`cited` 固定到已有可读资料的版本、段落和内容指纹，
+`artistic` 和 `uncertain` 分别要求剧本原样出现【艺术创作】与【待核实】标记。用户标注依据不等于系统确认史实。
+普通生成剧本在已有文本准入处校验选中点的已有研究、创作与外发声明，并继续使用原项目及目的地判定。
+未选方向不会发送给编剧，也不会因保存触发模型。短句只有在正文及对应镜头画面或对白唯一、原样出现时才形成提案。
+先采用同一提案的正文再采用带出处的镜头。应用成功时，原 `story_content_generated` 回执记录实际剧本文档版本、
+镜头版本、内容散列和精确字符范围；幂等重放不另记。 `GET /projects/{p}/script` 在
+`expression_evidence` 中只显示与当前正式正文、镜头版本吻合的回执，原文权限撤回时不再提供引文。
+旧版本没有此段证据时不补造，新的修改不自动继承。
+
+完整成片新建剧本使用同一份选中方向的表达点与相同的唯一匹配规则。候选内部的可选版段由服务端冻结在计划指纹中，
+客户端和导演工具不提交映射。来自资料的短句必须已经进入导演实际读取的固定来源证据，并继续使用现有的
+来源、外发与导出授权；缺原回执不生成有据计划。独立旁白锚定已批准的原文、集号与原段落标识和内容散列，
+待核或艺术创作是单独的元数据，不向语音文本或字幕拼接标签，也不删除用户已批准的正文。
+实际采用后原 `apply_story` 成功回执记录剧本和镜头版本或旁白段落，并沿原执行回执到交付版本。
+交付卡以 `expression_evidence` 查阅，原文仍按当前许可与固定版本读；原回执不改，旧未留证不补造，
+现存稿复用、局部改稿不能自动取得新的逐点证据。逐点剧本出处不是对成片历史准确性的自动判定。
 
 ### 平台管理与单次选择
 
@@ -932,6 +969,12 @@ I4-02已实施研究结果与用户决定（迁移0110）：`GET/POST /projects/
 `request_key`回执、`expected_version`+`base_revision_id` CAS、`origin=accept|restore`新增修订而非改写历史；
 错误码`RESEARCH_REQUEST_KEY_REUSED`/`RESEARCH_STALE_VERSION`/`RESEARCH_STALE_BASE`/
 `RESEARCH_RESULT_ARCHIVED`/`RESEARCH_CANDIDATE_ALREADY_APPLIED`。
+事件正文可在 `POST …/{r}/revisions` 的人工修正中带 `time_review={stage,evidence:[{revision_id,citation_id},{revision_id,citation_id}],choice,year}`。
+两个引文必须来自本项目不同、可读的原件版本及当前事件研究修订，第一项必须是本次修订的原版本；旧版本变动需重新对照。
+用户先判定两条说法为同一事件阶段（`first_build|rebuild|other`），不同或未明身份、初建与复建不合并。
+`choice=first|second` 只接受所选引文实际写出的四位年份；`unknown` 不填写年份。其他纪年、模糊时间保留原引文，不换算。
+服务验证后在现有修订写入人工判断并保留两条固定引文；再分析不能写人工判断。私有对照身份不进入知识公开正文或模型输入。
+
 已保存的文件修订可通过 `analysis-preview` 核对来源与目的地，再显式创建 `analyses`；研究检索只返回当前项目可读的修订。
 
 I4-02b已实施分析预览：`POST /projects/{p}/file-revisions/{r}/analysis-preview`
@@ -1301,7 +1344,7 @@ API-D06：legacy/new控制路由按冻结state版本、所有旧入口消费者�
 
 采用由 assets API、AssetVersionService 和 AssetFromArtifactService 经同一事务写入。
 引用令牌沿既有同项目生产链。网络目的地守卫和项目内容授权分别核验。
-目标须完整更新服务、RLS窄端口和所有引用消费者，不能仅加公共库页面或放宽project_id过滤。
+目标须完整更新领域读取/资格端口和所有引用消费者，不能仅加公共库页面或放宽 project_id 过滤。
 
 ### 采用与项目变体的唯一写入口
 
@@ -1354,7 +1397,7 @@ source_reference_id、原Artifact object_key、私有研究ID、Prompt或原件�
 | 方法/路径 | 请求 | 输出/权限 |
 |---|---|---|
 | GET /public-assets | q<=200、kind?、status?、limit/cursor | Page<PublicAssetRead摘要>；认证owner全部Workspace，仅安全卡片，不拉全部媒体 |
-| GET /public-assets/{pub} | 无 | PublicAssetRead；owner RLS，成员超过100单独分页，items_next_cursor显式返回 |
+| GET /public-assets/{pub} | 无 | PublicAssetRead；应用层 Owner 授权，成员超过100单独分页，items_next_cursor显式返回 |
 | GET /public-assets/{pub}/items | limit/cursor | Page<PublicItemSummary> |
 | GET/HEAD /public-assets/{pub}/items/{item}/content | 合法单Range可选 | owner预览窄读取；实时资格不满足统一404；不返回原存储/Provider URL |
 | GET /projects/{p}/public-asset-links | active=true、limit/cursor | Page<ProjectPublicLinkRead> |
@@ -1403,7 +1446,7 @@ public_asset_link_id`；`_hydrate_and_validate_references`对`resolution_mode=pu
 
 公共内容读取使用同一窄授权端口的两种受限输入：owner_preview（当前owner+固定publication/item），
 project_use（当前消费project/link/item/purpose）。owner_preview只允许可发现且可用于library_reference的安全媒体，
-不能返回私有源表记录；project_use还验证消费Workspace及项目用途。两者都不把GUC切成源项目绕读私有表。
+不能返回私有源表记录；project_use 还验证消费 Workspace 及项目用途。两者使用固定发布/成员的窄授权，不授予读取源项目私有表的权限。
 EV204 的两个浏览器内容入口共用 `app.public_item_content`。每次 GET/HEAD 读取同一数据库快照内的发布、固定成员、素材软删除标记及来源许可。
 直接或上游来源缺少当前 `library_reference` 许可时拒绝，消费项目还需匹配当前工作区及未解除的固定链接。资格拒绝发生在对象存储访问之前。
 

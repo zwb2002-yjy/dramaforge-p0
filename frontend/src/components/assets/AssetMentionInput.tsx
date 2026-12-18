@@ -43,7 +43,7 @@ export function AssetMentionInput({
   onValidityChange,
   purpose = "identity",
   placeholder = "输入提示词，使用 @ 选择素材",
-  ariaLabel = "提示词（@ 引用资产）",
+  ariaLabel = "提示词（@ 引用素材）",
   label = ariaLabel,
 }: AssetMentionInputProps) {
   const listId = useId();

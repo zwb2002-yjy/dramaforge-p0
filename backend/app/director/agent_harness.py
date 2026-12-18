@@ -23,7 +23,7 @@ from app.contracts.agent import (
     AgentToolCall,
     parse_director_reply,
 )
-from app.director.agent_audit import fingerprint
+from app.director.agent_audit import displayable_skill_conflict, fingerprint
 from app.director.agent_budget import (
     DEFAULT_CONTEXT_BYTES,
     DEFAULT_TOKENS_PER_BYTE,
@@ -38,6 +38,10 @@ from app.director.agent_context import (
 )
 from app.director.agent_tools import read_arguments_identity
 from app.director.answer_stream import public_answer
+from app.director.creative_capabilities.agent_skills import (
+    SKILL_OUTPUT_CONFLICT,
+    SkillConflictEvidence,
+)
 from app.director.runtime.checkpoint_refs import CheckpointRef, reference_from_snapshot
 from app.director.runtime.versions import AGENT_V2
 from app.director.stream_emitter import TurnStreamEmitter
@@ -94,6 +98,22 @@ def tool_fingerprint(call: AgentToolCall, result: dict[str, Any]) -> str:
     }]
     encoded = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return sha256(encoded.encode()).hexdigest()
+
+
+def _skill_choice(evidence: SkillConflictEvidence) -> tuple[str, list[str]]:
+    current = evidence.fields[0]
+    lines = ["创作方法给出的草稿不一致，请先选一个。选择只用于继续讨论，不会采纳或启动制作。"]
+    total = len(evidence.fields) + evidence.omitted_fields
+    if total > 1:
+        lines.append(f"共有 {total} 个字段有分歧，先核对第一项。")
+    if evidence.omitted_fields:
+        lines.append(f"另有 {evidence.omitted_fields} 项草稿过长，缩小范围后再核对。")
+    options = []
+    for index, alternative in enumerate(current.alternatives, start=1):
+        label = f"方案 {index}"
+        lines.append(f"{label}（{alternative.display_name}）：\n{alternative.value}")
+        options.append(f"选择{label}，仅用于讨论")
+    return "\n\n".join(lines), options
 
 
 class AgentLimits(BaseModel):
@@ -346,7 +366,10 @@ class DirectorAgentHarness:
                     minimum_omitted_history_groups=(
                         projection.omitted_history_groups + projection.retained_history_groups
                     ),
-                    tokens_per_byte=self._tokens_per_byte,
+                    tokens_per_byte=projection.tokens_per_byte,
+                    buckets=dict(projection.bucket_caps),
+                    task_root=projection.task_root,
+                    max_input_tokens=projection.max_input_tokens,
                 )
                 try:
                     response = await self._bounded(lambda: submit(compacted))
@@ -467,6 +490,7 @@ class DirectorAgentHarness:
         answered: set[str] = set()
         attempted: set[str] = set()
         answer = state["answer"]
+        skill_options: list[str] = []
         pending = [AgentToolCall.model_validate(raw) for raw in state["pending"]]
         batch_size = self._batch_size(pending)
         index = 0
@@ -509,6 +533,16 @@ class DirectorAgentHarness:
                         break
                     error = result.get("error")
                     if isinstance(error, dict):
+                        if (
+                            not ok and call.name == "creative_skill_run"
+                            and error.get("code") == SKILL_OUTPUT_CONFLICT
+                            and (conflict := displayable_skill_conflict(error.get("details")))
+                            is not None
+                        ):
+                            # This is an ordinary question, never Proposal/Apply authority.
+                            answer, skill_options = _skill_choice(conflict)
+                            reason = "completed"
+                            break
                         if error.get("code") == "ProposalTargetChanged":
                             reason = reason or "proposal_target_changed"
                         elif call.name not in self._read_only_tools:
@@ -533,7 +567,10 @@ class DirectorAgentHarness:
                     "execution_status": "not_completed" if was_attempted else "not_executed",
                     "error": {
                         "code": "AgentTurnStopped",
-                        "reason": "proposal_pending" if reason == "completed" else reason,
+                        "reason": (
+                            "skill_choice_pending" if skill_options else
+                            "proposal_pending" if reason == "completed" else reason
+                        ),
                         "message": (
                             "Tool completion was not confirmed; do not replay the call."
                             if was_attempted
@@ -566,4 +603,11 @@ class DirectorAgentHarness:
             "stop_reason": reason,
             "halt_receipt": receipt,
             "answer": answer,
+            **({
+                "question_options": skill_options,
+                "memory_update": None,
+                "memory_status": "missing",
+                "memory_model_step": 0,
+                "citation_chunk_ids": [],
+            } if skill_options else {}),
         }

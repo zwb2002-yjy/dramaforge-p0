@@ -99,6 +99,7 @@ from app.director.proposal_service import (
     PartialApplyResult,
     ProposalService,
 )
+from app.director.story_expression_read import read_applied_story_expressions
 from app.director.story_generation import StoryGenerationRequest, StoryGenerationService
 from app.director.story_proposal import create_story_proposal
 from app.production.application.events import append_delivery_facts_changed
@@ -387,7 +388,7 @@ async def get_project_script(
     (which must reconcile stale Scene/Shot rows) is a later Story-domain task and
     is NOT satisfied by re-POSTing ``/scripts/import`` here.
     """
-    await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
 
     doc = (
         await session.execute(
@@ -453,7 +454,11 @@ async def get_project_script(
         if doc is not None
         else None
     )
-    return ScriptWorkspaceRead(document=document, episodes=episodes)
+    evidence = (
+        await read_applied_story_expressions(session, project=project, actor=user, document=doc)
+        if doc is not None else []
+    )
+    return ScriptWorkspaceRead(document=document, episodes=episodes, expression_evidence=evidence)
 
 
 @router.post("/projects/{project_id}/scripts/import", response_model=ScriptImportResponse)
@@ -1616,7 +1621,24 @@ async def read_asset_adoption_eligibility(
     eligibility = await PublicAssetService(session, actor=user).adoption_eligibility(
         project_id, artifact_id=artifact_id, asset_version_id=asset_version_id,
     )
-    return AssetAdoptionEligibilityRead.model_validate(eligibility)
+    preview = AssetAdoptionEligibilityRead.model_validate(eligibility)
+    if asset_version_id is None:
+        return preview
+    from app.director.business_flows import BusinessFlowService
+    from app.director.film_character_impact import FilmCharacterImpactReader
+    from app.director.master_run_plan_catalog import MasterRunPlanCatalog
+    from app.production.film_port import FilmProduction
+
+    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    flows = BusinessFlowService(session, project=project, actor=user)
+    production = FilmProduction(session)
+    catalog = MasterRunPlanCatalog(
+        session, project=project, actor=user, flows=flows, film_production=production,
+    )
+    impact = await FilmCharacterImpactReader(
+        session, project=project, actor=user, catalog=catalog, flows=flows, production=production,
+    ).adoption(asset_version_id)
+    return preview.model_copy(update={"character_version_impact": impact})
 
 
 @router.get("/projects/{project_id}/assets/{asset_id}/card", response_model=AssetCardRead)

@@ -5,6 +5,7 @@ import type { components } from "../../shared/api/generated";
 import type { DirectorTraceRow } from "./useDirectorTurnStream";
 
 const PENDING_LABEL = { running: "进行中", failed: "未完成" } as const;
+type UsageAdvisory = components["schemas"]["UsageAdvisory"];
 
 function elapsedLabel(startedAt: number, now: number) {
   const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
@@ -26,6 +27,7 @@ export function DirectorWorkTrace({
   startedAt,
   running,
   answerLength,
+  usageAdvisory,
 }: {
   rows: DirectorTraceRow[];
   toolSteps: number;
@@ -33,6 +35,7 @@ export function DirectorWorkTrace({
   startedAt: number | null;
   running: boolean;
   answerLength: number;
+  usageAdvisory?: UsageAdvisory | null;
 }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -76,6 +79,7 @@ export function DirectorWorkTrace({
           一分钟内没有新进度。可展开“本轮工作记录”核对已完成的操作，重新打开项目后可继续查看本轮，请勿重复发送。
         </small>
       )}
+      {usageAdvisory && <small role="status">{usageAdvisory.message}</small>}
       {startedAt !== null && (
         <span data-testid="director-work-elapsed">已用时 {elapsedLabel(startedAt, now)}</span>
       )}
@@ -87,16 +91,19 @@ export function DirectorTurnUsage({
   turnSummary,
   modelUsage,
   contextUtilization,
+  usageAdvisory,
 }: {
   turnSummary: components["schemas"]["AgentTurnResult"];
   modelUsage: components["schemas"]["AgentTurnResult"]["model_usage"];
   contextUtilization: number | null;
+  usageAdvisory?: UsageAdvisory | null;
 }) {
   return (
     <Disclosure title="本轮上下文与用量">
       <p>
         模型调用 {turnSummary.model_calls} 次，工具调用 {turnSummary.tool_calls} 次。
       </p>
+      {usageAdvisory && <p role="status">{usageAdvisory.message}</p>}
       {turnSummary.queue_wait_seconds != null && (
         <p>排队 {Math.round(turnSummary.queue_wait_seconds)} 秒。</p>
       )}

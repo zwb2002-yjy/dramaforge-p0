@@ -17,6 +17,7 @@ import { formatFileSize, formatMediaDuration } from "../../lib/formatMedia";
 import type { FinalFilmJobRead, FinalFilmRead } from "./api";
 import { FinalFilmPlayback } from "./FinalFilmPlayback";
 import { deliveryCopy as copy } from "./deliveryCopy";
+import { readDeliveredTrackReview } from "./filmTrackReview";
 import "./editing-deliverables.css";
 
 /** Read-only presentation; selection, refresh and export facts stay with the owner. */
@@ -76,6 +77,7 @@ export function EditingDeliverables({
             artifactId={film.artifact_id}
             subtitleArtifactId={film.subtitle_artifact_id}
             subtitlesBurned={subtitlesBurned}
+            review={readDeliveredTrackReview(projectId, film)}
           />
           <div className="editing-film-downloads">
             <ExternalLink

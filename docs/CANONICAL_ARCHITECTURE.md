@@ -34,7 +34,7 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 | 业务问题 | 现行规则 | 约束与领域权威 |
 |---|---|---|
 | 谁使用、交付什么 | 地方文化研究机构；动画宣传片、单集漫剧、多集连续漫剧分别验收 | 当前产品范围；[产品](PRODUCT.md#institution-product) |
-| 从哪里开始创作 | 可从资料或想法开始，也可独立研究、维护知识。用户在三栏工作台操作当前作品，导演跟随当前项目和对象 | N02/N08/N10/N13；[用户旅程](CREATION_FLOW.md)、[工作台](FRONTEND_WORKBENCH.md) |
+| 从哪里开始创作 | 可从资料或想法开始，也可独立研究、维护知识。用户在项目工作台操作当前作品，导演跟随当前项目和对象 | N02/N08/N10/N13；[用户旅程](CREATION_FLOW.md)、[工作台](FRONTEND_WORKBENCH.md)、[信息架构](INFORMATION_ARCHITECTURE.md) |
 | 导演在什么时候行动 | 普通对话使用有界 Turn。用户明确建立持续目标后由 MasterRun 关联已确认的计划，BusinessFlow 按步骤推进。暂停、取消、恢复分别作用于相应任务 | O1、O2、O3、O5、O6；[导演](DIRECTOR_RUNTIME.md) |
 | 谁能改变正式内容 | Director 提出有类型的制作方案。用户确认具体范围后由受控流程执行 Apply、Save、规则选用和 Export；直接用户编辑沿原领域入口执行，决定与回执各自真实记录 | N13；[创作主链](CREATION_FLOW.md)、[产品](PRODUCT.md) |
 | 谁能产生媒体副作用 | Production Runtime 按实际目标、预览、模型身份、许可及具体授权接受命令。ProductionGraph、NodeRun、ProviderOperation、Artifact 各自记录唯一事实，未知提交只核对原身份 | 本宪法 §2、§4–§6；[生产](PRODUCTION_RUNTIME.md)、[执行图](PRODUCTION_GRAPH.md) |

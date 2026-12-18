@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import subprocess
 from pathlib import Path
+
+import pytest
 
 _WORKFLOW = Path(__file__).resolve().parents[3] / ".github" / "workflows" / "ci.yml"
 _SECURITY_WORKFLOW = Path(__file__).resolve().parents[3] / ".github" / "workflows" / "security.yml"
@@ -161,6 +164,48 @@ def test_browser_failure_evidence_survives_ephemeral_quality_container() -> None
             "tmp/quality-contract/playwright-results",
             "tmp/quality-contract/summary.json",
         ]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX file modes")
+def test_institution_browser_entrypoint_preserves_command_and_group_write(tmp_path: Path) -> None:
+    import yaml
+
+    root = Path(__file__).resolve().parents[3]
+    services = yaml.safe_load((root / "docker-compose.quality.yml").read_text())["services"]
+    browser = services["institution-browser-quality"]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    scripts = {
+        "docker-entrypoint.sh": '#!/bin/sh\nexec "$@"\n',
+        "npm": '#!/bin/sh\nmkdir -p attachments\nprintf "%s\\n" "$@" > attachments/file.srt\n',
+    }
+    for name, contents in scripts.items():
+        executable = bin_dir / name
+        executable.write_text(contents, encoding="utf-8")
+        executable.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    default = browser["command"]
+    for label, command, expected in (
+        ("full", default, default[1:]),
+        (
+            "smoke",
+            ["sh", "-ec", 'exec npm "$@"', "institution-smoke", *default[1:], "filtered spec"],
+            [*default[1:], "filtered spec"],
+        ),
+    ):
+        output = tmp_path / label
+        output.mkdir()
+        output.chmod(0o2775)
+        subprocess.run(
+            ["sh", "-ec", 'umask 077; exec "$@"', "fixture", *browser["entrypoint"], *command],
+            cwd=output,
+            env=env,
+            check=True,
+        )
+        result = output / "attachments" / "file.srt"
+        assert result.read_text(encoding="utf-8").splitlines() == expected
+        assert stat.S_IMODE(result.parent.stat().st_mode) == 0o2775
+        assert stat.S_IMODE(result.stat().st_mode) == 0o664
 
 
 def test_main_pr_preserves_every_required_check_context() -> None:

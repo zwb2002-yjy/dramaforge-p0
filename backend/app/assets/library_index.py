@@ -13,7 +13,7 @@ from sqlalchemy.sql import ColumnElement
 
 from app.assets.library_contracts import LibraryKind
 from app.assets.library_models import LibrarySearchChunk
-from app.assets.research_bodies import summary_text
+from app.assets.research_bodies import research_text_projection, summary_text
 from app.assets.research_models import ResearchResult, ResearchResultRevision
 
 MIN_CHUNK = 400
@@ -132,7 +132,10 @@ async def index_research_revision(
             project_id=result.project_id,
             title=summary_text(result.kind, revision.body).strip()[:240] or "研究记录",
         ),
-        [SourcePart(visible_text(revision.body), {"kind": "section", "section": "研究记录"})],
+        [SourcePart(
+            visible_text(research_text_projection(revision.body)),
+            {"kind": "section", "section": "研究记录"},
+        )],
     )
 
 
