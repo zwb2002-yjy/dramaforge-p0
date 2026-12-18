@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Literal
+from typing import Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.assets.research_models import RESEARCH_KINDS
 from app.shared.errors import ValidationAppError
@@ -47,11 +47,40 @@ class TimePoint(BaseModel):
     end: str | None = Field(default=None, max_length=40)
 
 
+class EventTimeEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    revision_id: UUID
+    citation_id: UUID
+
+
+class EventTimeReview(BaseModel):
+    """One human adjudication, private to the existing event revision."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    stage: Literal["first_build", "rebuild", "other"]
+    evidence: tuple[EventTimeEvidence, EventTimeEvidence]
+    choice: Literal["first", "second", "unknown"]
+    year: str | None = Field(default=None, pattern=r"^[1-9][0-9]{3}$")
+
+    @model_validator(mode="after")
+    def review_shape(self) -> Self:
+        if self.evidence[0].revision_id == self.evidence[1].revision_id:
+            raise ValueError("Compare two distinct current research revisions")
+        if (self.choice == "unknown") != (self.year is None):
+            raise ValueError("A dated choice requires an explicit four-digit year")
+        return self
+
+
 class EventBody(ResearchBodyBase):
     description: str = Field(min_length=1, max_length=20_000)
     time: TimePoint | None = None
     related_person_ids: list[UUID] = Field(default_factory=list, max_length=100)
     related_place_ids: list[UUID] = Field(default_factory=list, max_length=100)
+    time_review: EventTimeReview | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 class TimelineItem(BaseModel):
@@ -81,7 +110,9 @@ _BODIES: dict[str, type[ResearchBodyBase]] = {
 }
 
 
-def validate_body(kind: str, raw: object) -> dict[str, object]:
+def validate_body(
+    kind: str, raw: object, *, allow_time_review: bool = False,
+) -> dict[str, object]:
     """Validate one typed body and return its canonical JSON object."""
     if kind not in RESEARCH_KINDS:
         raise ValidationAppError("Unknown research kind")
@@ -93,7 +124,23 @@ def validate_body(kind: str, raw: object) -> dict[str, object]:
             "Research body does not match its kind",
             details={"code": "RESEARCH_BODY_INVALID", "errors": exc.errors(include_url=False)},
         ) from exc
+    if isinstance(parsed, EventBody) and parsed.time_review is not None and not allow_time_review:
+        raise ValidationAppError(
+            "年代判断只能由用户在版本对照中保存",
+            details={"code": "RESEARCH_TIME_REVIEW_USER_REQUIRED"},
+        )
     return parsed.model_dump(mode="json")
+
+
+def research_text_projection(body: dict[str, object]) -> dict[str, object]:
+    """Keep private comparison IDs out of both research text inputs and the search index."""
+    result = {key: value for key, value in body.items() if key != "time_review"}
+    if isinstance(review := body.get("time_review"), dict):
+        result["time_review"] = {
+            "stage": review.get("stage"),
+            "status": "unknown" if review.get("choice") == "unknown" else "user_selected_year",
+        }
+    return result
 
 
 def content_hash(body: dict[str, object]) -> str:

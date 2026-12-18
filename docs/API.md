@@ -943,6 +943,12 @@ I4-02已实施研究结果与用户决定（迁移0110）：`GET/POST /projects/
 `request_key`回执、`expected_version`+`base_revision_id` CAS、`origin=accept|restore`新增修订而非改写历史；
 错误码`RESEARCH_REQUEST_KEY_REUSED`/`RESEARCH_STALE_VERSION`/`RESEARCH_STALE_BASE`/
 `RESEARCH_RESULT_ARCHIVED`/`RESEARCH_CANDIDATE_ALREADY_APPLIED`。
+事件正文可在 `POST …/{r}/revisions` 的人工修正中带 `time_review={stage,evidence:[{revision_id,citation_id},{revision_id,citation_id}],choice,year}`。
+两个引文必须来自本项目不同、可读的原件版本及当前事件研究修订，第一项必须是本次修订的原版本；旧版本变动需重新对照。
+用户先判定两条说法为同一事件阶段（`first_build|rebuild|other`），不同或未明身份、初建与复建不合并。
+`choice=first|second` 只接受所选引文实际写出的四位年份；`unknown` 不填写年份。其他纪年、模糊时间保留原引文，不换算。
+服务验证后在现有修订写入人工判断并保留两条固定引文；再分析不能写人工判断。私有对照身份不进入知识公开正文或模型输入。
+
 已保存的文件修订可通过 `analysis-preview` 核对来源与目的地，再显式创建 `analyses`；研究检索只返回当前项目可读的修订。
 
 I4-02b已实施分析预览：`POST /projects/{p}/file-revisions/{r}/analysis-preview`

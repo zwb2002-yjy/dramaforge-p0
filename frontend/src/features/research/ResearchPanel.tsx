@@ -46,6 +46,7 @@ import {
 import { bodyFromText, correctedBody, bodyText } from "./body";
 
 import { RevisionDetails } from "./ResearchContent";
+import { EventTimeComparison } from "./EventTimeComparison";
 import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
 import { KnowledgeReferencePicker } from "../knowledge/KnowledgeReferencePicker";
 import {
@@ -453,6 +454,20 @@ export function ResearchPanel({
                 ]}
               />
               <RevisionDetails projectId={projectId} revision={currentRevision.data} />
+              {selected.kind === "event" && !selected.archived_at && (
+                <EventTimeComparison
+                  key={currentRevision.data.id}
+                  projectId={projectId}
+                  selected={selected}
+                  current={currentRevision.data}
+                  entries={results.data?.items ?? []}
+                  hasUnsavedCorrection={Boolean(correction.trim())}
+                  onSaved={() => {
+                    setNotice("已保留两条原文，并保存用户的年代判断。");
+                    refresh();
+                  }}
+                />
+              )}
               {attachToDirector &&
                 selected.current_revision_id === currentRevision.data.id &&
                 currentRevision.data.content_hash &&
@@ -485,6 +500,7 @@ export function ResearchPanel({
                   const body = { ...revision.body };
                   delete body.related_person_ids;
                   delete body.related_place_ids;
+                  delete body.time_review;
                   setPublication({
                     workspaceId,
                     kind: selected.kind as ResearchKind,

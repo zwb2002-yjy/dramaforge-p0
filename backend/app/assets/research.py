@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
@@ -23,7 +24,14 @@ from app.assets.domain_events import emit
 from app.assets.library_index import index_research_revision, lexical_match
 from app.assets.library_models import LibrarySearchChunk
 from app.assets.models import ProjectFile, ProjectFileRevision
-from app.assets.research_bodies import claim_keys, content_hash, validate_body
+from app.assets.research_bodies import (
+    MAX_CITATIONS,
+    EventTimeReview,
+    TimePoint,
+    claim_keys,
+    content_hash,
+    validate_body,
+)
 from app.assets.research_models import (
     RESEARCH_KINDS,
     RESEARCH_VERIFICATIONS,
@@ -410,6 +418,91 @@ class ResearchService:
         )
         return self._receipt(result, revision)
 
+    async def _time_review(
+        self,
+        base: ResearchResultRevision,
+        body: dict[str, object],
+        citations: list[CitationInput],
+        verification: str,
+    ) -> list[CitationInput]:
+        """Apply a human date choice using exact, current project evidence."""
+        previous = base.body.get("time_review")
+        review = body.get("time_review", previous)
+        if review is None:
+            return citations
+        selected = EventTimeReview.model_validate(review)
+        body["time_review"] = selected.model_dump(mode="json")
+        body["time"] = (
+            TimePoint(precision="year", start=selected.year).model_dump(mode="json")
+            if selected.year is not None else None
+        )
+        if verification != "user_asserted":
+            raise ValidationAppError(
+                "年代判断必须明确记录为人工确认",
+                details={"code": "RESEARCH_TIME_REVIEW_USER_REQUIRED"},
+            )
+        if review == previous:
+            # A prose correction keeps the already accepted review and its evidence intact.
+            fixed = [
+                CitationInput(
+                    row.source_fragment_id, row.file_revision_id, row.claim_key,
+                    row.locator_override, row.quoted_text,
+                ) for row in await self.list_citations(base.id) if row.claim_key == "time"
+            ]
+        else:
+            if selected.evidence[0].revision_id != base.id:
+                raise ResearchConflictError(
+                    "RESEARCH_TIME_REVIEW_STALE", "对照的原研究版本已变化，请重新对照"
+                )
+            fixed = []
+            for evidence in selected.evidence:
+                revision = await self._revision(evidence.revision_id)
+                result = await self._result(revision.result_id)
+                if (
+                    result.kind != "event" or result.archived_at is not None
+                    or result.current_revision_id != revision.id
+                ):
+                    raise ResearchConflictError(
+                        "RESEARCH_TIME_REVIEW_STALE", "对照条目的当前版本已变化，请重新对照"
+                    )
+                view = next((
+                    row for row in await self.citation_views(revision.id)
+                    if row.citation.id == evidence.citation_id and row.source_available
+                ), None)
+                if view is None:
+                    raise ValidationAppError(
+                        "请选择该版本实际可读的原件引文",
+                        details={"code": "RESEARCH_TIME_EVIDENCE_UNAVAILABLE"},
+                    )
+                quote = view.citation.quoted_text or view.fragment.text_content
+                picked = evidence == selected.evidence[0 if selected.choice == "first" else 1]
+                if picked and selected.year and not re.search(
+                    rf"(?<![0-9]){selected.year}(?![0-9])", quote,
+                ):
+                    raise ValidationAppError(
+                        "所选引文没有写出该年份，不能据此填写",
+                        details={"code": "RESEARCH_TIME_YEAR_NOT_CITED"},
+                    )
+                fixed.append(CitationInput(
+                    view.fragment.id, view.citation.file_revision_id, "time",
+                    view.location_override()[0], view.citation.quoted_text,
+                ))
+            if fixed[0].file_revision_id == fixed[1].file_revision_id:
+                raise ValidationAppError(
+                    "请选用来自不同原件版本的两条引文",
+                    details={"code": "RESEARCH_TIME_EVIDENCE_DUPLICATE"},
+                )
+        merged = {(cite.claim_key, cite.source_fragment_id): cite for cite in citations}
+        if len(merged) != len(citations):
+            raise ValidationAppError(
+                "同一主张重复引用了同一片段",
+                details={"code": "RESEARCH_CITATION_DUPLICATE"},
+            )
+        merged.update({(cite.claim_key, cite.source_fragment_id): cite for cite in fixed})
+        if len(merged) > MAX_CITATIONS:
+            raise ValidationAppError("引用数超过上限")
+        return list(merged.values())
+
     async def append_revision(
         self,
         result_id: UUID,
@@ -428,7 +521,7 @@ class ResearchService:
         await self._authorize()
         await self._lock_project()
         result = await self._result(result_id, lock=True)
-        canonical = validate_body(result.kind, body)
+        canonical = validate_body(result.kind, body, allow_time_review=True)
         request_hash = _request_hash(
             ["append", str(result_id), expected_version, str(base_revision_id),
              canonical, verification, _citation_payload(citations)]
@@ -440,6 +533,11 @@ class ResearchService:
         if result.current_revision_id != base_revision_id:
             raise ResearchConflictError(
                 "RESEARCH_STALE_BASE", "The base revision is no longer current"
+            )
+        if result.kind == "event" and result.current_revision_id is not None:
+            citations = await self._time_review(
+                await self._revision(result.current_revision_id), canonical, citations,
+                verification,
             )
         revision = ResearchResultRevision(
             project_id=self.project_id,

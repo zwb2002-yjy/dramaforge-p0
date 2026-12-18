@@ -82,10 +82,29 @@ export function RevisionDetails({
   projectId: string;
   revision: ResearchRevisionRead;
 }) {
+  const { time_review: privateReview, ...content } = revision.body;
+  const review =
+    typeof privateReview === "object" && privateReview !== null
+      ? (privateReview as { stage?: string; choice?: string; year?: string })
+      : null;
+  const phase = { first_build: "初建", rebuild: "复建", other: "其他明确事件" }[
+    review?.stage as "first_build" | "rebuild" | "other"
+  ];
   return (
     <>
       <p>{checks[revision.verification] ?? revision.verification}</p>
-      <ContentFields value={revision.body} />
+      <p>
+        {revision.origin === "model"
+          ? "机器提取，未替代人工判断。"
+          : "研究正文与下方原文引文分列。"}
+      </p>
+      {review && (
+        <p>
+          {phase} ·{" "}
+          {review.choice === "unknown" ? "人工判断：年份未知" : `人工选择：${review.year} 年`}
+        </p>
+      )}
+      <ContentFields value={content} />
       {revision.citations.length ? (
         <ul aria-label="引用来源">
           {revision.citations.map((citation) => (
