@@ -1129,6 +1129,10 @@ for (const continueAfterApply of [false, true]) {
     await goalsList.getByRole("button", { name: "继续讨论这个目标" }).click();
     const goals = panel.getByRole("region", { name: "本次制作方案与进度" });
     await draft.fill("核对第二集字幕的文化用语");
+    await page.reload();
+    await expect(draft).toHaveValue("核对第二集字幕的文化用语");
+    await expect(panel.getByText("继续讨论 · 两集水巷灯会")).toBeVisible();
+    expect(state.writes).toEqual(["pause"]);
     await panel.getByTestId("director-agent-send").click();
     await expect(draft).toHaveValue("");
     expect(state.messages[0]).toMatchObject({
@@ -1210,10 +1214,17 @@ for (const continueAfterApply of [false, true]) {
       "accepted",
       ...(!continueAfterApply ? ["resume"] : []),
     ]);
+    await draft.fill("这份尚未发出的目标草稿");
     await goals.getByRole("button", { name: "取消目标" }).click();
     await cancel.getByRole("button", { name: "确认取消目标" }).click();
     await expect(goals.getByText("已取消", { exact: true })).toBeVisible();
-    await expect(panel.getByText("这项持续目标已结束，可以继续项目对话。")).toBeVisible();
+    await expect(
+      panel.getByText("这项制作目标已结束。草稿已保留，退出目标讨论后可以继续。"),
+    ).toBeVisible();
+    await expect(panel.getByTestId("director-agent-send")).toBeDisabled();
+    await expect(draft).toHaveValue("这份尚未发出的目标草稿");
+    await panel.getByRole("button", { name: "退出目标讨论", exact: true }).click();
+    await expect(draft).toHaveValue("这份尚未发出的目标草稿");
     await draft.fill("另讨论展览导语");
     await panel.getByTestId("director-agent-send").click();
     await expect.poll(() => state.messages.length).toBe(4);

@@ -151,6 +151,14 @@ function readDeliveryDraft(key: string | null): GoalDeliveryRevision | null {
   }
 }
 
+function readGoalDraftId(key: string | null): string | null {
+  try {
+    return key ? sessionStorage.getItem(key) || null : null;
+  } catch {
+    return null;
+  }
+}
+
 function readPendingMessage(key: string): ConversationInput | null {
   try {
     return JSON.parse(sessionStorage.getItem(`${key}:body`) ?? "null") as ConversationInput | null;
@@ -499,22 +507,57 @@ function ProjectDiscussion({
   useEffect(() => {
     if (goalFocus) setGoalsOpen(false);
   }, [goalFocus]);
-  const [goalDiscussion, setGoalDiscussion] = useState<{
-    projectId: string;
-    target: GoalDiscussion;
-  } | null>(null);
-  const selectedGoal = goalDiscussion?.projectId === projectId ? goalDiscussion.target : null;
-  const currentGoalRead = useDeliveryGoal(projectId, selectedGoal?.id, workspaceMatches);
-  const goalFinished = Boolean(
-    currentGoalRead.data &&
-    ["succeeded", "failed", "cancelled"].includes(currentGoalRead.data.status),
+  // Keep the user's explicit discussion target alongside the existing scoped draft.
+  // Only the opaque ID survives reload; the current server read grants no new authority.
+  const goalDraftKey = draftKey ? draftKey + ".goal-discussion" : null;
+  const restoredGoalId = useMemo(() => readGoalDraftId(goalDraftKey), [goalDraftKey]);
+  const [goalDraft, setGoalDraft] = useState<{ key: string | null; id: string | null } | null>(
+    null,
   );
-  const currentGoal = goalFinished || selectedReview ? null : selectedGoal;
-  const currentGoalReady =
-    currentGoalRead.data &&
-    currentGoalRead.data.id === currentGoal?.id &&
-    ["planning", "waiting", "running", "paused"].includes(currentGoalRead.data.status) &&
-    currentGoalRead.data.source_thread_id === threadId;
+  const selectedGoalId = !workspaceMatches
+    ? null
+    : goalDraft?.key === goalDraftKey
+      ? goalDraft.id
+      : restoredGoalId;
+  function selectGoalDiscussion(id: string | null) {
+    setGoalDraft({ key: goalDraftKey, id });
+    if (!goalDraftKey) return;
+    try {
+      if (id) sessionStorage.setItem(goalDraftKey, id);
+      else sessionStorage.removeItem(goalDraftKey);
+    } catch {
+      // An unavailable storage backend must not invalidate this live selection.
+    }
+  }
+  const goalIdForRead =
+    selectedGoalId && /^[a-z0-9_-]{1,128}$/i.test(selectedGoalId) ? selectedGoalId : null;
+  const currentGoalRead = useDeliveryGoal(projectId, goalIdForRead, workspaceMatches);
+  const currentGoalId = selectedReview ? null : selectedGoalId;
+  const currentGoal =
+    currentGoalRead.isSuccess &&
+    currentGoalRead.data?.id === currentGoalId &&
+    currentGoalRead.data.project_id === projectId &&
+    threadId &&
+    currentGoalRead.data.source_thread_id === threadId
+      ? currentGoalRead.data
+      : null;
+  const goalFinished = Boolean(
+    currentGoal && ["succeeded", "failed", "cancelled"].includes(currentGoal.status),
+  );
+  const goalReadPending = Boolean(
+    goalIdForRead &&
+    (currentGoalRead.isPending || currentGoalRead.isFetching || discovery.isPending),
+  );
+  const goalReadError = currentGoalRead.isError || discovery.isError;
+  const currentGoalReady = Boolean(
+    currentGoal &&
+    !goalReadPending &&
+    !goalReadError &&
+    (currentGoal.desired_state === "pause"
+      ? currentGoal.status === "paused"
+      : currentGoal.desired_state === "run" &&
+        ["planning", "waiting", "running"].includes(currentGoal.status)),
+  );
   const target =
     selectedReview && selectedReview.parts[0]
       ? {
@@ -527,7 +570,7 @@ function ProjectDiscussion({
           expected_versions: { [`shot:${selectedReview.shotId}`]: selectedReview.shotVersion },
         }
       : discussionTarget(subject, media);
-  const scopeKey = JSON.stringify([draftKey, target, currentGoal?.id, deliveredRevision?.base]);
+  const scopeKey = JSON.stringify([draftKey, target, currentGoalId, deliveredRevision?.base]);
   const [memoryChoice, setMemoryChoice] = useState<{
     key: string;
     scope: NonNullable<ConversationInput["memory_scope"]>;
@@ -741,7 +784,8 @@ function ProjectDiscussion({
     ? null
     : (observedTurn?.master_run_id ?? observed?.output_snapshot?.master_run_id);
   const visibleGoalId =
-    focusedGoal?.goalId ?? selectedGoal?.id ?? (typeof rawGoalId === "string" ? rawGoalId : null);
+    focusedGoal?.goalId ??
+    (selectedGoalId ? goalIdForRead : typeof rawGoalId === "string" ? rawGoalId : null);
   const shotProposalIds = Array.isArray(rawProposalIds)
     ? rawProposalIds.filter((id): id is string => typeof id === "string")
     : [];
@@ -758,7 +802,7 @@ function ProjectDiscussion({
       setError("无法核对这版成片所在的项目对话，请重新选择。");
       return;
     }
-    setGoalDiscussion(null);
+    selectGoalDiscussion(null);
     setDeliveredRevision(target);
     setGoalsOpen(false);
     setError(null);
@@ -766,14 +810,14 @@ function ProjectDiscussion({
   }
 
   function beginGoalDiscussion(target: GoalDiscussion, episodeNumber?: number) {
-    if (deliveredRevision && (awaitingReply || submitLock.current)) return;
+    if (!composerReady || (deliveredRevision && (awaitingReply || submitLock.current))) return;
     if (target.source_thread_id !== threadId) {
       setError("当前对话无法继续此目标，请刷新后重新选择。");
       return;
     }
     setDeliveredRevision(null);
     setDismissedGoalFocus(goalFocus ?? null);
-    setGoalDiscussion({ projectId, target });
+    selectGoalDiscussion(target.id);
     setGoalsOpen(false);
     setError(null);
     if (episodeNumber !== undefined) {
@@ -992,20 +1036,9 @@ function ProjectDiscussion({
         return;
       }
       if (input.memory_scope) setMemoryChoice(null);
-      if (accepted.master_run_id) {
+      if (input.intent === "create_goal" && accepted.master_run_id && !selectedGoalId) {
         setDismissedGoalFocus(goalFocus ?? null);
-        const goalId = accepted.master_run_id;
-        setGoalDiscussion((current) => ({
-          projectId,
-          target:
-            current?.projectId === projectId && current.target.id === goalId
-              ? current.target
-              : {
-                  id: goalId,
-                  source_thread_id: accepted.thread_id,
-                  goal: input.content,
-                },
-        }));
+        selectGoalDiscussion(accepted.master_run_id);
       }
       if (
         input.delivered_film_base &&
@@ -1070,15 +1103,6 @@ function ProjectDiscussion({
         ? send.data
         : null;
   const predecessorTurnId = acceptedPending?.turn_id ?? (awaitingReply ? observed?.id : null);
-  const canReviseGoal = Boolean(
-    !pendingAnswer &&
-    currentGoalReady &&
-    currentGoalRead.data &&
-    !currentGoalRead.isFetching &&
-    (currentGoalRead.data.current_plan_id
-      ? currentGoalRead.data.available_actions?.includes("replan")
-      : currentGoalRead.data.status === "planning" && currentGoalRead.data.desired_state === "run"),
-  );
   const turnSummary = pendingRequest
     ? receiptMismatch
       ? undefined
@@ -1087,6 +1111,19 @@ function ProjectDiscussion({
   const activeTurn = turnSummary ?? (pendingRequest ? null : observed);
   const activityTurnId =
     activeTurn && ("turn_id" in activeTurn ? activeTurn.turn_id : activeTurn.id);
+  const activeTurnGoalId = turnSummary?.master_run_id ?? acceptedPending?.master_run_id;
+  const goalTurnMismatch = Boolean(
+    currentGoalId && awaitingReply && activeTurnGoalId !== currentGoalId,
+  );
+  const canReviseGoal = Boolean(
+    !pendingAnswer &&
+    !goalTurnMismatch &&
+    currentGoalReady &&
+    currentGoal &&
+    (currentGoal.current_plan_id
+      ? currentGoal.available_actions?.includes("replan")
+      : currentGoal.status === "planning" && currentGoal.desired_state === "run"),
+  );
   const canInterject = Boolean(
     activityTurnId &&
     workspaceId &&
@@ -1094,9 +1131,10 @@ function ProjectDiscussion({
     workspaceMatches &&
     userId &&
     !submitting &&
+    (!currentGoalId || (currentGoalReady && !goalTurnMismatch)) &&
     (activeTurn?.status === "queued" || activeTurn?.status === "thinking"),
   );
-  const interjectionScope = `${userId}:${workspaceId}:${projectId}:${threadId}:${activityTurnId}`;
+  const interjectionScope = `${userId}:${workspaceId}:${projectId}:${threadId}:${activityTurnId}:${currentGoalId}`;
   const lastInterjection = useRef<{ scope: string; content: string; key: string } | null>(null);
   const interject = useMutation({
     retry: false,
@@ -1220,7 +1258,7 @@ function ProjectDiscussion({
   ];
   const planReady = Boolean(
     turnSummary?.plan_id ||
-    currentGoalRead.data?.current_plan_id ||
+    currentGoal?.current_plan_id ||
     (visibleGoalId && visibleGoalId === readyPlanGoalId) ||
     visibleProposalIds.length,
   );
@@ -1498,7 +1536,7 @@ function ProjectDiscussion({
       action ??
       (delivery
         ? "create_goal"
-        : currentGoal
+        : currentGoalId
           ? "continue_goal"
           : continuing && !knowledge
             ? "create_goal"
@@ -1524,9 +1562,9 @@ function ProjectDiscussion({
           purpose: "discussion" as const,
         }),
       ...(intent === "revise_goal" &&
-        currentGoalRead.data && {
-          master_run_id: currentGoalRead.data.id,
-          expected_run_revision: currentGoalRead.data.revision,
+        currentGoal && {
+          master_run_id: currentGoal.id,
+          expected_run_revision: currentGoal.revision,
           ...(predecessorTurnId && { predecessor_turn_id: predecessorTurnId }),
         }),
       ...(research && { research_ref: research.research_ref }),
@@ -2292,9 +2330,7 @@ function ProjectDiscussion({
                 saving={updatePersonalSkill.isPending}
                 onSave={(id) => updatePersonalSkill.mutate(id)}
                 promotingId={
-                  updateMemoryPromotion.isPending
-                    ? updateMemoryPromotion.variables?.itemId
-                    : null
+                  updateMemoryPromotion.isPending ? updateMemoryPromotion.variables?.itemId : null
                 }
                 onPromote={(id) => updateMemoryPromotion.mutate({ action: "promote", itemId: id })}
                 onWithdraw={(id) =>
@@ -2303,7 +2339,7 @@ function ProjectDiscussion({
                 canPrepare={Boolean(
                   composerReady &&
                   !question.trim() &&
-                  !currentGoal &&
+                  !currentGoalId &&
                   !deliveredRevision &&
                   !awaitingReply &&
                   !send.isPending &&
@@ -2434,23 +2470,48 @@ function ProjectDiscussion({
               当前讨论 · {subject.label}
             </p>
           )}
-          {currentGoal && (
+          {currentGoalId && (
             <div className="df-section-actions">
-              <span>继续讨论 · {currentGoalRead.data?.goal ?? currentGoal.goal}</span>
-              {currentGoalRead.isFetching && <span role="status">正在读取目标状态…</span>}
-              {currentGoalRead.isError && (
-                <Button type="button" onClick={() => void currentGoalRead.refetch()}>
+              <span>{currentGoal ? "继续讨论 · " + currentGoal.goal : "上次选择的制作目标"}</span>
+              <span role="status">
+                {goalReadError
+                  ? "暂时无法读取原目标，草稿已保留。"
+                  : goalReadPending
+                    ? "正在核对原目标，草稿已保留。"
+                    : !currentGoal
+                      ? "无法核对原目标所在的项目对话，草稿已保留。"
+                      : goalFinished
+                        ? "这项制作目标已结束。草稿已保留，退出目标讨论后可以继续。"
+                        : !currentGoalReady
+                          ? "此目标当前无法续聊，草稿已保留。"
+                          : goalTurnMismatch
+                            ? "导演正在处理另一轮消息，结束后可继续发送这份目标草稿。"
+                            : currentGoal.status === "paused"
+                              ? "制作已暂停，继续讨论不会恢复执行。"
+                              : null}
+              </span>
+              {goalReadError && (
+                <Button
+                  type="button"
+                  onClick={() => {
+                    if (goalIdForRead) void currentGoalRead.refetch();
+                    if (!threadId) void discovery.refetch();
+                  }}
+                >
                   重新读取目标
                 </Button>
               )}
-              {currentGoalRead.data && !currentGoalReady && <span>此目标当前无法续聊。</span>}
-              {currentGoalRead.data?.status === "paused" && (
-                <span>制作已暂停，继续讨论不会恢复执行。</span>
-              )}
-              <Button onClick={() => setGoalDiscussion(null)}>退出目标讨论</Button>
+              <Button
+                onClick={() => {
+                  selectGoalDiscussion(null);
+                  setError(null);
+                  composerInput.current?.focus();
+                }}
+              >
+                退出目标讨论
+              </Button>
             </div>
           )}
-          {goalFinished && <p role="status">这项持续目标已结束，可以继续项目对话。</p>}
           {deliveredRevision && (
             <div className="df-section-actions" aria-label="已交付修改依据" role="group">
               <span>
@@ -2471,7 +2532,7 @@ function ProjectDiscussion({
               创作参考的讨论对象或附件已变化。请返回原对象并移除新附件，或清空草稿后重新起草。
             </p>
           )}
-          {!currentGoal &&
+          {!currentGoalId &&
             !deliveredRevision &&
             !selectedReview &&
             !preparedTarget &&
@@ -2493,7 +2554,7 @@ function ProjectDiscussion({
             <div ref={composer.setActionHost} className="df-section-actions" />
           )}
           {(!knowledge || deliveredRevision) &&
-            !currentGoal &&
+            !currentGoalId &&
             !selectedReview &&
             !preparedTarget && (
               <Button
@@ -2543,9 +2604,7 @@ function ProjectDiscussion({
               disabled={!question.trim() || send.isPending || shotDirty || scopePending}
               onClick={() => submitMessage(undefined, false, "revise_goal")}
             >
-              {currentGoalRead.data?.current_plan_id
-                ? "按这条要求调整制作方案"
-                : "按这条要求继续制定方案"}
+              {currentGoal?.current_plan_id ? "按这条要求调整制作方案" : "按这条要求继续制定方案"}
             </Button>
           )}
         </div>
@@ -2606,7 +2665,7 @@ function ProjectDiscussion({
               shotDirty ||
               scopePending ||
               movedReference ||
-              (currentGoal != null && !currentGoalReady) ||
+              (currentGoalId != null && !currentGoalReady) ||
               awaitingReply
             }
           >
