@@ -495,7 +495,9 @@ async def _apply_story_updates(
             image = after.image_prompt if after.image_prompt != previous.image_prompt else None
             video = after.video_prompt if after.video_prompt != previous.video_prompt else None
             if image is not None or video is not None:
-                await ShotDesignService(session).update_shot_design(
+                await ShotDesignService(
+                    session, save_effects_factory=DirectorTurnService,
+                ).update_shot_design(
                     project_id=project.id, shot_id=update.before.entity_id, actor=actor,
                     expected_version=current_state.member.version,
                     image_prompt=image, video_prompt=video,

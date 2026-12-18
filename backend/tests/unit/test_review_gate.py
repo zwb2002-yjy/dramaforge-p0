@@ -26,6 +26,7 @@ from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunP
 from app.director.master_runs import MasterRunService
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
 from app.director.turn_models import DirectorTurn
+from app.director.turn_service import DirectorTurnService
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.film_port import FilmProduction, require_film_first_frame
 from app.production.final_film import _assert_planned_formal_selections
@@ -427,7 +428,9 @@ async def test_planned_selection_refuses_fenced_or_rejected_candidate(
         decision = await fixture.decide(session, "rejected")
         assert decision.artifact_id == fixture.artifact.id
     elif condition == "shot_changed":
-        await ShotDesignService(session).update_shot_design(
+        await ShotDesignService(
+            session, save_effects_factory=DirectorTurnService,
+        ).update_shot_design(
             project_id=fixture.project.id, shot_id=fixture.shot.id, actor=fixture.actor,
             expected_version=fixture.shot.version, image_prompt="A moves toward the door",
         )

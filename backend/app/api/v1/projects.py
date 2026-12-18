@@ -44,6 +44,7 @@ from app.contracts.domain_events import FormalSelected, ProjectChanged
 from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
 from app.director.assistant_models import DirectorMessage, DirectorThread
 from app.director.turn_models import DirectorTurn
+from app.director.turn_service import DirectorTurnService
 from app.execution.models import NodeRun
 from app.production.application.commands import (
     ProductionCommands,
@@ -367,7 +368,9 @@ async def update_shot_design(
     session: SessionDep,
     _csrf: CsrfDep,
 ) -> ShotDesignRead:
-    shot = await ShotDesignService(session).update_shot_design(
+    shot = await ShotDesignService(
+        session, save_effects_factory=DirectorTurnService,
+    ).update_shot_design(
         project_id=project_id,
         shot_id=shot_id,
         actor=user,

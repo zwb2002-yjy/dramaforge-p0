@@ -50,6 +50,7 @@ from app.director.planned_dispatch import require_planned_execution
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
 from app.director.turn_models import DirectorTurn
+from app.director.turn_service import DirectorTurnService
 from app.events.models import EventLog
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.execution.product_path import claim_media_node_run
@@ -1180,7 +1181,9 @@ async def test_complete_film_serial_story_receipt_unlocks_both_episode_instances
     assert [event.aggregate_id for event in starts] == [node.id]
     await require_planned_node_run(session, node)
     shot_id = first_story["shot_slots"]["1:1"]
-    await ShotDesignService(session).update_shot_design(
+    await ShotDesignService(
+        session, save_effects_factory=DirectorTurnService,
+    ).update_shot_design(
         project_id=project.id, shot_id=UUID(shot_id), actor=user,
         expected_version=first_story["shot_versions"][shot_id], image_prompt="灯笼改用侧光",
     )
