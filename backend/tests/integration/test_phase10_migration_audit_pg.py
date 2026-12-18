@@ -21,6 +21,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.models import (
     Asset,
@@ -31,17 +32,16 @@ from app.assets.models import (
     ScriptDocument,
     Shot,
 )
-from app.assets.scene_service import SceneSummaryService
 from app.assets.script_import import import_script
 from app.delivery.models import Export, ExportItem
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.formal_selection import require_formal_keyframe, set_formal_video
 from app.production.models import GraphVersion, ProductionGraph, definition_hash
 from app.production.trace import build_execution_trace
-from app.shared.db import set_rls_context
 from app.shared.errors import ValidationAppError
 from app.shared.security import hash_password
 from app.workbench.scene_service import SceneWorkspaceService, ShotWorkbenchService
+from app.workbench.scene_summary import SceneSummaryService
 from pg_support import available, database_url
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -102,7 +102,7 @@ async def _seed_historical_project(session: AsyncSession, suffix: str) -> dict[s
     workspace = Workspace(owner_user_id=user.id, name=f"P10 migration {suffix}")
     session.add(workspace)
     await session.flush()
-    await set_rls_context(session, user_id=user.id, workspace_id=workspace.id)
+    await select_access_scope(session, user_id=user.id, workspace_id=workspace.id)
     project = Project(
         workspace_id=workspace.id,
         name=f"Historical project {suffix}",
@@ -111,7 +111,7 @@ async def _seed_historical_project(session: AsyncSession, suffix: str) -> dict[s
     )
     session.add(project)
     await session.flush()
-    await set_rls_context(
+    await select_access_scope(
         session,
         user_id=user.id,
         workspace_id=workspace.id,
@@ -304,7 +304,7 @@ async def test_historical_project_readable_by_new_workbench_pg(pg_session: Async
     seed = await _seed_historical_project(pg_session, suffix)
     project = seed["project"]
     actor = seed["user"]
-    await set_rls_context(
+    await select_access_scope(
         pg_session,
         user_id=actor.id,
         workspace_id=seed["workspace"].id,
@@ -352,9 +352,7 @@ async def test_historical_project_readable_by_new_workbench_pg(pg_session: Async
     assert canonical.asset_version_id == seed["lead_version_id"]
 
     # node run + provider operation + artifact via build_execution_trace
-    trace = await build_execution_trace(
-        pg_session, project_id=project.id, run_id=seed["run_id"]
-    )
+    trace = await build_execution_trace(pg_session, project_id=project.id, run_id=seed["run_id"])
     assert trace.model_binding["resolved_model_id"] == f"agnes/{suffix}"
     assert trace.actual_provider == "agnes"
     assert trace.actual_model == f"agnes/{suffix}"
@@ -366,8 +364,10 @@ async def test_historical_project_readable_by_new_workbench_pg(pg_session: Async
     export = await pg_session.get(Export, seed["export_id"])
     assert export is not None and export.status == "completed"
     items = (
-        await pg_session.execute(select(ExportItem).where(ExportItem.export_id == export.id))
-    ).scalars().all()
+        (await pg_session.execute(select(ExportItem).where(ExportItem.export_id == export.id)))
+        .scalars()
+        .all()
+    )
     assert len(items) == 1
 
 
@@ -378,7 +378,7 @@ async def test_no_guess_backfill_formal_results_stay_null_pg(pg_session: AsyncSe
     seed = await _seed_historical_project(pg_session, suffix)
     project = seed["project"]
     actor = seed["user"]
-    await set_rls_context(
+    await select_access_scope(
         pg_session,
         user_id=actor.id,
         workspace_id=seed["workspace"].id,
@@ -409,6 +409,14 @@ async def test_no_guess_backfill_formal_results_stay_null_pg(pg_session: AsyncSe
     # explicit formal selection is the only way to set it
     artifact = await pg_session.get(Artifact, seed["artifact_id"])
     assert artifact is not None
+    with pytest.raises(ValidationAppError) as blocked:
+        await set_formal_video(
+            pg_session, project_id=project.id, shot_id=shot.id, artifact_id=artifact.id
+        )
+    assert blocked.value.details["code"] == "REVIEW_APPROVAL_REQUIRED"
+    from tests.formal_fixture import approve_candidate
+
+    await approve_candidate(pg_session, shot=shot, artifact=artifact, actor_id=actor.id, video=True)
     await set_formal_video(
         pg_session, project_id=project.id, shot_id=shot.id, artifact_id=artifact.id
     )

@@ -14,21 +14,21 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.execution.models import GraphNode, NodeRun
 from app.production.models import GraphVersion, ProductionGraph, definition_hash
 from app.providers.capabilities import Capability
+from app.providers.catalog_loader import hash_manifest
 from app.providers.catalog_models import ModelCatalogEntry
-from app.providers.catalog_seed_data import SEED_MANIFESTS, hash_manifest
-from app.providers.model_profiles.orm import ProductionModelProfile
-from app.providers.model_profiles.slots import ModelSlot
 from app.providers.model_resolution import ExecutionModelResolver
 from app.providers.models import ProviderConnection, ProviderModelBinding
 from app.security.models import EncryptedProviderCredential
-from app.shared.db import set_rls_context
 from pg_support import available, database_url
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from tests.fixtures.project_media import select_project_media
+from tests.unit.model_infra_fixture import unit_video_manifest
 
 
 def _postgres_is_available() -> bool:
@@ -53,17 +53,6 @@ async def pg_session() -> AsyncGenerator[AsyncSession, None]:
     await engine.dispose()
 
 
-def _profile_bindings(model_id: str) -> dict[str, object]:
-    return {
-        ModelSlot.VIDEO_SHOT.value: {
-            "slot": ModelSlot.VIDEO_SHOT.value,
-            "model_id": f"agnes/{model_id}",
-            "native_options": {"seed": 7},
-            "enabled": True,
-        }
-    }
-
-
 @pytest.mark.asyncio
 async def test_execution_model_resolution_round_trips_in_node_run_snapshot_pg(
     pg_session: AsyncSession,
@@ -80,7 +69,7 @@ async def test_execution_model_resolution_round_trips_in_node_run_snapshot_pg(
     workspace = Workspace(owner_user_id=user.id, name=f"Execution resolution {suffix}")
     pg_session.add(workspace)
     await pg_session.flush()
-    await set_rls_context(pg_session, user_id=user.id, workspace_id=workspace.id)
+    await select_access_scope(pg_session, user_id=user.id, workspace_id=workspace.id)
 
     project = Project(
         workspace_id=workspace.id,
@@ -90,14 +79,14 @@ async def test_execution_model_resolution_round_trips_in_node_run_snapshot_pg(
     )
     pg_session.add(project)
     await pg_session.flush()
-    await set_rls_context(
+    await select_access_scope(
         pg_session,
         user_id=user.id,
         workspace_id=workspace.id,
         project_id=project.id,
     )
 
-    manifest = next(item for item in SEED_MANIFESTS if item["model_id"] == "agnes-video-v2.0")
+    manifest = unit_video_manifest()
     model_id = f"execution-resolution-{suffix}"
     entry = ModelCatalogEntry(
         provider_type="agnes",
@@ -155,27 +144,19 @@ async def test_execution_model_resolution_round_trips_in_node_run_snapshot_pg(
         created_by=user.id,
         updated_by=user.id,
     )
-    profile = ProductionModelProfile(
-        workspace_id=workspace.id,
-        project_id=None,
-        name="Default video",
-        version=1,
-        is_default=True,
-        bindings=_profile_bindings(model_id),
-        created_by=user.id,
-        updated_by=user.id,
-    )
-    pg_session.add_all([binding, profile])
+    pg_session.add(binding)
     await pg_session.flush()
+    await select_project_media(pg_session, project.id, binding)
 
     resolution = await ExecutionModelResolver(pg_session).resolve(
         project=project,
-        slot=ModelSlot.VIDEO_SHOT,
         capability=Capability.VIDEO_IMAGE_TO_VIDEO,
         purpose="video",
         mode_id="explicit_binding",
     )
     assert resolution.status == "RESOLVED"
+    assert resolution.source == "project_profile"
+    assert resolution.native_options == {}
     snapshot = resolution.model_dump(mode="json")
     assert snapshot["provider_model_binding_id"] == str(binding.id)
     assert snapshot["provider_connection_id"] == str(connection.id)
@@ -228,4 +209,3 @@ async def test_execution_model_resolution_round_trips_in_node_run_snapshot_pg(
     )
     assert stored_snapshot is not None
     assert stored_snapshot["execution_model_resolution"] == snapshot
-

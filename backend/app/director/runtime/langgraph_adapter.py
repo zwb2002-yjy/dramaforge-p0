@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from importlib.metadata import version
 from typing import Any, Literal, TypedDict, cast
 from uuid import UUID
 
@@ -18,16 +17,22 @@ from app.contracts.director_runtime import (
     StopRequest,
 )
 from app.contracts.production_facts import ExecutionFact
+from app.director.runtime.checkpoint_refs import (
+    CheckpointRef,
+    checkpoint_problem,
+    reference_from_snapshot,
+)
 from app.director.runtime.ports import (
     DirectorRuntimeToolPort,
     RuntimeDecisionFact,
     RuntimeProposalFact,
     RuntimeResumeClaimPort,
 )
+from app.director.runtime.versions import WORKFLOW_V1, LangGraphState, engine_version
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
-STATE_SCHEMA_VERSION = "director-runtime-state-v1"
-ENGINE_VERSION = f"langgraph:{version('langgraph')}:{STATE_SCHEMA_VERSION}"
+STATE_SCHEMA_VERSION = WORKFLOW_V1
+ENGINE_VERSION = engine_version(STATE_SCHEMA_VERSION)
 
 
 class DirectorGraphState(TypedDict, total=False):
@@ -56,10 +61,16 @@ class DirectorGraphState(TypedDict, total=False):
 class LangGraphDirectorRuntime:
     """LangGraph owns position only; all domain truth comes from injected ports."""
 
-    def __init__(self, *, checkpointer: Any, tools: DirectorRuntimeToolPort,
-                 resume_claims: RuntimeResumeClaimPort) -> None:
+    def __init__(
+        self, *, checkpointer: Any, tools: DirectorRuntimeToolPort,
+        resume_claims: RuntimeResumeClaimPort, state_schema: LangGraphState = WORKFLOW_V1,
+        checkpoint_key: str | None = None,
+    ) -> None:
         self._tools = tools
         self._resume_claims = resume_claims
+        self._state_schema = state_schema
+        self._engine = engine_version(state_schema)
+        self._checkpoint_key = checkpoint_key
         builder = StateGraph(DirectorGraphState)
         builder.add_node("propose", self._propose)
         builder.add_node("await_decision", self._await_decision)
@@ -100,7 +111,7 @@ class LangGraphDirectorRuntime:
         self._graph = builder.compile(checkpointer=checkpointer)
 
     async def start(self, request: RuntimeInput) -> RuntimeView:
-        if request.engine_version != ENGINE_VERSION:
+        if request.engine_version != self._engine:
             raise ValidationAppError(
                 "Director runtime engine version is not supported",
                 details={"code": "DIRECTOR_ENGINE_VERSION_UNSUPPORTED"},
@@ -116,8 +127,8 @@ class LangGraphDirectorRuntime:
                 )
             return self._view(existing.values)
         initial: DirectorGraphState = {
-            "state_schema_version": STATE_SCHEMA_VERSION,
-            "engine_version": ENGINE_VERSION,
+            "state_schema_version": self._state_schema,
+            "engine_version": self._engine,
             "request": request.model_dump(mode="json"),
             "workspace_id": str(request.scope.workspace_id),
             "project_id": str(request.scope.project_id),
@@ -132,7 +143,7 @@ class LangGraphDirectorRuntime:
             "node_run_ids": [],
             "stopped": False,
         }
-        await self._graph.ainvoke(initial, config=config)
+        await self._graph.ainvoke(initial, config=config, durability="sync")
         return await self.read(scope=request.scope, turn_id=request.turn_id)
 
     async def resume(self, signal: ResumeSignal) -> RuntimeView:
@@ -158,7 +169,7 @@ class LangGraphDirectorRuntime:
             return await self.read(scope=signal.scope, turn_id=signal.turn_id)
         await self._graph.ainvoke(
             Command[Any](resume=signal.model_dump(mode="json")),
-            config=config,
+            config=config, durability="sync",
         )
         return await self.read(scope=signal.scope, turn_id=signal.turn_id)
 
@@ -188,12 +199,31 @@ class LangGraphDirectorRuntime:
         )
         return await self.read(scope=request.scope, turn_id=request.turn_id)
 
-    async def read(self, *, scope: RuntimeScope, turn_id: UUID) -> RuntimeView:
-        snapshot = await self._graph.aget_state(self._config(scope, turn_id))
+    async def read(
+        self, *, scope: RuntimeScope, turn_id: UUID, reference: CheckpointRef | None = None,
+    ) -> RuntimeView:
+        config = reference.config() if reference is not None else self._config(scope, turn_id)
+        snapshot = await self._graph.aget_state(config)
         if not snapshot.values:
             raise NotFoundError("Director runtime checkpoint not found")
         self._assert_scope(snapshot.values, scope, turn_id)
-        return self._view(snapshot.values)
+        view = self._view(snapshot.values)
+        if reference is not None and reference != reference_from_snapshot(
+            config=snapshot.config, values=snapshot.values, state=self._state_schema,
+            epoch=reference.lease_epoch, revision=view.revision,
+        ):
+            raise checkpoint_problem()
+        return view
+
+    async def candidate(
+        self, *, scope: RuntimeScope, turn_id: UUID, epoch: int,
+    ) -> CheckpointRef:
+        snapshot = await self._graph.aget_state(self._config(scope, turn_id))
+        self._assert_scope(snapshot.values, scope, turn_id)
+        return reference_from_snapshot(
+            config=snapshot.config, values=snapshot.values, state=self._state_schema,
+            epoch=epoch, revision=self._view(snapshot.values).revision,
+        )
 
     async def _propose(self, state: DirectorGraphState) -> DirectorGraphState:
         self._require_step(state)
@@ -373,16 +403,14 @@ class LangGraphDirectorRuntime:
                 details={"code": "DIRECTOR_RUNTIME_STEP_LIMIT"},
             )
 
-    @staticmethod
-    def _config(scope: RuntimeScope, turn_id: UUID) -> RunnableConfig:
+    def _config(self, scope: RuntimeScope, turn_id: UUID) -> RunnableConfig:
         return cast(RunnableConfig, {
             "configurable": {
-                "thread_id": f"dramaforge:{scope.project_id}:{turn_id}",
+                "thread_id": self._checkpoint_key or f"dramaforge:{scope.project_id}:{turn_id}",
             }
         })
 
-    @staticmethod
-    def _assert_scope(values: dict[str, Any], scope: RuntimeScope, turn_id: UUID) -> None:
+    def _assert_scope(self, values: dict[str, Any], scope: RuntimeScope, turn_id: UUID) -> None:
         expected = (
             str(scope.workspace_id), str(scope.project_id), str(scope.actor_id), str(turn_id),
         )
@@ -392,6 +420,11 @@ class LangGraphDirectorRuntime:
         )
         if actual != expected:
             raise NotFoundError("Director runtime checkpoint not found")
+        if (
+            values.get("state_schema_version") != self._state_schema
+            or values.get("engine_version") != self._engine
+        ):
+            raise checkpoint_problem("DIRECTOR_CHECKPOINT_UNSUPPORTED")
 
     @staticmethod
     def _view(values: dict[str, Any]) -> RuntimeView:

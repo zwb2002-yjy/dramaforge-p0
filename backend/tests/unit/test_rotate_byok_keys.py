@@ -7,8 +7,6 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 REPO = Path(__file__).resolve().parents[3]
 SCRIPTS = REPO / "scripts"
 if str(SCRIPTS) not in sys.path:
@@ -31,13 +29,6 @@ def test_rotation_cli_loads_models_before_opening_rotation_session(monkeypatch) 
         async def commit(self) -> None:
             events.append("commit")
 
-        async def execute(self, *args: object, **kwargs: object) -> None:
-            events.append("set_role")
-
-        async def scalar(self, *args: object, **kwargs: object) -> bool:
-            events.append("verify_role")
-            return True
-
     class Engine:
         async def dispose(self) -> None:
             events.append("engine_dispose")
@@ -54,7 +45,7 @@ def test_rotation_cli_loads_models_before_opening_rotation_session(monkeypatch) 
             byok_primary_key_version="v2",
             byok_keyring="v1:old,v2:new",
             byok_fernet_key="",
-            byok_rotation_database_url="postgresql+asyncpg://rotation@example/credentials",
+            database_url="postgresql+asyncpg://rotation@example/credentials",
         ),
     )
     monkeypatch.setattr(rotate_byok_keys, "parse_keyring", lambda **_: SimpleNamespace(
@@ -74,14 +65,10 @@ def test_rotation_cli_loads_models_before_opening_rotation_session(monkeypatch) 
 
     report = asyncio.run(rotate_byok_keys._rotate("test-rotation"))
 
-    assert events[:5] == [
-        "models",
-        "session_factory",
-        "session_enter",
-        "set_role",
-        "verify_role",
+    assert events == [
+        "models", "session_factory", "session_enter", "rotate", "commit", "session_exit",
+        "engine_dispose",
     ]
-    assert events[-1] == "engine_dispose"
     assert report == {
         "ok": True,
         "primary_key_version": "v2",
@@ -90,23 +77,3 @@ def test_rotation_cli_loads_models_before_opening_rotation_session(monkeypatch) 
         "reencrypted": 1,
         "already_primary": 0,
     }
-
-
-def test_rotation_cli_requires_dedicated_maintenance_dsn(monkeypatch) -> None:
-    import rotate_byok_keys
-
-    monkeypatch.setattr(rotate_byok_keys, "load_all_models", lambda: None)
-    monkeypatch.setattr(
-        rotate_byok_keys,
-        "get_settings",
-        lambda: SimpleNamespace(
-            byok_primary_key_version="v2",
-            byok_keyring="v1:old,v2:new",
-            byok_fernet_key="",
-            byok_rotation_database_url="",
-        ),
-    )
-    monkeypatch.setattr(rotate_byok_keys, "parse_keyring", lambda **_: object())
-
-    with pytest.raises(RuntimeError, match="BYOK_ROTATION_DATABASE_URL"):
-        asyncio.run(rotate_byok_keys._rotate("test-rotation"))

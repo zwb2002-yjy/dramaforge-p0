@@ -4,7 +4,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.contracts.domain_events import ProductionNotice, notice_scope
+from app.contracts.domain_events import DeliveryFactsChanged, ProductionNotice, notice_scope
 from app.events.service import EventService
 
 PRODUCTION_FACT_TOPIC = "production.facts.v1"
@@ -26,3 +26,12 @@ async def append_production_notice(
                  "notice": notice.model_dump(mode="json")},
     )
     return log.event_id
+
+
+async def append_delivery_facts_changed(
+    session: AsyncSession, *, project_id: UUID, actor_id: UUID,
+) -> None:
+    await append_production_notice(
+        session, project_id=project_id, actor_id=actor_id,
+        notice=DeliveryFactsChanged(project_id=project_id),
+    )

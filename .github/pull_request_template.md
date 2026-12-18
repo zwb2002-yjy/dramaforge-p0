@@ -6,20 +6,20 @@
 
 ## Verification
 
-- [ ] `policy`
-- [ ] `container-gates` (backend + PostgreSQL + OpenAPI + frontend + E2E + LiteLLM)
+- [ ] Checks match the change scope; for a PR into `main`, `policy` and all required quality/security checks passed.
+- [ ] For a release candidate, `container-gates` passed (backend + PostgreSQL + OpenAPI + frontend + E2E + LiteLLM).
 - [ ] No generated formal evidence was committed from a dirty worktree.
-- [ ] This is either the release PR `dev -> main`, an isolation PR `agent/<task-id> -> dev`, or an urgent `agent/hotfix-* -> main` PR that will be synchronized back to `dev`.
+- [ ] This is either the release PR `dev -> main` or an optional isolation PR into `dev` (no CI while dev is in fast-development mode). Urgent fixes also integrate into `dev` first.
 
 ## Approval
 
-- [ ] `@zwb2002-yjy` has reviewed and approved this PR.
-- [ ] The author/agent did not approve or merge its own changes.
+- [ ] For `main`, `@zwb2002-yjy` has reviewed and approved this PR; agents do not approve or merge it.
+- [ ] For `dev`, the user explicitly authorized the integration action and target in this task.
 
 ## Release Evidence
 
-The Docker Compose P0 Gate is run manually before a release or P0 tag. Link the
-commit-bound evidence here when this PR is part of a release:
+For a release PR, link the commit-bound Full results and Owner sign-off under
+[the release checklist](../docs/RELEASE.md).
 
 - Source commit:
 - Evidence path:

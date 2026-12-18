@@ -1,79 +1,70 @@
-# DramaForge Codex Rules
+# DramaForge 项目协作规则
 
-## Authority and Reading Order
+## 开始任务
 
-- The single documentation entry point is [`docs/CURRENT.md`](docs/CURRENT.md).
-  Each core domain has exactly one authoritative document listed there.
-- Code, migrations, tests, runtime state, and evidence establish current facts;
-  the authoritative docs describe intended behavior. When they conflict, code
-  wins and the doc must be updated.
-- Historical designs, deleted task contracts, reviews, and execution records
-  live only in Git history (`git log` / `git show`). They never justify new
-  work or override current authority.
-- For questions, audits, and non-behavioral wording changes, read only the
-  relevant files and authority needed; do not automatically launch services or
-  run full product gates.
+- 咨询、评审和方案默认只读，只查相关证据，不自动启动服务或完整门。明确要求改动时，先核对分支、HEAD、暂存区和工作树，
+  确定受影响的调用方、领域权威和最小充分验证。只完成请求及相关修复，保留他人改动。遇到并行冲突只暂停重叠部分。
+- 从 [CURRENT](docs/CURRENT.md) 找到对应领域的唯一权威。代码、迁移、测试和运行证据说明现状，
+  当前需求和有效决策决定预期。冲突时先定位原因，再修正实现或过时文档，保留有效断言。
+- 用 `Test-Path` 核对文档路径。缺失时先查当前提交，再查已确认的任务基线或指定版本，说明所用版本。
+  仍无法确认时只暂停依赖该规则的工作。历史方案、已删除的合同和执行记录只供 Git 追溯，不据此启动工作。
+- 改规则时按[约束执行索引](docs/CURRENT.md#约束执行索引)核对受影响的入口、脚本、测试和 CI，
+  只同步实际受影响处。不为文字澄清新增字符串断言。
 
-## Task Scope
+## 实现边界
 
-- Complete the requested outcome and relevant fixes; do not expand product
-  scope, rewrite intended behavior to make a failing test pass, or create
-  unrelated follow-up work.
-- Preserve the canonical boundaries enforced by the quality gate: single
-  creation mainchain, typed proposal / explicit Apply-Save-Formal-Export user
-  gates, unified ProductionGraph / NodeRun / ProviderOperation / Artifact,
-  Editing never rewrites production truth, ModelManifest / execution identity
-  with no silent fallback, retired surfaces stay deleted (see
-  `scripts/check_canonical_surface.py`).
+- 保持唯一创作主链。Director 提交类型化提案，由用户明确授权 Apply、Save、Formal、Export。
+  生产事实统一走 ProductionGraph → NodeRun → ProviderOperation → Artifact。Editing 不回写生产事实，
+  ModelManifest 和执行身份不得静默回退。
+- 项目尚未发布，每项能力只保留一套实现。替换可分阶段，交付前迁移全部调用方和测试，移除旧运行时、
+  路由、写入方、UI 入口、DTO 别名、并行 schema 及失效的 fixture、脚本和说明。公开 API 变化时从后端
+  重新生成客户端。可精确识别的退役公开标识或路径加入[现有检查](scripts/check_canonical_surface.py)。
+- 遇阻先复现或检查最小失败，区分产品、环境、工具连接和决策缺口。工具失败时检查同一对象的已授权只读
+  替代路径，说明失败入口和证据来源。不得借此扩大访问、写入、换模型或新增 Provider 调用。
+  证据足以判断时停止排查，继续独立工作，只询问缺失的决定或权限。
 
-## Verification
+<a id="git-and-ownership"></a>
 
-- Choose verification proportionate to the change (focused tests plus affected
-  regression); formal gates required by CI are not reduced.
-- Command facts come from [`frontend/package.json`](frontend/package.json),
-  [`backend/pyproject.toml`](backend/pyproject.toml), the current
-  [CI](.github/workflows/ci.yml) and the
-  [container quality config](docker-compose.quality.yml). Do not invent
-  commands or substitute host-installed dependencies for container gates.
-- Report outcomes truthfully: uncommitted work is reported as such; do not
-  fabricate formal completion, evidence, or release claims.
+## Git 与授权
 
-## Git and Ownership
+并行写入各用独立工作树，按宿主约定创建、登记。提交前核对暂存区和实际差异，只提交本任务的改动。
 
-- Routine integration happens on `dev`; `main` only advances through a
-  protected `dev -> main` PR. Only `@zwb2002-yjy` approves and merges; agents
-  never approve, merge, or record `MERGED`.
-- No force push, history rewrite, `reset --hard`, or `clean -fd`. Cleanup is
-  limited to the current task's resources.
-- When a merge is explicitly authorized, inspect the final commit title, body,
-  author and all attribution trailers before merging. For squash merges, provide
-  an explicit reviewed title and body; never accept automatically concatenated
-  branch history or unverified `Co-authored-by` trailers. Preserve only verified,
-  intended attribution, then inspect the resulting remote commit before proceeding.
-- Paid provider operations (probe, production, repair) require an explicit
-  positive budget and Owner authorization per operation; historical
-  authorization never extends to a new task. Never blind-retry a possibly
-  billed or `unknown_submission` call.
+| 动作 | 执行条件 |
+|---|---|
+| 本地提交 | 在任务分支及时提交连贯批次。若需在验证前暂停，先做本地检查点并标明待验证项。除非用户明确要求，交接时不留本任务未提交改动。 |
+| 推送任务分支 | 用户交办分支任务即授权推送该任务分支。批次就绪后推到本仓库 GitHub `origin` 的同名分支，核对远端 SHA。用户要求仅本地或禁止推送时，保留本地并报告分支与 SHA。 |
+| 集成 | 日常目标为 `dev`。直推 `dev` 和合并到 `dev` 分别需要当前任务明确授权对应动作和目标。任务分支的推送授权不覆盖其他分支或合并操作。 |
+| 发布 | 禁止直推 `main`。只有 `@zwb2002-yjy` 本人能批准和合并同仓库 `dev → main` PR、管理版本标签和发布。共享登录也不得代办。见[发布与签收](docs/RELEASE.md)。 |
 
-## Image Evidence Handling
+- 获准合并时先审查最终标题、正文、作者和全部署名。squash 须显式指定已审阅的标题和正文，
+  不接受自动拼接的历史或未核实的 `Co-authored-by`。只保留确认过的预期署名，合并后核对远端实际提交。
+- 禁止强推、改写历史、`reset --hard` 和 `clean -fd`。按[产物生命周期](docs/DEVELOPMENT.md#产物生命周期)
+  只清理本任务创建且确认可丢弃的资源。历史清理须 Owner 在当前任务明确路径或资源集合及操作。
+  不得波及相邻资源、其他会话或现用实例，不凭重置记录推断资源归属。
 
-- Treat Playwright screenshots as evidence artifacts, not conversational input.
-- Do not use `view_image` for an additional visual spot-check after Playwright
-  assertions have already established the result.
-- Use Playwright DOM, accessibility, network, console, layout, and business-flow assertions as the primary verification method.
-- Before calling `view_image`, inspect the image file size and dimensions.
-- Do not call `view_image` on an image larger than 200 KiB or with a long edge over 1200 pixels.
-- If automated evidence cannot answer a narrowly defined visual question, create the smallest useful temporary thumbnail or focused crop. The derived image must stay within both limits before it is passed to `view_image`, and only that specific question may be inspected.
-- If Playwright evidence and a minimal visual sample are still insufficient or ambiguous, do not load additional or larger images. Ask the user to perform a manual visual review with concrete steps and expected observations, then confirm or modify the implementation from the user's feedback.
-- Keep original evidence screenshots unchanged and in place. Use metadata, dimensions, SHA-256 hashes, Playwright assertions, and structured evidence files for primary verification.
-- Do not print base64 data, hex dumps, or binary file contents through shell commands.
-- Do not use `Get-Content` or equivalent text readers on PNG, JPEG, WebP, MP4, ZIP, or other binary files.
-- Do not pass local evidence screenshots to `view_image` when metadata or automated assertions answer the question.
-- For evidence under `tmp/p0-evidence/`, verify existence, dimensions, hashes, and assertion results without loading the original pixels into the conversation.
+## 验证与交付
 
-## Local Path and Image Input
+- 按[开发与测试](docs/DEVELOPMENT.md#日常反馈与收尾)选择检查和复用证据。用 PowerShell 7（`pwsh`）运行质量脚本。
+  命令以[前端](frontend/package.json)、[后端](backend/pyproject.toml)、[CI](.github/workflows/ci.yml) 和
+  [质量容器](docker-compose.quality.yml)为准，不用宿主依赖代替容器门。
+- Full 由协调者统一执行。Full 和机构冒烟启动前 `git status --porcelain` 必须为空，结束前保持调用方 HEAD
+  和工作树不变。保留实际退出码，浏览器环境阻断返回 `75`，缺失结果标为 `inconclusive`。
+- 在对话中交付结果和入口，说明分支、SHA、未提交项、实际命令及结果、未验证项与剩余决策。
+  区分本地验证、远端必需检查和人工签收。不逐轮新建报告或计划副本，不自动延伸到集成、部署或发布。
 
-- A Windows path is usable by a local tool but is not directly readable by the model or a remote provider.
-- `view_image` reads the local file on the client side and packages the image bytes as a data URL, commonly `data:image/<format>;base64,...`, for multimodal model input.
-- Treat that encoded image as conversation payload. It can be persisted in the session and replayed on later turns.
-- Prefer local metadata and structured test evidence. Use a bounded thumbnail or crop only when visual inspection is necessary.
+## Provider 与资料外发
+
+- 真实调用前按[调用授权](docs/MODEL_PROVIDER.md#调用授权)分别核对业务范围、本次 Owner 付费授权和
+  逐来源、逐目的地的外发许可，遵守[当前外发限制](docs/implementation/EXECUTION_STATUS.md#授权边界)。
+  完整方案只覆盖明确列出的动作和范围，历史批准不延续。生成探测在独立 Owner 合同生效前保持禁用。
+- 历史读取、轮询、下载和恢复只用原任务的冻结身份，不把旧执行改作新调用。已提交、可能计费或
+  `unknown_submission` 的操作不得重提。费用由 Provider 账户管理，项目不维护货币余额。
+
+## 图像证据
+
+- 优先看 Playwright 的 DOM、可访问性、网络、控制台、布局和流程断言。使用中的原件保持不变。
+  对 `tmp/p0-evidence/` 只核实文件存在性、尺寸、SHA-256 和断言，不加载原图。
+- 仍需判断可读性、遮挡或构图时，只查必要且不敏感的裁剪图或缩略图。先查大小和尺寸，默认不超过
+  200 KiB、长边 1200 px，不重复取样。证据仍不足时给出人工复核步骤。
+- `view_image` 的内容会进入对话。保护凭据和隐私，不传敏感图，不以文本读取二进制或输出二进制、
+  十六进制转储、Base64。

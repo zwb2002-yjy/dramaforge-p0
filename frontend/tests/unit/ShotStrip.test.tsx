@@ -90,8 +90,39 @@ describe("ShotStrip", () => {
 
   it("only changes the selected-shot view state when a card is clicked", () => {
     const onSelectShot = vi.fn();
-    render(<ShotStrip shots={SHOTS} selectedShotId="shot-1" onSelectShot={onSelectShot} />);
-    fireEvent.click(screen.getByTestId("shot-strip-card-shot-2"));
+    const { rerender } = render(
+      <ShotStrip shots={SHOTS} selectedShotId="shot-1" onSelectShot={onSelectShot} />,
+    );
+    const target = screen.getByTestId("shot-strip-card-shot-2");
+    target.focus();
+    fireEvent.click(target);
     expect(onSelectShot).toHaveBeenCalledWith("shot-2");
+    rerender(<ShotStrip shots={SHOTS} selectedShotId="shot-2" onSelectShot={onSelectShot} />);
+    expect(screen.getByTestId("shot-strip-card-shot-2")).toBe(target);
+    expect(target).toHaveFocus();
+    expect(target).toHaveClass("active");
+    expect(target).toHaveAttribute("aria-current", "true");
+    expect(screen.getByTestId("shot-strip-card-shot-1")).not.toHaveAttribute("aria-current");
+  });
+
+  it("uses the latest navigation guard and refreshes production facts on unchanged cards", () => {
+    const original = vi.fn();
+    const guarded = vi.fn();
+    const { rerender } = render(
+      <ShotStrip shots={SHOTS} selectedShotId="shot-1" onSelectShot={original} expanded />,
+    );
+    rerender(
+      <ShotStrip
+        shots={SHOTS}
+        selectedShotId="shot-1"
+        onSelectShot={guarded}
+        expanded
+        traceByShot={{ "shot-2": [{ status: "unknown_submission" }] }}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("shot-strip-card-shot-2"));
+    expect(guarded).toHaveBeenCalledWith("shot-2");
+    expect(original).not.toHaveBeenCalled();
+    expect(screen.getByTestId("shot-strip-card-shot-2")).toHaveTextContent("生产失败风险");
   });
 });

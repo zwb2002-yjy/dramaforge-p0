@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
-from app.api.v1.editing import EditingSuggestionRejectBody, reject_editing_suggestion
+from app.access.guard import select_access_scope
+from app.api.schemas.review_editing import (
+    EditingSuggestionRejectBody,
+)
+from app.api.v1.review_editing import (
+    reject_editing_suggestion,
+)
 from app.director.assistant_models import DirectorThread
 from app.director.inbox import receive_production_event
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.turn_models import DirectorTurn
+from app.director.turn_service import DirectorTurnService
 from app.director.wakeup import process_director_wakeup
 from app.editing.models import EditSession
 from app.events.models import OutboxEvent
 from app.execution.models import NodeRun, ProviderOperation
-from app.shared.db import set_rls_context
-from sqlalchemy import func, select, text
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from test_phase5_restart_recovery_pg import _project
-from test_phase5_restart_recovery_pg import pg_session as pg_session
-from test_phase5_restart_recovery_pg import pytestmark as pytestmark
+from tests.fixtures.postgres_projects import _project
 
 
 async def test_editing_rejection_survives_restart_and_replays_without_mutation(pg_session):
@@ -83,15 +89,17 @@ async def test_editing_rejection_survives_restart_and_replays_without_mutation(p
     assert result.status == "rejected"
     factory = async_sessionmaker(db.bind, expire_on_commit=False)
     async with factory() as before_delivery:
-        await before_delivery.execute(text("SET LOCAL ROLE dramaforge_app"))
-        await set_rls_context(
+        await select_access_scope(
             before_delivery, user_id=user.id, workspace_id=workspace_id, project_id=project_id
         )
         persisted = await before_delivery.get(DirectorTurn, turn.id)
         assert persisted is not None and persisted.status == "awaiting_user"
         notice = await before_delivery.scalar(
             select(OutboxEvent)
-            .where(OutboxEvent.topic == "production.facts.v1")
+            .where(
+                OutboxEvent.project_id == project_id,
+                OutboxEvent.topic == "production.facts.v1",
+            )
             .order_by(OutboxEvent.created_at.desc(), OutboxEvent.event_id.desc())
         )
         assert notice is not None
@@ -102,17 +110,27 @@ async def test_editing_rejection_survives_restart_and_replays_without_mutation(p
 
     assert await process_director_wakeup(factory, inbox_id=inbox_id)
     async with factory() as reader:
-        await reader.execute(text("SET LOCAL ROLE dramaforge_app"))
-        await set_rls_context(
+        await select_access_scope(
             reader, user_id=user.id, workspace_id=workspace_id, project_id=project_id
         )
         persisted = await reader.get(DirectorTurn, turn.id)
-        assert persisted.status == "completed" and persisted.wait_reason == "proposal_rejected"
+        assert persisted.status == "awaiting_user"
+        persisted = await DirectorTurnService(reader).recover_interrupted(
+            project_id=project_id, turn_id=turn.id,
+        )
+        assert persisted.status == "stale" and persisted.wait_reason == "runtime_binding_missing"
         assert (await reader.get(DirectorProposalItem, item.id)).status == "rejected"
         assert (await reader.get(EditSession, edit.id)).version == 1
-        assert await reader.scalar(select(func.count()).select_from(NodeRun)) == 0
-        assert await reader.scalar(select(func.count()).select_from(ProviderOperation)) == 0
+        assert await reader.scalar(
+            select(func.count(NodeRun.id)).where(NodeRun.project_id == project_id)
+        ) == 0
+        assert await reader.scalar(
+            select(func.count(ProviderOperation.id))
+            .join(NodeRun, NodeRun.id == ProviderOperation.node_run_id)
+            .where(NodeRun.project_id == project_id)
+        ) == 0
         revision = persisted.revision
+        await reader.commit()
     replay = await reject_editing_suggestion(
         project_id=project_id,
         session_id=edit.id,

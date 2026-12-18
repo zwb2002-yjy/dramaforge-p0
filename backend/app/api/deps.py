@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import Cookie, Depends, Header, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
 from app.access.models import User, Workspace
 from app.access.service import AccessService
 from app.config import Settings, get_settings
-from app.shared.db import get_session, set_rls_context
-from app.shared.errors import ForbiddenError, UnauthorizedError
+from app.shared.db import get_session
+from app.shared.errors import ForbiddenError, NotFoundError, UnauthorizedError
 from app.shared.security import (
     CSRF_COOKIE,
     CSRF_HEADER,
@@ -23,8 +23,15 @@ from app.shared.security import (
 )
 
 
-def settings_dep() -> Settings:
-    return get_settings()
+def settings_dep(request: Request) -> Settings:
+    """Return the settings the running app was created with.
+
+    ``create_app(settings=...)`` stores the effective configuration on
+    ``app.state``; falling back to the process cache keeps module-level test
+    apps working.
+    """
+    configured = getattr(request.app.state, "settings", None)
+    return configured if isinstance(configured, Settings) else get_settings()
 
 
 SettingsDep = Annotated[Settings, Depends(settings_dep)]
@@ -42,9 +49,10 @@ async def get_current_user(
         user_id: UUID = parse_session_token(dramaforge_session, secret=settings.session_secret)
     except ValueError as exc:
         raise UnauthorizedError("invalid session") from exc
-    # Establish user RLS context early (workspace/project refined by route services).
-    await set_rls_context(session, user_id=user_id)
-    return await AccessService(session).get_user(user_id)
+    user = await AccessService(session).get_user(user_id)
+    session.info["authenticated_user_id"] = user.id
+    await select_access_scope(session, user_id=user.id)
+    return user
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
@@ -71,12 +79,17 @@ async def require_selected_workspace(
     if workspace_id is None:
         raise ForbiddenError("workspace context required")
 
-    workspace = await AccessService(session).get_workspace_for_owner(
-        workspace_id=workspace_id,
-        user=user,
-    )
+    workspace = None
+    try:
+        workspace = await AccessService(session).get_workspace_for_owner(
+            workspace_id=workspace_id,
+            user=user,
+        )
+    except ForbiddenError as exc:
+        # A workspace outside the caller's scope is indistinguishable from one
+        # that never existed, so a project request cannot probe other tenants.
+        raise NotFoundError("workspace not found") from exc
     session.info["selected_workspace_id"] = workspace.id
-    await set_rls_context(session, user_id=user.id, workspace_id=workspace.id)
     return workspace
 
 
@@ -101,7 +114,3 @@ async def require_csrf(
 
 
 CsrfDep = Annotated[None, Depends(require_csrf)]
-
-
-async def access_service(session: SessionDep) -> AsyncGenerator[AccessService, None]:
-    yield AccessService(session)

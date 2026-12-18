@@ -5,8 +5,8 @@ import os
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-import psycopg
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import ProjectCreativeProfile
 from app.config import Settings
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope, StopRequest
@@ -28,25 +28,17 @@ from app.execution.models import Artifact, GraphNode, NodeRun
 from app.production.application.events import append_production_notice
 from app.production.command_models import ProductionCommandAuthorization
 from app.production.workbench_execution import WorkbenchExecutionService
-from app.shared.db import set_rls_context
-from app.shared.errors import ConflictError
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import (
-    DB_PASSWORD,
-    DB_USER,
+from app.shared.errors import ValidationAppError
+from pg_support import (
     _alembic,
     _async_url,
     _create_database,
     _drop_database,
-    _host,
-    _port,
 )
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
+from pg_support import pytestmark as pytestmark
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from tests.unit.test_workbench_execution import _input, _seed, _seed_video_shot
-
-CHECKPOINT_ROLE = "dramaforge_director_checkpoint"
-CHECKPOINT_PASSWORD = "d5-checkpoint-flow-password"
 
 
 @pytest.fixture(scope="module")
@@ -56,15 +48,8 @@ def event_loop_policy():
     return asyncio.DefaultEventLoopPolicy()
 
 
-def _admin_dsn(dbname: str) -> str:
-    return f"postgresql://{DB_USER}:{DB_PASSWORD}@{_host()}:{_port()}/{dbname}"
 
 
-def _checkpoint_dsn(dbname: str) -> str:
-    return (
-        f"postgresql://{CHECKPOINT_ROLE}:{CHECKPOINT_PASSWORD}"
-        f"@{_host()}:{_port()}/{dbname}"
-    )
 
 
 @pytest.mark.asyncio
@@ -73,17 +58,10 @@ async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
 ):
     dbname = f"dramaforge_d5_prestart_stop_{uuid4().hex[:8]}"
     await _create_database(dbname)
-    admin_dsn = _admin_dsn(dbname)
     admin_engine = create_async_engine(_async_url(dbname))
-    app_engine = create_async_engine(
-        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
-        async with await psycopg.AsyncConnection.connect(admin_dsn, autocommit=True) as admin:
-            await admin.execute(
-                f"ALTER ROLE {CHECKPOINT_ROLE} LOGIN PASSWORD '{CHECKPOINT_PASSWORD}'"
-            )
         admin_factory = async_sessionmaker(admin_engine, expire_on_commit=False)
         factory = async_sessionmaker(app_engine, expire_on_commit=False)
         async with admin_factory() as session:
@@ -91,7 +69,7 @@ async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
             await session.commit()
         settings = Settings(
             director_runtime_engine="langgraph",
-            director_checkpoint_database_url=_checkpoint_dsn(dbname),
+            database_url=_async_url(dbname),
         )
         scope = RuntimeScope(
             workspace_id=project.workspace_id,
@@ -99,7 +77,7 @@ async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
             actor_id=actor.id,
         )
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -123,19 +101,22 @@ async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
             )
             session.add(proposal)
             await session.flush()
-            session.add(DirectorProposalItem(
-                proposal_id=proposal.id,
-                project_id=project.id,
-                command="story.set_script_document",
-                payload={
-                    "filename": "stopped-before-start.md",
-                    "content_hash": "e" * 64,
-                    "raw_text": "This command must never be applied.",
-                    "format": "md",
-                },
-            ))
+            session.add(
+                DirectorProposalItem(
+                    proposal_id=proposal.id,
+                    project_id=project.id,
+                    command="story.set_script_document",
+                    payload={
+                        "filename": "stopped-before-start.md",
+                        "content_hash": "e" * 64,
+                        "raw_text": "This command must never be applied.",
+                        "format": "md",
+                    },
+                )
+            )
             turn, start_wakeup = await DirectorRuntimeStartService(
-                session, settings=settings,
+                session,
+                settings=settings,
             ).accept(
                 project=project,
                 actor=actor,
@@ -174,23 +155,30 @@ async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
         assert await director.execute_director_runtime_wakeup({}, str(start_wakeup.id))
 
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
                 project_id=project.id,
             )
             stored = await DirectorTurnService(session).get(
-                project_id=project.id, turn_id=turn.id,
+                project_id=project.id,
+                turn_id=turn.id,
             )
             assert stored.status == "cancelled"
             assert stored.wait_reason == "user_stopped"
             assert stored.runtime_revision is None
             control = await session.get(DirectorRuntimeControl, turn.runtime_execution_id)
             assert control is not None and control.status == "stopped"
-            wakeups = list((await session.scalars(select(DirectorRuntimeWakeup).where(
-                DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
-            ))).all())
+            wakeups = list(
+                (
+                    await session.scalars(
+                        select(DirectorRuntimeWakeup).where(
+                            DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
+                        )
+                    )
+                ).all()
+            )
             assert len(wakeups) == 2
             assert all(row.completed_at is not None for row in wakeups)
             assert all(row.last_error is None for row in wakeups)
@@ -198,15 +186,7 @@ async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
     finally:
         await app_engine.dispose()
         await admin_engine.dispose()
-        try:
-            async with await psycopg.AsyncConnection.connect(
-                admin_dsn, autocommit=True,
-            ) as admin:
-                await admin.execute(
-                    f"ALTER ROLE {CHECKPOINT_ROLE} NOLOGIN PASSWORD NULL"
-                )
-        finally:
-            await _drop_database(dbname)
+        await _drop_database(dbname)
 
 
 @pytest.mark.asyncio
@@ -215,17 +195,10 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
 ):
     dbname = f"dramaforge_d5_flow_{uuid4().hex[:8]}"
     await _create_database(dbname)
-    admin_dsn = _admin_dsn(dbname)
     admin_engine = create_async_engine(_async_url(dbname))
-    app_engine = create_async_engine(
-        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
-        async with await psycopg.AsyncConnection.connect(admin_dsn, autocommit=True) as admin:
-            await admin.execute(
-                f"ALTER ROLE {CHECKPOINT_ROLE} LOGIN PASSWORD '{CHECKPOINT_PASSWORD}'"
-            )
         admin_factory = async_sessionmaker(admin_engine, expire_on_commit=False)
         factory = async_sessionmaker(app_engine, expire_on_commit=False)
         async with admin_factory() as session:
@@ -233,10 +206,10 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
             await session.commit()
         settings = Settings(
             director_runtime_engine="langgraph",
-            director_checkpoint_database_url=_checkpoint_dsn(dbname),
+            database_url=_async_url(dbname),
         )
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -273,7 +246,8 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
             )
             session.add(item)
             turn, start_wakeup = await DirectorRuntimeStartService(
-                session, settings=settings,
+                session,
+                settings=settings,
             ).accept(
                 project=project,
                 actor=actor,
@@ -328,30 +302,42 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
         else:
             assert await director.execute_director_runtime_wakeup({}, str(start_wakeup.id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
                 project_id=project.id,
             )
             waiting = await DirectorTurnService(session).get(
-                project_id=project.id, turn_id=turn.id,
+                project_id=project.id,
+                turn_id=turn.id,
             )
             assert waiting.status == "awaiting_user"
             assert waiting.wait_reason == "proposal_decision"
             result = await ProposalService(session, actor=actor).partial_apply(
                 project=project,
                 proposal_id=proposal.id,
-                apply_input=PartialApplyInput(decisions=[
-                    ProposalDecision(item_id=item.id, decision="accepted"),
-                ]),
+                apply_input=PartialApplyInput(
+                    decisions=[
+                        ProposalDecision(item_id=item.id, decision="accepted"),
+                    ]
+                ),
             )
             assert result.accepted == [item.id]
-            events = list((await session.scalars(select(EventLog).where(
-                EventLog.project_id == project.id,
-            ).order_by(EventLog.occurred_at.desc(), EventLog.id.desc()))).all())
+            events = list(
+                (
+                    await session.scalars(
+                        select(EventLog)
+                        .where(
+                            EventLog.project_id == project.id,
+                        )
+                        .order_by(EventLog.occurred_at.desc(), EventLog.id.desc())
+                    )
+                ).all()
+            )
             decision_event = next(
-                event for event in events
+                event
+                for event in events
                 if (event.payload or {}).get("notice", {}).get("kind") == "proposal_decided"
             )
             inbox_id = await receive_production_event(
@@ -360,24 +346,27 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
                 event_id=decision_event.event_id,
             )
             assert await apply_director_wakeup(session, inbox_id=inbox_id)
-            runtime_wakeup = await session.scalar(select(DirectorRuntimeWakeup).where(
-                DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
-                DirectorRuntimeWakeup.kind == "resume",
-            ))
+            runtime_wakeup = await session.scalar(
+                select(DirectorRuntimeWakeup).where(
+                    DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
+                    DirectorRuntimeWakeup.kind == "resume",
+                )
+            )
             assert runtime_wakeup is not None
             runtime_wakeup_id = runtime_wakeup.id
             await session.commit()
 
         assert await director.execute_director_runtime_wakeup({}, str(runtime_wakeup_id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
                 project_id=project.id,
             )
             completed = await DirectorTurnService(session).get(
-                project_id=project.id, turn_id=turn.id,
+                project_id=project.id,
+                turn_id=turn.id,
             )
             assert completed.status == "completed"
             assert completed.wait_reason == "proposal_applied"
@@ -412,7 +401,8 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
             session.add(detached)
             await session.flush()
             detached_start = await DirectorRuntimeStartService(
-                session, settings=settings,
+                session,
+                settings=settings,
             ).accept_existing_detached_turn(
                 project=project,
                 actor=actor,
@@ -425,14 +415,15 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
 
         assert await director.execute_director_runtime_wakeup({}, str(detached_start_id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
                 project_id=project.id,
             )
             waiting_detached = await DirectorTurnService(session).get(
-                project_id=project.id, turn_id=detached.id,
+                project_id=project.id,
+                turn_id=detached.id,
             )
             assert waiting_detached.runtime_revision is not None
             assert waiting_detached.runtime_execution_id is not None
@@ -466,14 +457,15 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
 
         assert await director.execute_director_runtime_wakeup({}, str(detached_resume_id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
                 project_id=project.id,
             )
             completed_detached = await DirectorTurnService(session).get(
-                project_id=project.id, turn_id=detached.id,
+                project_id=project.id,
+                turn_id=detached.id,
             )
             assert completed_detached.status == "completed"
             assert completed_detached.wait_reason == "proposal_rejected"
@@ -481,15 +473,7 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
     finally:
         await app_engine.dispose()
         await admin_engine.dispose()
-        try:
-            async with await psycopg.AsyncConnection.connect(
-                admin_dsn, autocommit=True,
-            ) as admin:
-                await admin.execute(
-                    f"ALTER ROLE {CHECKPOINT_ROLE} NOLOGIN PASSWORD NULL"
-                )
-        finally:
-            await _drop_database(dbname)
+        await _drop_database(dbname)
 
 
 @pytest.mark.asyncio
@@ -498,36 +482,32 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
 ):
     dbname = f"dramaforge_d5_command_{uuid4().hex[:8]}"
     await _create_database(dbname)
-    admin_dsn = _admin_dsn(dbname)
     admin_engine = create_async_engine(_async_url(dbname))
-    app_engine = create_async_engine(
-        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(dbname))
     try:
         _alembic(dbname)
-        async with await psycopg.AsyncConnection.connect(admin_dsn, autocommit=True) as admin:
-            await admin.execute(
-                f"ALTER ROLE {CHECKPOINT_ROLE} LOGIN PASSWORD '{CHECKPOINT_PASSWORD}'"
-            )
         admin_factory = async_sessionmaker(admin_engine, expire_on_commit=False)
         factory = async_sessionmaker(app_engine, expire_on_commit=False)
         async with admin_factory() as session:
             project, binding, actor = await _seed(session)
             shot, _keyframe = await _seed_video_shot(
-                session, project=project, user=actor,
+                session,
+                project=project,
+                user=actor,
             )
-            session.add(ProjectCreativeProfile(
-                project_id=project.id,
-                start_type="FREE",
-                director_autonomy="AUTO",
-            ))
+            session.add(
+                ProjectCreativeProfile(
+                    project_id=project.id,
+                    start_type="FREE",
+                )
+            )
             await session.commit()
         settings = Settings(
             director_runtime_engine="langgraph",
-            director_checkpoint_database_url=_checkpoint_dsn(dbname),
+            database_url=_async_url(dbname),
         )
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -539,14 +519,18 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                 requested_binding_id=binding.id,
                 expected_shot_version=shot.version,
             )
-            plan = await WorkbenchExecutionService(
-                session, user_id=actor.id,
-            ).build_plan(project=project, execution_input=execution_input)
+            service = WorkbenchExecutionService(session, user_id=actor.id)
+            plan = await service.build_plan(project=project, execution_input=execution_input)
+            compiler_proof = await service.preview_compiler_contract(project=project, plan=plan)
+            assert compiler_proof is not None
+            assert compiler_proof.readiness == "contract_validated"
+            assert compiler_proof.wire_fingerprint is not None
             body = ExecutionBody(
                 **execution_input.model_dump(
-                    exclude={"project_id", "shot_id", "shot_experiment_id"},
+                    exclude={"project_id", "shot_id", "experiment_branch_id"},
                 ),
                 plan_fingerprint=plan.plan_fingerprint,
+                compiler_wire_fingerprint=compiler_proof.wire_fingerprint,
                 accepted_approximations=plan.accepted_approximations,
             )
             decision_id = uuid4()
@@ -560,6 +544,32 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                 authorization_expires_at=expiry,
                 max_steps=6,
             )
+            invalid_decision = uuid4()
+            with pytest.raises(ValidationAppError) as bad_wire:
+                async with session.begin_nested():
+                    await director_api.delegate_shot_execution_to_director(
+                        project_id=project.id,
+                        shot_id=shot.id,
+                        body=director_api.DirectorRuntimeDelegationBody(
+                            decision_id=invalid_decision,
+                            execution=body.model_copy(
+                                update={"compiler_wire_fingerprint": "0" * 64}
+                            ),
+                            authorization_expires_at=expiry,
+                            max_steps=6,
+                        ),
+                        user=actor,
+                        session=session,
+                        _csrf="controlled",
+                    )
+            assert bad_wire.value.details["code"] == "COMPILER_WIRE_CONFIRMATION_REQUIRED"
+            invalid_grant = await session.scalar(
+                select(ProductionCommandAuthorization.id).where(
+                    ProductionCommandAuthorization.project_id == project.id,
+                    ProductionCommandAuthorization.command_key == f"approved:{invalid_decision}",
+                )
+            )
+            assert invalid_grant is None
             accepted = await director_api.delegate_shot_execution_to_director(
                 project_id=project.id,
                 shot_id=shot.id,
@@ -568,35 +578,43 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                 session=session,
                 _csrf="controlled",
             )
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
                 project_id=project.id,
             )
-            replay = await director_api.delegate_shot_execution_to_director(
-                project_id=project.id,
-                shot_id=shot.id,
-                body=delegation_body,
-                user=actor,
-                session=session,
-                _csrf="controlled",
-            )
+            async def forbidden_replan(*args, **kwargs):
+                raise AssertionError("Replaying a decision must reuse the frozen grant")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(WorkbenchExecutionService, "build_plan", forbidden_replan)
+                replay = await director_api.delegate_shot_execution_to_director(
+                    project_id=project.id,
+                    shot_id=shot.id,
+                    body=delegation_body,
+                    user=actor,
+                    session=session,
+                    _csrf="controlled",
+                )
             assert replay.id == accepted.id
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
                 project_id=project.id,
             )
             turn = await DirectorTurnService(session).get(
-                project_id=project.id, turn_id=accepted.id,
+                project_id=project.id,
+                turn_id=accepted.id,
             )
             assert turn.runtime_execution_id is not None
-            start_wakeup = await session.scalar(select(DirectorRuntimeWakeup).where(
-                DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
-                DirectorRuntimeWakeup.kind == "start",
-            ))
+            start_wakeup = await session.scalar(
+                select(DirectorRuntimeWakeup).where(
+                    DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
+                    DirectorRuntimeWakeup.kind == "start",
+                )
+            )
             assert start_wakeup is not None
             authorization_id = await session.scalar(
                 select(ProductionCommandAuthorization.id).where(
@@ -611,16 +629,18 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
 
         monkeypatch.setattr(director, "get_session_factory", lambda: factory)
         monkeypatch.setattr(director, "get_settings", lambda: settings)
-        assert await director.execute_director_runtime_wakeup({}, str(start_wakeup.id))
+        started = await director.execute_director_runtime_wakeup({}, str(start_wakeup.id))
+        assert started
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
                 project_id=project.id,
             )
             submitted = await DirectorTurnService(session).get(
-                project_id=project.id, turn_id=turn.id,
+                project_id=project.id,
+                turn_id=turn.id,
             )
             grant = await session.get(ProductionCommandAuthorization, authorization_id)
             runs = list((await session.scalars(select(NodeRun))).all())
@@ -640,7 +660,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             assert len(runs) == sum(by_key.values())
             assert grant is not None and grant.status == "accepted"
             assert str(grant.node_run_id) == str(submitted.node_run_ids[0])
-
+            assert submitted.business_flow_step_attempt_id is None
             submitted_run_id = UUID(str(submitted.node_run_ids[0]))
             submitted_run = await session.get(NodeRun, submitted_run_id)
             assert submitted_run is not None
@@ -686,7 +706,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
         # Deliver Formal first. It stays canonical but must not enter a graph
         # that is still interrupted on the production-fact checkpoint.
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -699,23 +719,28 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             )
             await session.commit()
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
                 project_id=project.id,
             )
             assert await apply_director_wakeup(session, inbox_id=formal_inbox_id)
-            assert await session.scalar(
-                select(func.count()).select_from(DirectorRuntimeWakeup).where(
-                    DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
-                    DirectorRuntimeWakeup.kind == "resume",
+            assert (
+                await session.scalar(
+                    select(func.count())
+                    .select_from(DirectorRuntimeWakeup)
+                    .where(
+                        DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
+                        DirectorRuntimeWakeup.kind == "resume",
+                    )
                 )
-            ) == 0
+                == 0
+            )
             await session.commit()
 
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -728,7 +753,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             )
             await session.commit()
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -737,8 +762,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             assert await apply_director_wakeup(session, inbox_id=inbox_id)
             terminal_wakeup = await session.scalar(
                 select(DirectorRuntimeWakeup).where(
-                    DirectorRuntimeWakeup.runtime_execution_id
-                    == turn.runtime_execution_id,
+                    DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
                     DirectorRuntimeWakeup.kind == "resume",
                 )
             )
@@ -746,23 +770,24 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             await session.commit()
 
         assert await director.execute_director_runtime_wakeup(
-            {}, str(terminal_wakeup.id),
+            {},
+            str(terminal_wakeup.id),
         )
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
                 project_id=project.id,
             )
             waiting_confirmation = await DirectorTurnService(session).get(
-                project_id=project.id, turn_id=turn.id,
+                project_id=project.id,
+                turn_id=turn.id,
             )
             assert waiting_confirmation.status == "awaiting_user"
             assert waiting_confirmation.wait_reason == "confirm_candidate"
-            # One run per stage node plus the zero-cost review the media dispatch
-            # queues for that stage's Formal gate; assert the shape, not a count
-            # that silently changes when the pipeline gains a node.
+            # The seeded keyframe now has genuine completed review evidence;
+            # media dispatch also queues video review for the next Formal gate.
             keys = [
                 node_key
                 for node_key in (
@@ -773,7 +798,15 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                     )
                 ).all()
             ]
-            assert keys == ["keyframe", "video", "video_drift_review"]
+            assert keys == ["identity_review", "keyframe", "video", "video_drift_review"]
+            seeded_review = await session.scalar(
+                select(NodeRun)
+                .join(GraphNode, NodeRun.graph_node_id == GraphNode.id)
+                .where(GraphNode.node_key == "identity_review")
+            )
+            assert seeded_review.status == "completed"
+            assert seeded_review.result_artifact_id is not None
+            assert seeded_review.input_snapshot["upstream_artifact_id"] == str(_keyframe.id)
 
         # Reconciliation now observes the already committed Formal fact and
         # schedules the next signal without replaying production.
@@ -783,7 +816,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
         reconciliation = await jobs.reconcile_waiting_director_turns({})
         assert reconciliation["reconciled"] >= 1
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
@@ -801,14 +834,15 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             await session.commit()
         assert await director.execute_director_runtime_wakeup({}, str(formal_wakeup.id))
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=actor.id,
                 workspace_id=project.workspace_id,
                 project_id=project.id,
             )
             completed = await DirectorTurnService(session).get(
-                project_id=project.id, turn_id=turn.id,
+                project_id=project.id,
+                turn_id=turn.id,
             )
             assert completed.status == "completed"
             assert completed.wait_reason == "candidate_confirmed"
@@ -822,60 +856,9 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
                     )
                 ).all()
             ]
-            assert keys == ["keyframe", "video", "video_drift_review"]
+            assert keys == ["identity_review", "keyframe", "video", "video_drift_review"]
 
-        async with admin_factory() as session:
-            profile = await session.scalar(select(ProjectCreativeProfile).where(
-                ProjectCreativeProfile.project_id == project.id,
-            ))
-            assert profile is not None
-            profile.director_autonomy = "ASSIST"
-            profile.version += 1
-            await session.commit()
-        async with factory() as session:
-            await set_rls_context(
-                session,
-                user_id=actor.id,
-                workspace_id=project.workspace_id,
-                project_id=project.id,
-            )
-            denied_decision = uuid4()
-            with pytest.raises(ConflictError) as denied:
-                await director_api.delegate_shot_execution_to_director(
-                    project_id=project.id,
-                    shot_id=shot.id,
-                    body=director_api.DirectorRuntimeDelegationBody(
-                        decision_id=denied_decision,
-                        execution=body,
-                        authorization_expires_at=datetime.now(UTC) + timedelta(minutes=15),
-                        max_steps=6,
-                    ),
-                    user=actor,
-                    session=session,
-                    _csrf="controlled",
-                )
-            assert denied.value.details["code"] == "DIRECTOR_AUTO_REQUIRED"
-            await session.rollback()
-            await set_rls_context(
-                session,
-                user_id=actor.id,
-                workspace_id=project.workspace_id,
-                project_id=project.id,
-            )
-            assert await session.scalar(select(func.count()).select_from(
-                ProductionCommandAuthorization,
-            ).where(
-                ProductionCommandAuthorization.command_key == f"approved:{denied_decision}",
-            )) == 0
     finally:
         await app_engine.dispose()
         await admin_engine.dispose()
-        try:
-            async with await psycopg.AsyncConnection.connect(
-                admin_dsn, autocommit=True,
-            ) as admin:
-                await admin.execute(
-                    f"ALTER ROLE {CHECKPOINT_ROLE} NOLOGIN PASSWORD NULL"
-                )
-        finally:
-            await _drop_database(dbname)
+        await _drop_database(dbname)

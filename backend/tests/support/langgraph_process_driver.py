@@ -10,13 +10,13 @@ from typing import Literal, cast
 from uuid import UUID
 
 import psycopg
+from app.config import Settings
 from app.contracts.director_runtime import ResumeSignal, RuntimeInput
 from app.contracts.production_commands import ExecutionReceipt
 from app.contracts.production_facts import ExecutionFact
+from app.director.runtime.checkpoint import scoped_checkpointer
 from app.director.runtime.langgraph_adapter import LangGraphDirectorRuntime
 from app.director.runtime.ports import RuntimeDecisionFact, RuntimeProposalFact
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 
 class DatabaseClaims:
@@ -96,12 +96,10 @@ def _spec() -> dict[str, object]:
 
 async def _run() -> int:
     spec = _spec()
-    connection_string = str(spec["connection_string"])
+    settings = Settings()
+    connection_string = settings.database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
     request = RuntimeInput.model_validate(spec["request"])
-    serializer = JsonPlusSerializer(allowed_msgpack_modules=())
-    async with AsyncPostgresSaver.from_conn_string(
-        connection_string, serde=serializer,
-    ) as saver:
+    async with scoped_checkpointer(settings, project_id=request.scope.project_id) as saver:
         runtime = LangGraphDirectorRuntime(
             checkpointer=saver,
             tools=DatabaseTools(connection_string, spec),

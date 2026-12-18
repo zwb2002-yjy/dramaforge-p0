@@ -10,7 +10,6 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
-    Enum,
     ForeignKey,
     Index,
     Integer,
@@ -19,30 +18,32 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import JSON
 
+# Same-domain leaf models: egress declarations/policy are registered through this
+# access models entry so the shared registry keeps its recorded dependencies.
+from app.access.egress_models import (  # noqa: F401  (registration only)
+    ProjectEgressPolicyHead,
+    ProjectEgressPolicyRevision,
+    ProviderDestinationRevision,
+)
 from app.shared.base import Base
 from app.shared.db_types import CURRENCY_CODE, JSON_DOCUMENT
 from app.shared.enums import ProjectStage
-
-# PG native enums (create_type=False — Alembic owns types); SQLite uses string values.
-_project_stage = Enum(
-    ProjectStage,
-    name="project_stage",
-    native_enum=True,
-    create_constraint=False,
-    values_callable=lambda e: [m.value for m in e],
-    validate_strings=True,
-)
+from app.shared.pg_enums import PROJECT_STAGE, col_enum
 
 
 class Workspace(Base):
     __tablename__ = "workspaces"
     __table_args__ = (
         UniqueConstraint("owner_user_id", "name", name="uq_workspaces_owner_name"),
+        UniqueConstraint("id", "owner_user_id", name="uq_workspaces_id_owner"),
+        CheckConstraint("version > 0", name="ck_workspaces_version_positive"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -61,6 +62,7 @@ class Workspace(Base):
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (CheckConstraint("version > 0", name="ck_users_version_positive"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
@@ -77,18 +79,11 @@ class User(Base):
 
 
 class InstanceBootstrapState(Base):
-    """Non-sensitive singleton tracking the first self-hosted Owner.
-
-    This table intentionally has no user-scoped RLS: unauthenticated bootstrap
-    must be able to answer only whether an Owner already exists. User records
-    remain protected by their existing FORCE RLS policy.
-    """
+    """Singleton recording whether the first self-hosted Owner was created."""
 
     __tablename__ = "instance_bootstrap_state"
     __table_args__ = (
-        CheckConstraint(
-            "singleton_id = 1", name="ck_instance_bootstrap_state_singleton"
-        ),
+        CheckConstraint("singleton_id = 1", name="ck_instance_bootstrap_state_singleton"),
     )
 
     singleton_id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
@@ -103,7 +98,37 @@ class InstanceBootstrapState(Base):
 class Project(Base):
     __tablename__ = "projects"
     __table_args__ = (
-        UniqueConstraint("workspace_id", "name", name="uq_projects_workspace_name"),
+        Index(
+            "uq_projects_workspace_name",
+            "workspace_id",
+            "name",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+            sqlite_where=text("deleted_at IS NULL"),
+        ),
+        CheckConstraint("aspect_ratio IN ('9:16','16:9')", name="ck_projects_aspect"),
+        CheckConstraint("budget_limit >= 0", name="ck_projects_budget"),
+        CheckConstraint("version > 0", name="ck_projects_version"),
+        UniqueConstraint("id", "workspace_id", name="uq_projects_id_workspace"),
+        CheckConstraint(
+            "work_type IS NULL OR work_type IN "
+            "('animation_promo','single_comic','serial_comic')",
+            name="ck_projects_work_type",
+        ),
+        CheckConstraint("length(creative_goal) <= 16000", name="ck_projects_creative_goal_length"),
+        CheckConstraint("length(audience) <= 2000", name="ck_projects_audience_length"),
+        CheckConstraint(
+            "planned_duration_seconds IS NULL OR "
+            "(planned_duration_seconds > 0 AND planned_duration_seconds < 1000000000)",
+            name="ck_projects_planned_duration",
+        ),
+        CheckConstraint(
+            "planned_episode_count IS NULL OR (planned_episode_count > 0 AND "
+            "(work_type IS NULL OR "
+            "(work_type = 'single_comic' AND planned_episode_count = 1) OR "
+            "(work_type = 'serial_comic' AND planned_episode_count >= 2)))",
+            name="ck_projects_episode_plan",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -112,20 +137,28 @@ class Project(Base):
     )
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     stage: Mapped[ProjectStage | str] = mapped_column(
-        _project_stage.with_variant(String(32), "sqlite"),
+        col_enum(PROJECT_STAGE, 32),
         nullable=False,
         default=ProjectStage.DRAFT,
     )
     aspect_ratio: Mapped[str] = mapped_column(String(8), nullable=False)
     target_platform: Mapped[str] = mapped_column(String(40), nullable=False, default="general")
+    work_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    creative_goal: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    audience: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    planned_duration_seconds: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+    planned_episode_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     style_bible: Mapped[dict[str, object]] = mapped_column(
         JSON_DOCUMENT, nullable=False, default=dict
     )
     budget_limit: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
-    budget_currency: Mapped[str] = mapped_column(
-        CURRENCY_CODE, nullable=False, default="USD"
-    )
+    budget_currency: Mapped[str] = mapped_column(CURRENCY_CODE, nullable=False, default="USD")
     provider_dispatch_frozen: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    allow_external_cloud: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false(),
+    )
+    external_cloud_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -145,9 +178,7 @@ class UserProjectPreference(Base):
     project_id: Mapped[UUID] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
-    workspace_state: Mapped[dict[str, object]] = mapped_column(
-        JSON, nullable=False, default=dict
-    )
+    workspace_state: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -157,7 +188,7 @@ class UserProjectPreference(Base):
 
 
 class ProjectCreativeProfile(Base):
-    """One canonical Creative Profile per Project (V1 Template/Free start)."""
+    """One Creative Profile per project, with retained historical template provenance."""
 
     __tablename__ = "project_creative_profiles"
 
@@ -166,13 +197,11 @@ class ProjectCreativeProfile(Base):
         ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, unique=True
     )
     start_type: Mapped[str] = mapped_column(String(16), nullable=False, default="FREE")
-    created_from_template_key: Mapped[str | None] = mapped_column(
-        String(80), nullable=True
-    )
+    created_from_template_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
     template_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
     template_contract_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    director_autonomy: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="ASSIST"
+    _retired_director_autonomy: Mapped[str | None] = mapped_column(
+        "retired_director_autonomy", String(16), deferred=True
     )
     selected_genre: Mapped[str | None] = mapped_column(String(80), nullable=True)
     selected_style_ids: Mapped[list[str]] = mapped_column(
@@ -181,9 +210,7 @@ class ProjectCreativeProfile(Base):
     selected_skill_ids: Mapped[list[str]] = mapped_column(
         JSON_DOCUMENT, nullable=False, default=list
     )
-    selected_shot_language: Mapped[str | None] = mapped_column(
-        String(80), nullable=True
-    )
+    selected_shot_language: Mapped[str | None] = mapped_column(String(80), nullable=True)
     asset_slot_requirements: Mapped[dict[str, object]] = mapped_column(
         JSON_DOCUMENT, nullable=False, default=dict
     )

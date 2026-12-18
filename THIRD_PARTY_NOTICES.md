@@ -10,6 +10,11 @@ the license files shipped by each dependency before redistributing a built
 image. Provider services, optional local models, voices, fonts, input media and
 generated media are not relicensed by DramaForge.
 
+The empty project lobby can play a bundled example, `frontend/public/examples/lantern-scene.mp4`.
+It is the synthetic lantern scene recorded in DramaForge's EV199 acceptance run.
+`lantern-scene.webp` is a still from that video. The example is displayed as sample
+media and is not added to a user's projects or production history.
+
 Any optional third-party model or evaluator added by an operator remains the
 operator's responsibility for provenance, license, training-data terms and
 permitted use.

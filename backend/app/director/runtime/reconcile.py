@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 from typing import Literal
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope
+from app.contracts.production_facts import ExecutionTrackingReader
 from app.director.runtime.models import DirectorRuntimeWakeup
 from app.director.runtime.wakeups import DirectorRuntimeWakeupService
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
-from app.production.application.facts import ProductionFacts
 
 _SUCCESS = frozenset(
     {"succeeded", "completed", "cached", "completed_after_cancel", "late_completed"}
@@ -24,18 +24,22 @@ _FAILURE = frozenset({"failed", "cancelled"})
 class DirectorRuntimeFactReconciler:
     """Schedule the next durable signal from facts already committed by the app."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self, session: AsyncSession, *, read_tracking: ExecutionTrackingReader,
+    ) -> None:
         self._session = session
+        self._read_tracking = read_tracking
 
     async def reconcile(self, turn: DirectorTurn) -> DirectorRuntimeWakeup | None:
         if (
-            turn.runtime_execution_id is None
+            turn.turn_kind == "agent"
+            or turn.runtime_execution_id is None
             or turn.runtime_revision is None
             or len(turn.node_run_ids or []) != 1
         ):
             return None
         run_id = UUID(str(turn.node_run_ids[0]))
-        tracking = await ProductionFacts(self._session).tracking(
+        tracking = await self._read_tracking(
             project_id=turn.project_id,
             run_id=run_id,
         )
@@ -64,11 +68,7 @@ class DirectorRuntimeFactReconciler:
                 actor_id=turn.actor_id,
             ),
             turn_id=turn.id,
-            signal_id=uuid5(
-                NAMESPACE_URL,
-                f"dramaforge:runtime-reconcile:{turn.runtime_execution_id}:"
-                f"{turn.runtime_revision}:{event.event_id}:{reason}",
-            ),
+            signal_id=event.event_id,
             reason=reason,
             reference_id=event.event_id,
             expected_revision=turn.runtime_revision,

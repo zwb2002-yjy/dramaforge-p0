@@ -10,6 +10,7 @@ shared ProposalCommandRegistry so only explicitly accepted operations apply.
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import cast
@@ -18,12 +19,22 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.models import User
+from app.access.models import Project, User
 from app.assets.models import Episode, Scene, ScriptDocument, Shot
-from app.assets.script_import import ParsedScript, parse_script_markdown
+from app.assets.script_import import ParsedScript, parse_script_markdown, parse_serial_draft
 from app.director.assistant_models import DirectorMessage, DirectorThread
+from app.director.proposal_creation import ProposalItemDraft, create_proposal
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
-from app.shared.errors import ValidationAppError
+from app.director.story_expression import freeze_story_expressions
+from app.events.models import EventLog
+from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.story_expression import (
+    STORY_EXPRESSIONS_ITEM,
+    DirectionExpressionSnapshot,
+    StoryExpressionItem,
+)
+
+OWNER_STORY_DRAFT_EVENT = "story_draft_authored"
 
 
 @dataclass(frozen=True)
@@ -43,7 +54,7 @@ class StoryProposalResult:
     operations: list[dict[str, object]]
 
 
-async def _get_or_create_project_thread(
+async def get_or_create_project_thread(
     session: AsyncSession,
     *,
     project_id: UUID,
@@ -62,7 +73,7 @@ async def _get_or_create_project_thread(
         project_id=project_id,
         scope_type="project",
         scope_entity_id=project_id,
-        title="Story authoring",
+        title="Director",
         created_by=actor.id,
     )
     session.add(thread)
@@ -110,18 +121,13 @@ class _StorySnapshot:
         )
 
 
-async def _load_snapshot(session: AsyncSession, *, project_id: UUID) -> _StorySnapshot:
-    episodes = list(
-        (
-            await session.execute(
-                select(Episode)
-                .where(Episode.project_id == project_id)
-                .order_by(Episode.episode_number, Episode.id)
-            )
-        )
-        .scalars()
-        .all()
-    )
+async def _load_snapshot(
+    session: AsyncSession, *, project_id: UUID, episode_number: int | None
+) -> _StorySnapshot:
+    query = select(Episode).where(Episode.project_id == project_id)
+    if episode_number is not None:
+        query = query.where(Episode.episode_number == episode_number)
+    episodes = list(await session.scalars(query.order_by(Episode.episode_number, Episode.id)))
     scenes: list[Scene] = []
     if episodes:
         scenes = list(
@@ -198,6 +204,8 @@ def _shot_payload(
 def _build_operations(
     *,
     snapshot: _StorySnapshot,
+    include_document: bool,
+    confirm_document_for_expressions: bool,
     parsed: ParsedScript,
     document: ScriptDocument | None,
     content_hash: str,
@@ -306,7 +314,10 @@ def _build_operations(
                 )
             )
 
-    if document is None or document.content_hash != content_hash:
+    if include_document and (
+        document is None or document.content_hash != content_hash
+        or confirm_document_for_expressions
+    ):
         operations.append(
             ProposalItemInput(
                 command="story.set_script_document",
@@ -418,7 +429,8 @@ def _operation_dict(item: ProposalItemInput) -> dict[str, object]:
         "command": item.command,
         "action": item.action,
         "expected_target_version": item.expected_target_version,
-        "proposed": item.payload,
+        "proposed": {key: value for key, value in item.payload.items()
+                     if key != "_story_request_fingerprint"},
         "rationale": item.rationale,
     }
 
@@ -432,6 +444,8 @@ async def create_story_proposal(
     filename: str,
     draft_text: str,
     idempotency_key: str,
+    authored_by_owner: bool = False,
+    direction_expressions: DirectionExpressionSnapshot | None = None,
 ) -> StoryProposalResult:
     """Persist one typed Story proposal without mutating canonical Story rows."""
 
@@ -441,6 +455,31 @@ async def create_story_proposal(
             details={"code": "STORY_DRAFT_REQUIRED"},
         )
 
+    # Serialize key lookup and insertion, including concurrent different keys
+    # that would otherwise race the shared project proposal thread.
+    project = await session.scalar(
+        select(Project).where(Project.id == project_id).with_for_update()
+    )
+    if project is None:
+        raise NotFoundError("project not found")
+    is_serial = project.work_type == "serial_comic"
+    episodes: list[ParsedScript] | None = None
+    expressions: dict[str, StoryExpressionItem] = {}
+    fingerprint = {"brief": brief, "filename": filename, "draft_text": draft_text}
+    if direction_expressions is not None:
+        episodes = (
+            parse_serial_draft(draft_text) if is_serial else [parse_script_markdown(draft_text)]
+        )
+        expressions = freeze_story_expressions(draft_text, episodes, direction_expressions)
+    request_hash = hashlib.sha256(json.dumps(
+        {
+            **fingerprint,
+            **({"direction_expressions": {
+                key: evidence.model_dump(mode="json") for key, evidence in expressions.items()
+            }} if expressions else {}),
+        },
+        sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
     existing = await _find_by_idempotency_key(
         session,
         project_id=project_id,
@@ -448,6 +487,12 @@ async def create_story_proposal(
     )
     if existing is not None:
         existing_proposal, existing_items = existing
+        if any((item.payload or {}).get("_story_request_fingerprint") != request_hash
+               for item in existing_items):
+            raise ConflictError(
+                "Story request key is already bound to a different or unverifiable request",
+                details={"code": "STORY_PROPOSAL_REQUEST_REUSED"},
+            )
         operations = [
             _operation_dict(
                 ProposalItemInput(
@@ -467,27 +512,46 @@ async def create_story_proposal(
             operations=operations,
         )
 
-    parsed = parse_script_markdown(draft_text)
-    snapshot = await _load_snapshot(session, project_id=project_id)
+    if episodes is None:
+        episodes = (
+            parse_serial_draft(draft_text) if is_serial else [parse_script_markdown(draft_text)]
+        )
     document = await _latest_document(session, project_id=project_id)
     content_hash = hashlib.sha256(draft_text.encode("utf-8")).hexdigest()
-    operation_inputs = _build_operations(
-        snapshot=snapshot,
-        parsed=parsed,
-        document=document,
-        content_hash=content_hash,
-        filename=filename,
-        raw_text=draft_text,
-        brief=brief,
-        idempotency_key=idempotency_key,
-    )
+    operation_inputs: list[ProposalItemInput] = []
+    for index, episode in enumerate(episodes):
+        # Each serial draft touches only the episodes named in its text.
+        snapshot = await _load_snapshot(
+            session,
+            project_id=project_id,
+            episode_number=episode.episode_number if is_serial else None,
+        )
+        operation_inputs.extend(
+            _build_operations(
+                snapshot=snapshot,
+                parsed=episode,
+                document=document,
+                include_document=index == 0,
+                confirm_document_for_expressions=bool(expressions),
+                content_hash=content_hash,
+                filename=filename,
+                raw_text=draft_text,
+                brief=brief,
+                idempotency_key=idempotency_key,
+            )
+        )
+    if expressions.keys() - {operation.key for operation in operation_inputs}:
+        raise ValidationAppError(
+            "已确认表达点没有精确对应的剧本采用命令。",
+            details={"code": "STORY_EXPRESSION_UNMAPPED"},
+        )
     if not operation_inputs:
         raise ValidationAppError(
             "story draft matches the current canonical story",
             details={"code": "STORY_PROPOSAL_NO_DIFF"},
         )
 
-    thread = await _get_or_create_project_thread(
+    thread = await get_or_create_project_thread(
         session,
         project_id=project_id,
         actor=actor,
@@ -502,41 +566,41 @@ async def create_story_proposal(
                 created_by=actor.id,
             )
         )
-    proposal = DirectorProposal(
-        project_id=project_id,
-        thread_id=thread.id,
+    proposal, items = await create_proposal(
+        session,
+        thread=thread,
         scope_type="project",
         scope_entity_id=project_id,
-        status="pending",
         created_by=actor.id,
+        items=[
+            ProposalItemDraft(
+                command=op.command,
+                payload={
+                    **op.payload, "key": op.key, "sort_order": sort_order,
+                    "_story_request_fingerprint": request_hash,
+                    **({STORY_EXPRESSIONS_ITEM: expressions[op.key].model_dump(mode="json")}
+                        if op.key in expressions else {}),
+                },
+                expected_target_version=op.expected_target_version,
+                rationale=op.rationale or "",
+                benefit="按脚本草稿结构更新 Canonical Story",
+                cost="仅修改被用户接受的 Scene/Shot/Episode 结构",
+                risk=(
+                    "结构变化可能影响已绑定的镜头与制作事实；"
+                    "删除带正式媒体/执行记录的 Shot 会 fail closed"
+                ),
+                impact=op.key,
+            )
+            for sort_order, op in enumerate(operation_inputs)
+        ],
     )
-    session.add(proposal)
-    await session.flush()
-
-    items: list[DirectorProposalItem] = []
-    for sort_order, op in enumerate(operation_inputs):
-        payload = dict(op.payload)
-        payload["key"] = op.key
-        payload["sort_order"] = sort_order
-        item = DirectorProposalItem(
-            proposal_id=proposal.id,
-            project_id=project_id,
-            command=op.command,
-            payload=payload,
-            expected_target_version=op.expected_target_version,
-            rationale=op.rationale or "",
-            benefit="按脚本草稿结构更新 Canonical Story",
-            cost="仅修改被用户接受的 Scene/Shot/Episode 结构",
-    risk=(
-        "结构变化可能影响已绑定的镜头与制作事实；"
-        "删除带正式媒体/执行记录的 Shot 会 fail closed"
-    ),
-            impact=op.key,
-            status="pending",
-        )
-        session.add(item)
-        items.append(item)
-    await session.flush()
+    if authored_by_owner:
+        session.add(EventLog(
+            project_id=project_id, actor_id=actor.id, aggregate_type="proposal",
+            aggregate_id=proposal.id, event_type=OWNER_STORY_DRAFT_EVENT, schema_version=1,
+            payload={"draft_hash": content_hash, "request_fingerprint": request_hash},
+        ))
+        await session.flush()
     operations = [_operation_dict(op) for op in operation_inputs]
     return StoryProposalResult(
         proposal=proposal,
@@ -588,8 +652,53 @@ async def _find_by_idempotency_key(
     return None
 
 
+async def create_film_story_update_proposal(
+    session: AsyncSession, *, project: Project, actor: User, command_key: str,
+    operations: list[ProposalItemInput],
+) -> StoryProposalResult:
+    """Stage only the already frozen body/document edits from an approved plan."""
+    if not operations or len({operation.key for operation in operations}) != len(operations):
+        raise ValidationAppError("改稿必须包含唯一的正文命令")
+    drafts = [ProposalItemDraft(
+        command=operation.command,
+        payload={
+            **operation.payload, "idempotency_key": command_key,
+            "key": operation.key, "sort_order": index,
+        },
+        expected_target_version=operation.expected_target_version,
+        rationale=operation.rationale,
+    ) for index, operation in enumerate(operations)]
+    existing = await _find_by_idempotency_key(
+        session, project_id=project.id, idempotency_key=command_key,
+    )
+    if existing is not None:
+        proposal, items = existing
+        if proposal.created_by != actor.id or {
+            (item.command, item.expected_target_version, json.dumps(item.payload, sort_keys=True))
+            for item in items
+        } != {
+            (draft.command, draft.expected_target_version,
+             json.dumps(draft.payload, sort_keys=True))
+            for draft in drafts
+        } or len(items) != len(drafts):
+            raise ConflictError("原改稿命令已绑定其他内容")
+    else:
+        thread = await get_or_create_project_thread(session, project_id=project.id, actor=actor)
+        proposal, items = await create_proposal(
+            session, thread=thread, scope_type="project", scope_entity_id=project.id,
+            created_by=actor.id, items=drafts,
+        )
+    item_order = {operation.key: index for index, operation in enumerate(operations)}
+    return StoryProposalResult(
+        proposal=proposal,
+        items=sorted(items, key=lambda item: item_order[str(item.payload["key"])]),
+        operations=[_operation_dict(operation) for operation in operations],
+    )
+
+
 __all__ = [
     "ProposalItemInput",
     "StoryProposalResult",
+    "create_film_story_update_proposal",
     "create_story_proposal",
 ]

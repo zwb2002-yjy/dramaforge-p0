@@ -1,14 +1,19 @@
-"""Read-only model catalog access. Seeds are written by migrations only."""
+"""Read-only application access to the versioned model catalog.
+
+The maintenance-only catalog sync writes revisions outside the application role.
+"""
 
 from __future__ import annotations
 
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.providers.catalog_loader import CATALOG_MODELS
 from app.providers.catalog_models import ModelCatalogEntry
+from app.providers.catalog_publication import effective_publication_lifecycle
 
 
 class ModelCatalogService:
@@ -25,22 +30,46 @@ class ModelCatalogService:
         media_kind: str | None = None,
         lifecycle: str | None = None,
     ) -> list[ModelCatalogEntry]:
-        stmt = select(ModelCatalogEntry)
+        # Historical database rows can still be addressed by frozen operation ID.
+        # The configuration picker only offers revisions shipped by this build.
+        identities = [
+            (
+                item["provider_type"], item["protocol_profile"],
+                item["model_id"], item["model_revision"],
+            )
+            for item in CATALOG_MODELS
+        ]
+        stmt = select(ModelCatalogEntry).where(
+            tuple_(
+                ModelCatalogEntry.provider_type,
+                ModelCatalogEntry.protocol_profile,
+                ModelCatalogEntry.model_id,
+                ModelCatalogEntry.model_revision,
+            ).in_(identities)
+        )
         if provider_type is not None:
             stmt = stmt.where(ModelCatalogEntry.provider_type == provider_type)
         if protocol_profile is not None:
             stmt = stmt.where(ModelCatalogEntry.protocol_profile == protocol_profile)
         if media_kind is not None:
             stmt = stmt.where(ModelCatalogEntry.media_kind == media_kind)
-        if lifecycle is not None:
-            stmt = stmt.where(ModelCatalogEntry.lifecycle == lifecycle)
         stmt = stmt.order_by(
             ModelCatalogEntry.provider_type,
             ModelCatalogEntry.protocol_profile,
             ModelCatalogEntry.model_id,
             ModelCatalogEntry.model_revision,
         )
-        return list((await self._session.execute(stmt)).scalars().all())
+        rows = list((await self._session.execute(stmt)).scalars().all())
+        if lifecycle is None:
+            return rows
+        return [
+            row
+            for row in rows
+            if effective_publication_lifecycle(
+                row.provider_type, row.protocol_profile, row.model_id, row.lifecycle
+            )
+            == lifecycle
+        ]
 
     async def entry_for_model(
         self,
@@ -68,16 +97,27 @@ class ModelCatalogService:
         protocol_profile: str,
         model_id: str,
     ) -> ModelCatalogEntry | None:
-        """Return the active revision row, or None when none is active."""
+        """Return the latest active revision when no exact contract was requested."""
+        if (
+            effective_publication_lifecycle(provider_type, protocol_profile, model_id, "active")
+            != "active"
+        ):
+            return None
         return cast(
             ModelCatalogEntry | None,
             await self._session.scalar(
-                select(ModelCatalogEntry).where(
+                select(ModelCatalogEntry)
+                .where(
                     ModelCatalogEntry.provider_type == provider_type,
                     ModelCatalogEntry.protocol_profile == protocol_profile,
                     ModelCatalogEntry.model_id == model_id,
                     ModelCatalogEntry.lifecycle == "active",
                 )
+                .order_by(
+                    ModelCatalogEntry.documented_at.desc().nullslast(),
+                    ModelCatalogEntry.model_revision.desc(),
+                )
+                .limit(1)
             ),
         )
 

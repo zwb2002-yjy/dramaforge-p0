@@ -1,4 +1,4 @@
-"""Alembic environment. Migrations start with S1; BOOT-0 only keeps the project layout."""
+"""Run PostgreSQL migrations against the complete application metadata."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ from logging.config import fileConfig
 
 from alembic import context
 from app.config import get_settings
+from app.model_registry import load_all_models
 from app.shared.base import Base
-from app.shared.model_registry import load_all_models
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config

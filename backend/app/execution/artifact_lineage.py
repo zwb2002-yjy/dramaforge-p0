@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from uuid import UUID
 
 from sqlalchemy import select
@@ -19,6 +20,7 @@ async def _reuse_existing_artifact(
     artifact_type: str,
     produced_by_run_id: UUID | None,
     allow_cross_run_reuse: bool,
+    preserve_original_producer: bool,
 ) -> Artifact:
     if (
         artifact_type != "document"
@@ -47,6 +49,8 @@ async def _reuse_existing_artifact(
                     "artifact_id": str(existing.id),
                 },
             )
+    if preserve_original_producer:
+        return existing
     if existing.storage_state != "available":
         existing.storage_state = "available"
     if produced_by_run_id and existing.produced_by_run_id is None:
@@ -66,6 +70,8 @@ async def get_or_create_artifact(
     byte_size: int,
     produced_by_run_id: UUID | None,
     allow_cross_run_reuse: bool = False,
+    preserve_original_producer: bool = False,
+    on_insert: Callable[[Artifact], Awaitable[None]] | None = None,
 ) -> Artifact:
     """Persist an Artifact without reassigning Shot media between NodeRuns."""
     existing = (
@@ -84,6 +90,7 @@ async def get_or_create_artifact(
             artifact_type=artifact_type,
             produced_by_run_id=produced_by_run_id,
             allow_cross_run_reuse=allow_cross_run_reuse,
+            preserve_original_producer=preserve_original_producer,
         )
 
     artifact = Artifact(
@@ -103,7 +110,6 @@ async def get_or_create_artifact(
         async with session.begin_nested():
             session.add(artifact)
             await session.flush()
-        return artifact
     except IntegrityError:
         winner = (
             await session.execute(
@@ -122,4 +128,8 @@ async def get_or_create_artifact(
             artifact_type=artifact_type,
             produced_by_run_id=produced_by_run_id,
             allow_cross_run_reuse=allow_cross_run_reuse,
+            preserve_original_producer=preserve_original_producer,
         )
+    if on_insert is not None:
+        await on_insert(artifact)
+    return artifact

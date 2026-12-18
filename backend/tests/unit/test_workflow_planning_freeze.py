@@ -15,15 +15,11 @@ from app.director.workflows.layered_planning import (
     SceneStoryboardPlanPayload,
     ShotPlanPayload,
 )
-from app.director.workflows.layered_production_service import (
-    materialize_episode_plan,
-    materialize_scene_storyboard,
-)
 from app.director.workflows.library import get_default_registry
 from app.director.workflows.resolver import WorkflowTemplateResolver
 from app.director.workflows.workflow_read_models import (
-    build_project_workflow_overview,
-    build_shot_workflow_state,
+    build_project_production_overview,
+    build_shot_production_workflow,
 )
 from app.providers.capabilities import Capability
 from app.providers.manifest import (
@@ -34,6 +30,10 @@ from app.providers.manifest import (
     SubmissionSemantics,
 )
 from sqlalchemy import select
+from tests.unit.layered_plan_fixtures import (
+    seed_episode_plan,
+    seed_scene_storyboard,
+)
 
 
 @pytest.fixture
@@ -140,11 +140,11 @@ def _storyboard(specs: list[dict[str, object]]) -> SceneStoryboardPlanPayload:
 @pytest.mark.asyncio
 async def test_shot_workflow_state_reports_frozen_template(session) -> None:
     project = await _seed_project(session)
-    episode = await materialize_episode_plan(
+    episode = await seed_episode_plan(
         session, project_id=project.id, plan=_episode_plan_payload()
     )
     scene1 = (await session.execute(_scene_query(episode.id, 1))).scalar_one()
-    shots = await materialize_scene_storyboard(
+    shots = await seed_scene_storyboard(
         session,
         project_id=project.id,
         scene=scene1,
@@ -161,8 +161,8 @@ async def test_shot_workflow_state_reports_frozen_template(session) -> None:
     )
     await session.flush()
 
-    state = build_shot_workflow_state(shot=shots[1], episode_id=episode.id)
-    assert state.workflow_template_key == "two-character-dialogue-v1"
+    state = build_shot_production_workflow(shot=shots[1], episode_id=episode.id)
+    assert state.production_template_key == "two-character-dialogue-v1"
     assert state.template_resolution_status == "RESOLVED"
     assert state.template_contract_hash is not None
     assert state.quality_policy_id == "two-character-dialogue-quality-v1"
@@ -170,8 +170,8 @@ async def test_shot_workflow_state_reports_frozen_template(session) -> None:
     assert state.capability_assessment is None
 
     # Un-frozen shot reports honest NONE, never an auto-substituted template.
-    other = build_shot_workflow_state(shot=shots[0], episode_id=episode.id)
-    assert other.workflow_template_key is None
+    other = build_shot_production_workflow(shot=shots[0], episode_id=episode.id)
+    assert other.production_template_key is None
     assert other.template_resolution_status == "NONE"
 
 
@@ -179,11 +179,11 @@ async def test_shot_workflow_state_reports_frozen_template(session) -> None:
 async def test_frozen_unknown_template_reads_unavailable(session) -> None:
     """A frozen key that later disappears from the registry must not lie."""
     project = await _seed_project(session)
-    episode = await materialize_episode_plan(
+    episode = await seed_episode_plan(
         session, project_id=project.id, plan=_episode_plan_payload()
     )
     scene1 = (await session.execute(_scene_query(episode.id, 1))).scalar_one()
-    shots = await materialize_scene_storyboard(
+    shots = await seed_scene_storyboard(
         session,
         project_id=project.id,
         scene=scene1,
@@ -192,7 +192,7 @@ async def test_frozen_unknown_template_reads_unavailable(session) -> None:
     shots[0].director_state = {"workflow_template_key": "removed-template-v1"}
     await session.flush()
 
-    state = build_shot_workflow_state(shot=shots[0], episode_id=episode.id)
+    state = build_shot_production_workflow(shot=shots[0], episode_id=episode.id)
     assert state.template_resolution_status == "UNAVAILABLE"
     assert state.template_version is None
 
@@ -230,7 +230,7 @@ async def test_project_overview_counts_and_unsupported(session) -> None:
     )
 
     project = await _seed_project(session)
-    episode = await materialize_episode_plan(
+    episode = await seed_episode_plan(
         session, project_id=project.id, plan=_episode_plan_payload()
     )
     scenes = (
@@ -241,13 +241,13 @@ async def test_project_overview_counts_and_unsupported(session) -> None:
         .all()
     )
     by_number = {s.scene_number: s for s in scenes}
-    shots_s1 = await materialize_scene_storyboard(
+    shots_s1 = await seed_scene_storyboard(
         session,
         project_id=project.id,
         scene=by_number[1],
         storyboard=_storyboard([{"shot_number": 1, "visual_description": "a"}]),
     )
-    shots_s2 = await materialize_scene_storyboard(
+    shots_s2 = await seed_scene_storyboard(
         session,
         project_id=project.id,
         scene=by_number[2],
@@ -267,7 +267,7 @@ async def test_project_overview_counts_and_unsupported(session) -> None:
     shots_s2[0].director_state = participation_director_state(plan)
     await session.flush()
 
-    overview = build_project_workflow_overview(
+    overview = build_project_production_overview(
         project_id=project.id,
         scenes=[(episode, s) for s in sorted(scenes, key=lambda x: x.scene_number)],
         shots_by_scene={by_number[1].id: list(shots_s1), by_number[2].id: list(shots_s2)},

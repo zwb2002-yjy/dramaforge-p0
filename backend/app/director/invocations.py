@@ -10,9 +10,11 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import require_project_scope
 from app.director.invocation_models import DirectorInvocation
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.runtime_admission import require_new_work
 
 
 def _hash(value: object) -> str:
@@ -30,6 +32,7 @@ class InvocationService:
         attempt: int, model_resolution: dict[str, object], request_snapshot: dict[str, object],
         output_schema: dict[str, object], intent_version: str,
     ) -> DirectorInvocation:
+        require_project_scope(self._session, project_id)
         if (not invocation_key or len(invocation_key) > 200 or not step_key
                 or len(step_key) > 160 or attempt < 1 or not intent_version
                 or len(intent_version) > 100):
@@ -53,6 +56,7 @@ class InvocationService:
             if existing.input_hash != fingerprint:
                 raise ConflictError("Invocation identity was reused with different input")
             return existing
+        require_new_work()
         row = DirectorInvocation(
             project_id=project_id, turn_id=turn_id, invocation_key=invocation_key,
             step_key=step_key, attempt=attempt, input_hash=fingerprint,
@@ -64,6 +68,7 @@ class InvocationService:
         return row
 
     async def get(self, *, project_id: UUID, invocation_id: UUID) -> DirectorInvocation:
+        require_project_scope(self._session, project_id)
         row = await self._session.scalar(select(DirectorInvocation).where(
             DirectorInvocation.id == invocation_id, DirectorInvocation.project_id == project_id,
         ).with_for_update().execution_options(populate_existing=True))
@@ -76,6 +81,7 @@ class InvocationService:
     ) -> list[DirectorInvocation]:
         """Return the durable call history in execution order for recovery."""
 
+        require_project_scope(self._session, project_id)
         rows = await self._session.scalars(
             select(DirectorInvocation).where(
                 DirectorInvocation.project_id == project_id,
@@ -91,9 +97,11 @@ class InvocationService:
 
         False never authorizes resubmission, even if a previous response is lost.
         """
+        require_project_scope(self._session, project_id)
         row = await self.get(project_id=project_id, invocation_id=invocation_id)
         if row.status != "prepared":
             return False
+        require_new_work()
         row.status = "submission_started"
         row.submission_started_at = datetime.now(UTC)
         await self._session.flush()
@@ -103,6 +111,7 @@ class InvocationService:
         self, *, project_id: UUID, invocation_id: UUID, output: BaseModel,
         token_usage: dict[str, object], reported_cost: Decimal | None = None,
     ) -> DirectorInvocation:
+        require_project_scope(self._session, project_id)
         row = await self.get(project_id=project_id, invocation_id=invocation_id)
         if type(output).model_json_schema(mode="validation") != row.output_schema:
             raise ConflictError("Invocation output schema changed")
@@ -130,6 +139,7 @@ class InvocationService:
         return row
 
     async def mark_unknown(self, *, project_id: UUID, invocation_id: UUID) -> None:
+        require_project_scope(self._session, project_id)
         row = await self.get(project_id=project_id, invocation_id=invocation_id)
         if row.status == "unknown_submission":
             return
@@ -142,6 +152,7 @@ class InvocationService:
     async def record_failure(
         self, *, project_id: UUID, invocation_id: UUID, error_code: str,
     ) -> None:
+        require_project_scope(self._session, project_id)
         row = await self.get(project_id=project_id, invocation_id=invocation_id)
         if row.status == "failed" and row.error_code == error_code:
             return

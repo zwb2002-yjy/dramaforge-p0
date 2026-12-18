@@ -3,9 +3,8 @@
 Business code must depend on :class:`Capability` + :class:`CapabilityRouter` +
 typed contracts — never on a concrete provider module. This test scans every
 business source file under ``backend/app`` (excluding ``providers/``) for
-imports of concrete provider modules and fails on any file outside an explicit
-LEGACY_COMPAT allowlist. The allowlist pins the legacy surface so it can only
-shrink (Phase 12 removes the exceptions), never grow.
+imports of concrete provider modules. No business file is exempt from this
+restriction.
 """
 
 from __future__ import annotations
@@ -24,15 +23,8 @@ _FORBIDDEN_PROVIDER_MODULES = (
     "app.providers.volcengine",
     "app.providers.openai",
     "app.providers.local_tts",
-    "app.providers.comfyui",
-    "app.providers.azure_tts",
     "app.providers.fake",
 )
-
-# LEGACY_COMPAT: business files still reaching into concrete provider modules.
-# Each entry is (path, removal condition). These are the pre-V3 paths that are
-# being retired; the boundary test refuses any new file from doing the same.
-LEGACY_COMPAT: dict[str, str] = {}
 
 _IMPORT_RE = re.compile(
     r"^\s*(?:from (app\.providers\.[a-z_0-9]+) import|import (app\.providers\.[a-z_0-9]+))\b"
@@ -70,31 +62,11 @@ def test_architecture_boundary_business_never_imports_concrete_providers() -> No
         imports = _concrete_imports(path)
         if not imports:
             continue
-        if rel in LEGACY_COMPAT:
-            continue
         violations[rel] = imports
     assert not violations, (
         "business code imports concrete provider modules: "
         + "; ".join(f"{path} -> {mods}" for path, mods in sorted(violations.items()))
     )
-
-
-def test_legacy_compat_surface_is_exactly_pinned() -> None:
-    """No new business file may import a concrete provider; the LEGACY_COMPAT
-    set is the complete, documented legacy surface."""
-    importers = {
-        _rel(path)
-        for path in _business_files()
-        if _concrete_imports(path)
-    }
-    assert set(LEGACY_COMPAT) >= importers, (
-        f"legacy surface grew: {sorted(importers - set(LEGACY_COMPAT))}"
-    )
-
-
-def test_legacy_compat_entries_exist() -> None:
-    for rel in LEGACY_COMPAT:
-        assert (APP_DIR / rel).is_file(), f"LEGACY_COMPAT path missing: {rel}"
 
 
 def test_providers_layer_never_imports_api_routes() -> None:
@@ -111,8 +83,8 @@ def test_providers_layer_never_imports_api_routes() -> None:
 
 # Spec §126: business code must never *branch* on a concrete provider name.
 # The provider-management surface (credentials / provider-connections / config
-# settings) legitimately names providers; legacy product_path is already pinned
-# as LEGACY_COMPAT. Everything else must route through Capability + ModelSlot.
+# settings) legitimately names providers. Everything else must route through
+# Capability + ModelSlot.
 _PROVIDER_BRANCH_RE = re.compile(
     r"(if |elif |\band\b|\bor\b|\bnot\b|\bin\b).*"
     r"(minimax|volcengine|agnes|kling|jimeng|seedance|seedream)"

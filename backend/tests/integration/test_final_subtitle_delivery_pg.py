@@ -7,6 +7,9 @@ import json
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
+from app.access.models import Project
+from app.api.v1.production import get_artifact_content
 from app.delivery.models import ExportItem
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.final_film import (
@@ -15,12 +18,14 @@ from app.production.final_film import (
     queue_final_film_render,
 )
 from app.runtime.scheduler import NodeRunScheduler
-from app.shared.db import set_rls_context
+from app.shared.errors import NotFoundError
 from app.storage.minio_store import get_object_store
-from sqlalchemy import select, text
+from app.workers.render_context import resolve_manual_render_context
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from test_phase5_restart_recovery_pg import pg_session as pg_session
-from test_phase5_restart_recovery_pg import pytestmark as pytestmark
+from starlette.requests import Request
 from tests.unit.test_final_film_timeline import _fake_enqueue, _seed_renderable_final_film
 
 
@@ -45,6 +50,7 @@ async def test_final_subtitle_pair_is_owned_frozen_and_has_matching_bytes(
         actor_id=user.id,
         idempotency_key=key,
         name="PG subtitle",
+        resolve_context=resolve_manual_render_context,
     )
     # Change live dialogue after dispatch; output must use the frozen default.
     shots[0].dialogue = "Do not leak new dialogue into the queued version"
@@ -57,6 +63,7 @@ async def test_final_subtitle_pair_is_owned_frozen_and_has_matching_bytes(
         actor_id=user.id,
         idempotency_key=key,
         name="PG subtitle",
+        resolve_context=resolve_manual_render_context,
     )
     assert replay.node_run_id == queued.node_run_id
     run = await session.get(NodeRun, queued.node_run_id)
@@ -66,8 +73,7 @@ async def test_final_subtitle_pair_is_owned_frozen_and_has_matching_bytes(
     await execute_final_film_node_run(session, run=run, node=node, obj_store=get_object_store())
     factory = async_sessionmaker(session.bind, expire_on_commit=False)
     async with factory() as reader:
-        await reader.execute(text("SET LOCAL ROLE dramaforge_app"))
-        await set_rls_context(
+        await select_access_scope(
             reader, user_id=user.id, workspace_id=project.workspace_id, project_id=project.id
         )
         job = await get_final_film_status(reader, project_id=project.id, node_run_id=run.id)
@@ -116,11 +122,28 @@ async def test_final_subtitle_pair_is_owned_frozen_and_has_matching_bytes(
         )
         subtitle_id = subtitle.id
     async with factory() as outsider:
-        await outsider.execute(text("SET LOCAL ROLE dramaforge_app"))
-        await set_rls_context(
-            outsider, user_id=user.id, workspace_id=project.workspace_id, project_id=uuid4()
+        other_project = Project(
+            workspace_id=project.workspace_id,
+            name="Other subtitle work",
+            aspect_ratio="16:9",
+            budget_limit=0,
         )
-        assert await outsider.get(Artifact, subtitle_id) is None
+        outsider.add(other_project)
+        await outsider.flush()
+        await select_access_scope(
+            outsider,
+            user_id=user.id,
+            workspace_id=project.workspace_id,
+            project_id=other_project.id,
+        )
+        with pytest.raises(NotFoundError):
+            await get_artifact_content(
+                project_id=other_project.id,
+                artifact_id=subtitle_id,
+                user=user,
+                session=outsider,
+                request=Request({"type": "http", "method": "GET", "headers": []}),
+            )
     # Same Formal source, a new Timeline version with subtitles explicitly off.
     clips[0]["subtitle"] = ""
     clips[0]["subtitle_enabled"] = False
@@ -136,6 +159,7 @@ async def test_final_subtitle_pair_is_owned_frozen_and_has_matching_bytes(
         actor_id=user.id,
         idempotency_key=f"pg-srt:{uuid4().hex}",
         name="Muted subtitle revision",
+        resolve_context=resolve_manual_render_context,
     )
     second_run = await session.get(NodeRun, second.node_run_id)
     second_run.status = "running"

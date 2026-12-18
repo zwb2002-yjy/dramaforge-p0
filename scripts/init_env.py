@@ -12,13 +12,15 @@ from pathlib import Path
 GENERATORS = {
     "POSTGRES_PASSWORD": lambda: secrets.token_urlsafe(32),
     "POSTGRES_APP_PASSWORD": lambda: secrets.token_urlsafe(32),
-    "DIRECTOR_CHECKPOINT_PASSWORD": lambda: secrets.token_urlsafe(32),
     "MINIO_ROOT_PASSWORD": lambda: secrets.token_urlsafe(32),
     "LITELLM_DB_PASSWORD": lambda: secrets.token_urlsafe(32),
     "SESSION_SECRET": lambda: secrets.token_urlsafe(48),
     "WORKER_TOKEN": lambda: secrets.token_urlsafe(48),
     "BYOK_FERNET_KEY": lambda: base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
     "LITELLM_MASTER_KEY": lambda: f"sk-{secrets.token_urlsafe(40)}",
+    "LITELLM_API_KEY": lambda: f"sk-{secrets.token_urlsafe(40)}",
+    "LITELLM_MODEL_ADMIN_KEY": lambda: f"sk-{secrets.token_urlsafe(40)}",
+    "LITELLM_SALT_KEY": lambda: f"sk-{secrets.token_urlsafe(40)}",
 }
 
 
@@ -27,10 +29,6 @@ def render_env(template: str) -> str:
     generated["DATABASE_URL"] = (
         "postgresql+asyncpg://dramaforge_app:"
         f"{generated['POSTGRES_APP_PASSWORD']}@localhost:5432/dramaforge"
-    )
-    generated["DIRECTOR_CHECKPOINT_DATABASE_URL"] = (
-        "postgresql://dramaforge_director_checkpoint:"
-        f"{generated['DIRECTOR_CHECKPOINT_PASSWORD']}@localhost:5432/dramaforge"
     )
     generated["MINIO_SECRET_KEY"] = generated["MINIO_ROOT_PASSWORD"]
     source_commit_value = os.environ.get("DRAMAFORGE_SOURCE_COMMIT", "").strip()

@@ -67,12 +67,34 @@ def gateway_invalid_request(detail: str) -> ProviderError:
     )
 
 
-def classify_http(status: int, message: str) -> ProviderError:
+def classify_http(status: int, message: str, *, code: str = "") -> ProviderError:
     """Map a gateway HTTP status (+ error message) to a typed ProviderError.
 
     LiteLLM returns 400 for some semantic failures (unknown model, key/DB
     misconfig), so message heuristics run after the explicit status buckets.
     """
+    if status == 402 or (status in {400, 403, 429} and code == "insufficient_balance"):
+        return ProviderError(
+            ProviderErrorCode.INSUFFICIENT_BALANCE,
+            "The model connection has insufficient balance.",
+            status_code=402,
+        )
+    if status in {400, 403, 429} and code in {
+        "insufficient_quota", "quota_exhausted", "billing_hard_limit_reached", "budget_exceeded",
+    }:
+        return ProviderError(
+            ProviderErrorCode.QUOTA_EXHAUSTED, "The model connection quota is exhausted.",
+            status_code=429,
+        )
+    if status == 400 and code == "context_length_exceeded":
+        return ProviderError(
+            ProviderErrorCode.CONTEXT_LENGTH_EXCEEDED, "The model context is full.",
+            status_code=400,
+        )
+    if status in {400, 403} and code in {"content_filter", "content_policy_violation"}:
+        return ProviderError(
+            ProviderErrorCode.CONTENT_POLICY, "The model rejected the content.", status_code=400,
+        )
     if status in (401, 403):
         return gateway_auth_failed(f"LiteLLM gateway auth failed (HTTP {status}): {message}")
     if status == 404:

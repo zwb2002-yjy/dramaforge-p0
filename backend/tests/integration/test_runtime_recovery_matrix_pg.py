@@ -8,24 +8,28 @@ from __future__ import annotations
 
 import asyncio
 import json
-from types import SimpleNamespace
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from app.access.guard import select_access_scope
 from app.access.models import Project
 from app.assets.models import Episode, Scene, Shot
 from app.execution.experiment_nodes import queue_branch_nodes
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
+from app.production.run_control import ProductionRunControl
 from app.providers import registry as registry_module
-from app.providers.generation_service import GenerationService
 from app.providers.registry import ProviderPlugin, register_plugin
 from app.providers.runtime import CancelResult, PollResult, ProviderResumeToken, SubmissionResult
 from app.runtime.scheduler import NodeRunScheduler, WorkerRuntime
-from app.shared.db import set_rls_context
 from app.workers import jobs
+from app.workers.planned_dispatch import require_node_run_dispatch
+from pg_support import pg_session as pg_session
+from pg_support import pytestmark as pytestmark
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from test_phase5_restart_recovery_pg import (
+from tests.fixtures.postgres_projects import _project
+from tests.fixtures.production_test_support import (
     _FAKE_MANIFEST,
     FAKE_PROFILE,
     FAKE_PROVIDER,
@@ -33,11 +37,8 @@ from test_phase5_restart_recovery_pg import (
     _P5ImageCompiler,
     _P5Runtime,
     _P5VideoCompiler,
-    _project,
     _seed_binding,
 )
-from test_phase5_restart_recovery_pg import pg_session as pg_session
-from test_phase5_restart_recovery_pg import pytestmark as pytestmark
 
 
 @pytest.mark.asyncio
@@ -139,6 +140,8 @@ async def test_cancel_restart_never_recreates_remote_task(
     try:
         user, project_id, workspace_id = await _project(session)
         project = await session.get(Project, project_id)
+        assert project is not None
+        project.allow_external_cloud = True
         episode = Episode(project_id=project_id, episode_number=1, title="R5")
         session.add(episode)
         await session.flush()
@@ -180,14 +183,21 @@ async def test_cancel_restart_never_recreates_remote_task(
             node_keys=["prompt", "keyframe"],
         )
         await session.commit()
-        assert await WorkerRuntime(session).process_one(run_ids[0])
+        # Distinct name: ``runtime`` is the fake plugin runtime that the
+        # runtime_factory closure captures below.
+        worker = WorkerRuntime(session, before_planned_dispatch=require_node_run_dispatch)
+        assert await worker.process_one(run_ids[0])
         await session.commit()
         if outcome == "queued_cancel":
             run = await session.get(NodeRun, run_ids[1])
-            service = GenerationService(session, SimpleNamespace())
-            await service.cancel_generation(project=project, operation_id=run.id)
+            service = ProductionRunControl(session)
+            await service.request_cancel(project=project, run_id=run.id)
             await session.commit()
-            await service.cancel_generation(project=project, operation_id=run.id)
+            await service.request_cancel(project=project, run_id=run.id)
+            # A second request still owns its FOR UPDATE lock until it finishes.
+            locked_delivery = await jobs.execute_node_run({}, str(run.id))
+            assert locked_delivery["status"] == "already_claimed"
+            await session.commit()
             result = await jobs.execute_node_run({}, str(run.id))
             assert result["status"] == "cancelled" and run.status == "cancelled"
             assert calls == {"create": 0, "poll": 0, "cancel": 0}
@@ -205,11 +215,17 @@ async def test_cancel_restart_never_recreates_remote_task(
             assert op.status == "rejected" and op.provider_operation_id is None
             binding.enabled = False
             await session.commit()
+            early = await jobs.execute_node_run({}, str(run_ids[1]))
+            assert early["status"] == "not_due"
+            (await session.get(NodeRun, run_ids[1], populate_existing=True)).next_attempt_at = (
+                datetime.now(UTC) - timedelta(seconds=1)
+            )
+            await session.commit()
             result = await jobs.execute_node_run({}, str(run_ids[1]))
-            assert result["status"] == "completed", result
+            assert result["status"] == "failed", result
             await session.refresh(op)
             assert op.selection_plan["execution_identity"] == frozen
-            assert calls == {"create": 2, "poll": 1, "cancel": 0}
+            assert calls == {"create": 1, "poll": 0, "cancel": 0}
             return
         if outcome in {"invalid_media", "missing_media", "raw_media", "download_failure"}:
             if outcome == "download_failure":
@@ -219,7 +235,7 @@ async def test_cancel_restart_never_recreates_remote_task(
                     raise httpx.ReadTimeout("controlled download timeout")
 
                 monkeypatch.setattr(
-                    "app.execution.product_path._download_provider_media", fail_download
+                    "app.execution.media_io._download_provider_media", fail_download
                 )
             if outcome == "missing_media":
                 import app.config as config
@@ -230,6 +246,12 @@ async def test_cancel_restart_never_recreates_remote_task(
                     "get_settings",
                     lambda: settings.model_copy(update={"app_env": "development"}),
                 )
+            result = await jobs.execute_node_run({}, str(run_ids[1]))
+            assert result["status"] == "provider_pending", result
+            (await session.get(NodeRun, run_ids[1], populate_existing=True)).next_attempt_at = (
+                datetime.now(UTC) - timedelta(seconds=1)
+            )
+            await session.commit()
             result = await jobs.execute_node_run({}, str(run_ids[1]))
             run = await session.get(NodeRun, run_ids[1], populate_existing=True)
             expected = (
@@ -250,10 +272,18 @@ async def test_cancel_restart_never_recreates_remote_task(
             assert artifacts == []
             assert calls == {"create": 1, "poll": 1, "cancel": 0}
             return
+        if outcome != "submit_unknown":
+            submitted = await jobs.execute_node_run({}, str(run_ids[1]))
+            assert submitted["status"] == "provider_pending", submitted
+            assert calls == {"create": 1, "poll": 0, "cancel": 0}
+            (await session.get(NodeRun, run_ids[1], populate_existing=True)).next_attempt_at = (
+                datetime.now(UTC) - timedelta(seconds=1)
+            )
+            await session.commit()
         with pytest.raises(asyncio.CancelledError):
             await jobs.execute_node_run({}, str(run_ids[1]))
         await session.rollback()
-        await set_rls_context(
+        await select_access_scope(
             session, user_id=user.id, workspace_id=workspace_id, project_id=project_id
         )
         run = await session.get(NodeRun, run_ids[1], populate_existing=True)
@@ -262,34 +292,6 @@ async def test_cancel_restart_never_recreates_remote_task(
         )
         frozen = dict(op.selection_plan["execution_identity"])
         assert calls["create"] == 1
-        if outcome == "submit_unknown":
-            assert op.status == "submission_started" and op.provider_operation_id is None
-            from datetime import UTC, datetime, timedelta
-
-            # A fresh submission may belong to another live Worker. Do not
-            # mark it unknown until the configured 30-minute job bound expires.
-            await jobs.recover_interrupted_provider_jobs({})
-            await session.refresh(run)
-            assert run.status == "running"
-            op.created_at = datetime.now(UTC) - timedelta(minutes=31)
-            await session.commit()
-            await jobs.recover_interrupted_provider_jobs({})
-            await session.refresh(op)
-            await session.refresh(run)
-            assert run.status == "failed"
-            assert op.status == "unknown_submission"
-            assert run.error_code == "PROVIDER_SUBMISSION_UNKNOWN"
-            assert calls == {"create": 1, "poll": 0, "cancel": 0}
-            return
-        assert op.provider_operation_id == remote_id
-        await GenerationService(session, SimpleNamespace()).cancel_generation(
-            project=project, operation_id=run.id
-        )
-        await session.commit()
-        # Changing the mutable binding cannot change a recovery's frozen identity.
-        binding.enabled = False
-        connection.enabled = False
-        await session.commit()
         enqueued = []
 
         async def enqueue(self, node_run_id):
@@ -297,24 +299,76 @@ async def test_cancel_restart_never_recreates_remote_task(
             return "isolated-enqueue"
 
         monkeypatch.setattr(NodeRunScheduler, "enqueue_node_run_only", enqueue)
+        if outcome == "submit_unknown":
+            assert op.status == "submission_started" and op.provider_operation_id is None
+            # A fresh submission may belong to another live Worker. Do not
+            # mark it unknown until the 31-minute safety floor expires.
+            await jobs.recover_interrupted_provider_jobs({})
+            await session.refresh(run)
+            assert run.status == "running"
+            old = datetime.now(UTC) - timedelta(minutes=32)
+            run.started_at = op.created_at = old
+            await session.commit()
+            # The real submission also persists submitted_at. A fresh Provider
+            # activity timestamp must still protect the attempt independently.
+            await jobs.recover_interrupted_provider_jobs({})
+            await session.refresh(run)
+            assert run.status == "running"
+            assert run.id not in enqueued
+            assert op.submitted_at is not None and op.last_polled_at is None
+            op.submitted_at = old
+            await session.commit()
+            await jobs.recover_interrupted_provider_jobs({})
+            await session.refresh(op)
+            await session.refresh(run)
+            assert run.status == "failed"
+            assert op.status == "unknown_submission"
+            assert run.error_code == "PROVIDER_SUBMISSION_UNKNOWN"
+            await jobs.recover_interrupted_provider_jobs({})
+            assert run.id not in enqueued
+            assert calls == {"create": 1, "poll": 0, "cancel": 0}
+            return
+        assert op.provider_operation_id == remote_id
+        await ProductionRunControl(session).request_cancel(project=project, run_id=run.id)
+        await session.commit()
+        # Changing the mutable binding cannot change a recovery's frozen identity.
+        binding.enabled = False
+        connection.enabled = False
+        await session.commit()
+        snapshot_before = dict(run.input_snapshot)
+        # The interrupted attempt is fresh: neither startup nor a periodic tick
+        # may bypass its lease, even when cancellation has been requested.
+        await jobs.recover_interrupted_provider_jobs({})
+        assert run.id not in enqueued
+        old = datetime.now(UTC) - timedelta(minutes=32)
+        run.started_at = old
+        op.created_at = op.submitted_at = op.last_polled_at = old
+        await session.commit()
         await jobs.recover_interrupted_provider_jobs({})
         assert run.id in enqueued
-        # Cancellation on a recovery-queued row must not erase its remote task.
+        # Recovery preserves cancellation and the original dispatch identity.
         await session.refresh(run)
-        assert run.status == "queued" and run.cancellation_requested_at is not None
-        await GenerationService(session, SimpleNamespace()).cancel_generation(
+        assert run.status == "cancel_requested" and run.cancellation_requested_at is not None
+        assert run.input_snapshot == snapshot_before
+        await ProductionRunControl(session).request_cancel(
             project=project,
-            operation_id=run.id,
+            run_id=run.id,
         )
         assert run.status == "cancel_requested"
         await session.commit()
         if outcome == "cancel_ack_lost":
             with pytest.raises(asyncio.CancelledError):
                 await jobs.execute_node_run({}, str(run.id))
+            await session.refresh(run)
+            await session.refresh(op)
+            old = datetime.now(UTC) - timedelta(minutes=32)
+            run.started_at = old
+            op.last_polled_at = old
+            await session.commit()
             await jobs.recover_interrupted_provider_jobs({})
         result = await jobs.execute_node_run({}, str(run.id))
         await session.rollback()
-        await set_rls_context(
+        await select_access_scope(
             session, user_id=user.id, workspace_id=workspace_id, project_id=project_id
         )
         await session.refresh(run)
@@ -397,7 +451,7 @@ async def test_dependency_matrix_stops_before_provider(
     from app.execution.models import GraphEdge
     from app.execution.runtime_invariants import evaluate_required_dependencies
     from arq import Retry
-    from test_phase5_restart_recovery_pg import _seed_graph_and_run
+    from tests.fixtures.production_graph_pg import _seed_graph_and_run
 
     session = pg_session
     user, project_id, workspace_id = await _project(session)
@@ -526,7 +580,7 @@ async def test_dependency_matrix_stops_before_provider(
 @pytest.mark.asyncio
 async def test_queue_failure_is_durable_on_postgres(pg_session, monkeypatch, record_property):
     from app.shared.errors import ValidationAppError
-    from test_phase5_restart_recovery_pg import _seed_graph_and_run
+    from tests.fixtures.production_graph_pg import _seed_graph_and_run
 
     session = pg_session
     user, project_id, workspace_id = await _project(session)
@@ -575,8 +629,8 @@ async def test_concurrent_cancel_consumers_send_at_most_one_remote_request(
 ):
     from datetime import UTC, datetime
 
-    from app.execution.product_path import _request_remote_cancellation_once
-    from test_phase5_restart_recovery_pg import _seed_graph_and_run
+    from app.execution.provider_execution import _request_remote_cancellation_once
+    from tests.fixtures.production_graph_pg import _seed_graph_and_run
 
     session = pg_session
     user, project_id, workspace_id = await _project(session)
