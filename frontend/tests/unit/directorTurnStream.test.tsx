@@ -86,7 +86,8 @@ it("recovers via the workspace connection and rejects stale project or actor eve
             },
             usage_advisory: {
               code: "long_turn_usage",
-              message: "本轮已累计 110000 token、1 次模型调用，超过软提醒阈值；本轮会继续，不会中断。",
+              message:
+                "本轮已累计 110000 token、1 次模型调用，超过软提醒阈值；本轮会继续，不会中断。",
               prompt_tokens: 60000,
               completion_tokens: 50000,
               total_tokens: 110000,

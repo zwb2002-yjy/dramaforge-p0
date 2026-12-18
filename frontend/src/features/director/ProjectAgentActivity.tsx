@@ -21,7 +21,9 @@ function latencyLabel(value: unknown): string | null {
     : null;
 }
 
-function failureCode(row: Record<string, unknown>): { code: string; message: string | null } | null {
+function failureCode(
+  row: Record<string, unknown>,
+): { code: string; message: string | null } | null {
   if (row.ok !== false) return null;
   const error = row.error;
   if (error === null || typeof error !== "object" || Array.isArray(error)) return null;
