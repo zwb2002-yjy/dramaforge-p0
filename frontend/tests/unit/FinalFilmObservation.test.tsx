@@ -122,6 +122,69 @@ describe("FinalFilm observation", () => {
     expect(calls.filter((url) => url.endsWith("/prepare"))).toHaveLength(1);
   });
 
+  it("keeps a historical selection made before the active export poll settles", async () => {
+    const original = {
+      node_run_id: "run-old",
+      status: "completed",
+      result: {
+        project_id: "p1",
+        edit_session_id: "cut1",
+        timeline_version: 1,
+        artifact_id: "film-old",
+      },
+    };
+    const revised = {
+      node_run_id: "run-new",
+      status: "completed",
+      result: {
+        project_id: "p1",
+        edit_session_id: "cut1",
+        timeline_version: 2,
+        artifact_id: "film-new",
+      },
+    };
+    let rendered = false;
+    let finishPoll: ((response: Response) => void) | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/final-films")) return json(rendered ? [revised, original] : [original]);
+      if (url.endsWith("/prepare-preview")) return previewWithoutGeneration(init);
+      if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
+      if (url.endsWith("/prepare")) {
+        return json({ preparation_fingerprint: "a".repeat(64), node_run_ids: [] });
+      }
+      if (url.endsWith("/render")) {
+        rendered = true;
+        return json({ node_run_id: revised.node_run_id, status: "queued" });
+      }
+      if (url.endsWith("/final-film/runs/run-new")) {
+        return await new Promise<Response>((resolve) => {
+          finishPoll = resolve;
+        });
+      }
+      throw new Error("Unexpected request: " + url);
+    });
+
+    const { result } = mount({ version: 2 });
+    await waitFor(() => expect(result.current.displayedFilm?.artifact_id).toBe("film-old"));
+    let exportWork: Promise<void> | undefined;
+    act(() => {
+      exportWork = result.current.exportFilm();
+    });
+    await waitFor(() => expect(finishPoll).toBeDefined(), { timeout: 3000 });
+    await waitFor(() => expect(result.current.displayedFilm?.artifact_id).toBe("film-new"));
+    act(() => result.current.selectHistoryRun(original.node_run_id));
+    expect(result.current.displayedFilm?.artifact_id).toBe("film-old");
+
+    await act(async () => {
+      finishPoll!(json(revised));
+      await exportWork;
+    });
+
+    expect(result.current.pending).toBeNull();
+    expect(result.current.displayedFilm?.artifact_id).toBe("film-old");
+  });
+
   it("rejects partial or wrong-task receipts instead of continuing export", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       json([{ id: "other", status: "completed", result_artifact_id: "a1" }]),

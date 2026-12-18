@@ -93,6 +93,7 @@ export function useFinalFilmExport({
     setVoiceChoice({ bindingId, voiceId });
   }
   const [selectedHistory, setSelectedHistory] = useState<string | null>(null);
+  const historySelectionRevision = useRef(0);
   const observation = useRef<AbortController | null>(null);
   const scope = useRef({ projectId, sessionId });
   scope.current = { projectId, sessionId };
@@ -123,6 +124,7 @@ export function useFinalFilmExport({
       (film) => film?.project_id === projectId && film.edit_session_id === sessionId,
     ) ?? null;
   const selectHistoryRun = (id: string) => {
+    historySelectionRevision.current += 1;
     setSelectedHistory(id);
     setResult(null);
   };
@@ -148,6 +150,7 @@ export function useFinalFilmExport({
       return;
     }
     if (observation.current) return; // Includes the synchronous double-click window.
+    const selectionAtExport = historySelectionRevision.current;
     const controller = new AbortController();
     observation.current = controller;
     const { signal } = controller;
@@ -216,7 +219,8 @@ export function useFinalFilmExport({
       if (!current()) return;
       const film = await waitForFilm(projectId, queued, signal);
       void client.invalidateQueries({ queryKey: queryKeys.editing.episodeDeliveries(projectId) });
-      if (current()) setResult(film);
+      // A history selection made during export remains the user's active view.
+      if (current() && historySelectionRevision.current === selectionAtExport) setResult(film);
     } catch (cause) {
       if (current()) setError("成片导出失败：" + deliveryGateMessage(cause));
     } finally {
