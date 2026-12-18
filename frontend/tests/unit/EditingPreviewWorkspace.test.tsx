@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EditingPreviewWorkspace } from "../../src/features/editing/EditingPreviewWorkspace";
+import { repeatedVideoRanges } from "../../src/features/editing/repeatedVideoRanges";
 import { previewEditTimeline, type TimelinePreviewRead } from "../../src/features/editing/api";
 import type { EditableTimeline } from "../../src/features/editing/useTimelineDraft";
 import { ApiError } from "../../src/lib/api";
@@ -145,6 +146,119 @@ it.each([false, true])(
     expect(screen.getByTestId("editing-composition-player").querySelector("audio")).toBeNull();
   },
 );
+
+it("only detects positive ranges on the same proven video, using each clip's own clock", () => {
+  const first = {
+    ...plan.clips[0],
+    clip_id: "first",
+    source_in_ms: 1000,
+    source_out_ms: 5000,
+    duration_ms: 2000,
+    end_ms: 2000,
+  };
+  const second = {
+    ...first,
+    clip_id: "second",
+    source_in_ms: 3000,
+    source_out_ms: 7000,
+    duration_ms: 4000,
+    start_ms: 2000,
+    end_ms: 6000,
+  };
+  const touching = {
+    ...second,
+    clip_id: "touching",
+    source_in_ms: 7000,
+    source_out_ms: 8000,
+  };
+  const different = { ...second, clip_id: "other-video", video_artifact_id: "other" };
+  const still = { ...second, clip_id: "hold", visual_media_kind: "image" as const };
+  const publicItem = {
+    ...second,
+    clip_id: "public",
+    video_public_ref: { public_asset_link_id: "link", publication_item_id: "item" },
+  };
+  const unbound = { ...second, clip_id: "unbound", video_artifact_id: null };
+  expect(
+    repeatedVideoRanges([first, second, touching, different, still, publicItem, unbound]),
+  ).toEqual([
+    {
+      sourceInMs: 3000,
+      sourceOutMs: 5000,
+      locations: [
+        { clipId: "first", timelineMs: 1000 },
+        { clipId: "second", timelineMs: 2000 },
+      ],
+    },
+  ]);
+});
+
+it("locates repeat uses from the current read-only preview, not from an expired draft", async () => {
+  const onSelectClip = vi.fn();
+  const onUpdateClip = vi.fn();
+  const repeatedDraft = {
+    ...draft,
+    clips: [
+      { ...draft.clips[0], id: "first" },
+      { ...draft.clips[0], id: "second", source_in_seconds: 0.5, source_out_seconds: 1.5 },
+    ],
+  };
+  const preview = {
+    ...plan,
+    duration_ms: 2000,
+    clips: [
+      { ...plan.clips[0], clip_id: "first" },
+      {
+        ...plan.clips[0],
+        clip_id: "second",
+        source_in_ms: 500,
+        source_out_ms: 1500,
+        start_ms: 1000,
+        end_ms: 2000,
+      },
+    ],
+  };
+  vi.mocked(previewEditTimeline).mockResolvedValue(preview);
+  const { rerender } = render(
+    <EditingPreviewWorkspace
+      {...props}
+      draft={repeatedDraft}
+      onSelectClip={onSelectClip}
+      onUpdateClip={onUpdateClip}
+    />,
+  );
+
+  expect(screen.queryByRole("button", { name: "核对重复画面" })).not.toBeInTheDocument();
+  compile();
+  fireEvent.click(await screen.findByRole("button", { name: "核对重复画面" }));
+  expect(await screen.findByText("原视频 00:00.500 至 00:01.000")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "定位片段 2" }));
+  expect(onSelectClip).toHaveBeenLastCalledWith(1);
+  expect(onUpdateClip).not.toHaveBeenCalled();
+  expect(previewEditTimeline).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("tab", { name: "源素材" })).toHaveAttribute("aria-selected", "true");
+
+  vi.mocked(previewEditTimeline).mockRejectedValueOnce(new Error("素材权限已撤回"));
+  compile();
+  expect(await screen.findByRole("alert")).toHaveTextContent("素材权限已撤回");
+  expect(screen.queryByRole("button", { name: "核对重复画面" })).not.toBeInTheDocument();
+  compile();
+  expect(await screen.findByRole("button", { name: "核对重复画面" })).toBeInTheDocument();
+
+  rerender(
+    <EditingPreviewWorkspace
+      {...props}
+      draft={{
+        ...repeatedDraft,
+        clips: [repeatedDraft.clips[0], { ...repeatedDraft.clips[1], source_in_seconds: 1 }],
+      }}
+      onSelectClip={onSelectClip}
+      onUpdateClip={onUpdateClip}
+      dirty
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "核对重复画面" })).not.toBeInTheDocument();
+});
 
 it("checks a saved public visual type before opening its fixed source preview", async () => {
   const fixed = {

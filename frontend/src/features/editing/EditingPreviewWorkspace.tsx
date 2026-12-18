@@ -4,6 +4,7 @@ import { Button, Select, Tabs } from "../../components/ui";
 import { EditingSourcePreview } from "./EditingSourcePreview";
 import { EditingTimeline } from "./EditingTimeline";
 import { EditingVoiceFit } from "./EditingVoiceFit";
+import { EditingRepeatedRanges } from "./EditingRepeatedRanges";
 import { EditingCompositionPlayer } from "./EditingCompositionPlayer";
 import { previewEditTimeline, type TimelinePreviewRead } from "./api";
 import type { EditableTimeline } from "./useTimelineDraft";
@@ -298,6 +299,24 @@ export function EditingPreviewWorkspace({
             <ChevronRight size={18} aria-hidden="true" />
           </Button>
         </nav>
+        {plan &&
+          !pending &&
+          !error &&
+          plan.edit_session_id === sessionId &&
+          plan.baseline_version === baselineVersion && (
+            <EditingRepeatedRanges
+              plan={plan}
+              draftClips={draft.clips}
+              onLocate={({ clipId, timelineMs }) => {
+                if (current.current !== signature) return;
+                const index = draft.clips.findIndex((clip) => clip.id === clipId);
+                if (index < 0) return;
+                onSelectClip(index);
+                setMode("source");
+                seek(timelineMs);
+              }}
+            />
+          )}
         {selectedClip && selectedClipId && onUpdateClip && (
           <EditingVoiceFit
             result={voiceFit}
