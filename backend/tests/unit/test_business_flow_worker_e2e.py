@@ -15,8 +15,8 @@ from app.director.business_flow_models import (
 from app.director.business_flow_worker import execute_business_flow
 from app.director.business_flows import DEFAULT_DEFINITIONS
 from app.director.master_runs import MasterRunService
+from app.model_registry import load_all_models
 from app.shared.base import Base
-from app.shared.model_registry import load_all_models
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_business_flows import _flow, _plan, _specs

@@ -11,9 +11,9 @@ from uuid import UUID
 from app.access.work_scopes import select_node_run_scope
 from app.config import get_settings
 from app.execution.models import GraphNode, NodeRun
+from app.model_registry import load_all_models
 from app.production.final_film import execute_final_film_node_run
 from app.shared.db import get_session_factory
-from app.shared.model_registry import load_all_models
 from app.storage.minio_store import MinioObjectStore, StoredObject
 
 

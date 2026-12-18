@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from app.model_registry import load_all_models
 from app.shared.base import Base
-from app.shared.model_registry import load_all_models
 from sqlalchemy import CHAR
 from sqlalchemy.dialects.postgresql import JSONB, dialect
 

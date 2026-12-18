@@ -7,8 +7,8 @@ import os
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from app.model_registry import load_all_models
 from app.shared.base import Base
-from app.shared.model_registry import load_all_models
 from pg_support import alembic_head, available, database_url
 from sqlalchemy import CheckConstraint, create_engine, text
 

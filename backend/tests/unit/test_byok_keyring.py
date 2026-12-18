@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from app.access.models import User, Workspace
+from app.model_registry import load_all_models
 from app.security.byok_keyring import (
     KeyringConfigurationError,
     UnknownKeyVersionError,
@@ -15,7 +16,6 @@ from app.security.byok_keyring import (
 from app.security.credentials import read_credential, rotate_credentials, store_credential
 from app.security.models import EncryptedProviderCredential, KeyRotationAudit
 from app.shared.base import Base
-from app.shared.model_registry import load_all_models
 from cryptography.fernet import Fernet
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine

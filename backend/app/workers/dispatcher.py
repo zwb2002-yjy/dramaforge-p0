@@ -8,10 +8,10 @@ import os
 import socket
 
 from app.config import get_settings
+from app.model_registry import load_all_models as _load_all_models
 from app.runtime.provider_recovery import recover_interrupted_provider_jobs
 from app.runtime.scheduler import NodeRunScheduler, RedisStreamPublisher
 from app.shared.db import get_session_factory
-from app.shared.model_registry import load_all_models
 from app.shared.runtime_admission import record_ready
 
 logger = logging.getLogger(__name__)
@@ -21,7 +21,8 @@ FINAL_FILM_CLEANUP_TIMEOUT_SECONDS = 20.0
 
 # This resident process writes OutboxEvent rows directly. Register every ORM
 # model before SQLAlchemy compiles the cross-domain foreign keys during flush.
-load_all_models()
+_load_all_models()
+del _load_all_models
 
 
 async def dispatch_once(*, worker_id: str) -> int:
