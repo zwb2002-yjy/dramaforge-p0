@@ -2307,9 +2307,8 @@ export interface paths {
          * Get Shot Production Workflow
          * @description Wire-visible workflow state for one shot (read-only aggregation).
          *
-         *     Resolves the workspace keyframe manifest so ``capability_assessment`` is a
-         *     deterministic read (mirrors the domain planning freeze), letting the UI
-         *     surface EXACT / APPROXIMATE / UNSUPPORTED honestly without a provider call.
+         *     Reads subject-reference capacity from the exact project keyframe contract,
+         *     without a provider call or any production admission.
          */
         get: operations["get_shot_production_workflow_api_v1_projects__project_id__shots__shot_id__production_workflow_get"];
         put?: never;
