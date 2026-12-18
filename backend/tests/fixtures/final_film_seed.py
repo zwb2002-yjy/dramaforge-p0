@@ -58,7 +58,10 @@ async def _seed_project(session: AsyncSession) -> tuple[Project, User]:
 
 
 
-async def _seed_voice_binding(session: AsyncSession, project: Project, user: User) -> None:
+async def _seed_voice_binding(
+    session: AsyncSession, project: Project, user: User, *,
+    base_url: str = "https://speech.example",
+) -> None:
     """Give the fixture project one enabled voice binding (I8a-02 runtime path)."""
     from datetime import date
 
@@ -84,7 +87,7 @@ async def _seed_voice_binding(session: AsyncSession, project: Project, user: Use
         workspace_id=project.workspace_id,
         provider_type="agnes",
         display_name="Voice",
-        base_url="https://speech.example",
+        base_url=base_url,
         protocol_profile="openai_speech_v1",
         credential_id=credential.id,
         credential_revision=credential.revision_no,
