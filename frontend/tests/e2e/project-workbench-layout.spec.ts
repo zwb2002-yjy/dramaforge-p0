@@ -1,5 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
-import type { FinalFilmJobRead, FinalFilmRead } from "../../src/features/editing/api";
+import type {
+  EditSessionSummaryRead,
+  FinalFilmJobRead,
+  FinalFilmRead,
+} from "../../src/features/editing/api";
 import {
   EDIT_SESSION_ID,
   PROJECT_ID,
@@ -91,7 +95,10 @@ test("narrow tools stack without covering the composer and Escape restores the p
   await draft.fill("手机上留下的草稿");
   await scene.press("Enter");
   const tool = page.getByRole("dialog", { name: "制作进度", exact: true });
-  await expect(tool).toBeVisible();
+  await expect(
+    tool.getByRole("heading", { name: "雨夜街口", exact: true, level: 1 }),
+  ).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
   expect((await tool.boundingBox())!.y + (await tool.boundingBox())!.height).toBeLessThan(
     (await rail.boundingBox())!.y,
   );
@@ -162,6 +169,7 @@ test("the selected historical film and unsent draft survive refresh, tools and a
 }) => {
   const state = await installProfessionalMock(page);
   state.editing.created = true;
+  state.editing.session.version = 2;
   const owner = {
     id: "layout-owner",
     email: "layout-owner@example.test",
@@ -188,10 +196,29 @@ test("the selected historical film and unsent draft survive refresh, tools and a
   });
 
   const records = [exportedFilm(2), exportedFilm(1)];
-  await page.route("**/edit-sessions/" + EDIT_SESSION_ID + "/final-films", (route) => {
+  await page.route(`**/api/v1/projects/${PROJECT_ID}/edit-sessions`, (route) => {
     expect(route.request().method()).toBe("GET");
-    return route.fulfill({ json: records });
+    const { id, project_id, name, status, version, timeline, created_at, updated_at } =
+      state.editing.session;
+    const session: EditSessionSummaryRead = {
+      id,
+      project_id,
+      name,
+      status,
+      version,
+      clip_count: timeline.clips.length,
+      created_at,
+      updated_at,
+    };
+    return route.fulfill({ json: [session] });
   });
+  await page.route(
+    `**/api/v1/projects/${PROJECT_ID}/edit-sessions/${EDIT_SESSION_ID}/final-films`,
+    (route) => {
+      expect(route.request().method()).toBe("GET");
+      return route.fulfill({ json: records });
+    },
+  );
   await page.route("**/artifacts/film-layout-*/content", (route) => route.fulfill({ status: 204 }));
 
   const writes = observeProjectWrites(page);
@@ -199,9 +226,11 @@ test("the selected historical film and unsent draft survive refresh, tools and a
   const { tools, preview, draft } = surfaces(page);
   await draft.fill("这次继续看第一版");
   await preview.getByRole("button", { name: "成片", exact: true }).click();
-  await preview.getByRole("button", { name: "查看成片 · v1 · 记录 2", exact: true }).click();
   const player = preview.getByTestId("final-film-player");
+  await expect(player).toHaveAttribute("src", /film-layout-2/);
+  await preview.getByRole("button", { name: "查看成片 · v1 · 记录 2", exact: true }).click();
   await expect(player).toHaveAttribute("src", /film-layout-1/);
+  state.editing.session.version = 3;
   records.unshift(exportedFilm(3));
   await preview.getByRole("button", { name: "刷新成片历史", exact: true }).click();
   await expect(

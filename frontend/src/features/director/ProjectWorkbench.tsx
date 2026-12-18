@@ -334,6 +334,7 @@ function ProjectStudio({ project, search, onNavigate, onResume }: ProjectWorkben
       story.data?.episodes.length,
     );
   const tool = search.tool;
+  const showTool = Boolean(tool) && !search.settings;
   const toolTrigger = useRef<HTMLElement | null>(null);
   const toolSettingsTrigger = useRef<HTMLButtonElement>(null);
   const restoreToolSettingsFocus = useRef(false);
@@ -389,7 +390,10 @@ function ProjectStudio({ project, search, onNavigate, onResume }: ProjectWorkben
       data-layout={expanded ? "expanded" : "initial"}
       className="project-studio"
     >
-      {(expanded || tool) && <PageHeader title="项目工作台" className="df-visually-hidden" />}
+      {/* An open center tool supplies the primary heading of the current work surface. */}
+      {!showTool && (expanded || tool) && (
+        <PageHeader title="项目工作台" className="df-visually-hidden" />
+      )}
       <div className="project-studio-grid">
         <nav aria-label="项目工具" className="project-studio-tools" ref={toolBar}>
           {(Object.entries(tools) as [ProjectTool, string][]).map(([value, label]) => (
@@ -560,7 +564,7 @@ function ProjectStudio({ project, search, onNavigate, onResume }: ProjectWorkben
             </div>
           )}
           <Drawer
-            open={Boolean(tool) && !search.settings}
+            open={showTool}
             title={tool ? tools[tool] : "项目工具"}
             className="project-studio-tool-drawer"
             testId="project-tool-drawer"

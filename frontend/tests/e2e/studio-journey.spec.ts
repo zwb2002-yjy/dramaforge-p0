@@ -25,12 +25,19 @@ test("the screening room and Director share the institution canvas on a desktop"
   await installProfessionalMock(page);
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.goto(`/projects/${PROJECT_ID}`);
-  const director = page.getByRole("complementary", { name: "项目导演对话" });
+  const tools = page.getByRole("navigation", { name: "项目工具" });
   const screening = page.getByRole("region", { name: "作品放映台" });
-  await expect(director).toBeVisible();
+  const director = page.getByRole("complementary", { name: "项目导演对话" });
+  await expect(tools).toBeVisible();
   await expect(screening).toBeVisible();
-  const [left, right] = await Promise.all([director.boundingBox(), screening.boundingBox()]);
-  expect(left!.x + left!.width).toBeLessThanOrEqual(right!.x + 1);
-  expect(right!.width).toBeGreaterThan(left!.width);
+  await expect(director).toBeVisible();
+  const [left, center, right] = await Promise.all([
+    tools.boundingBox(),
+    screening.boundingBox(),
+    director.boundingBox(),
+  ]);
+  expect(left!.x + left!.width).toBeLessThanOrEqual(center!.x + 1);
+  expect(center!.x + center!.width).toBeLessThanOrEqual(right!.x + 1);
+  expect(center!.width).toBeGreaterThan(right!.width);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1920);
 });
