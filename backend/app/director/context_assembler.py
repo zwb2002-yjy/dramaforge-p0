@@ -16,7 +16,7 @@ from app.access.models import Project
 from app.assets.vision_media import resolve_visual_source
 from app.contracts.agent import AgentMessage
 from app.contracts.production_facts import ShotMediaCandidateReadPort
-from app.director import research_discussion
+from app.director import agent_context, research_discussion
 from app.director.admission_creative_facts import read_creative_admission_facts
 from app.director.agent_admission import goal_allows_text, master_run_basis, stale_question
 from app.director.agent_budget import (
@@ -198,7 +198,8 @@ class ContextAssembler:
             request.limits.context_bytes, input_limit, tokens_per_byte,
         )
         vision_supported = agent_binding_supports_images(model.resolution)
-        replay_vision = vision_supported and not request.frame_review
+        excerpt_only = request.has_original_excerpts
+        replay_vision = vision_supported and not request.frame_review and not excerpt_only
         focus_versions: dict[str, int] = {}
         focus = await resolve_focus(
             reader, project_id=project.id, scope_type=thread.scope_type,
@@ -215,7 +216,10 @@ class ContextAssembler:
             history = await self.model_history(
                 session,
                 project=project, thread_id=thread_id, model_resolution=model.resolution,
-                max_turn_groups=history_scan_groups(context_bytes, model_budget, tokens_per_byte),
+                max_turn_groups=(
+                    0 if excerpt_only
+                    else history_scan_groups(context_bytes, model_budget, tokens_per_byte)
+                ),
                 replay_vision=replay_vision, memory=memory, question_turn=question_turn,
             )
         except AgentHistoryInvalid as exc:
@@ -293,7 +297,7 @@ class ContextAssembler:
                     actor_id=self._sessions.actor_id,
                 )
                 snapshot["research"] = basis
-                snapshot["tools"] = [
+                snapshot["tools"] = [] if excerpt_only else [
                     spec.model_dump(mode="json")
                     for spec in self._registry.specs(context)
                     if spec.name
@@ -540,6 +544,8 @@ class ContextAssembler:
             raise AgentHalt("context_stale")
         if version is not None and version != DIRECTOR_PROMPT_VERSION:
             raise AgentHalt("context_stale")
+        if research_discussion.is_excerpt_discussion(snapshot):
+            return agent_context.excerpt_messages(snapshot, message.content), AgentSourceBasis()
         project = await self._sessions.reader(session).project()
         memory = await self.selected_memory(session, turn=turn, project=project)
         try:

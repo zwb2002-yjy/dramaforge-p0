@@ -21,6 +21,7 @@ import { AttachToProjectDirector } from "../../components/workstation/StudioSele
 import "../../components/workstation/resource-browser.css";
 import { ApiError } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
+import type { ResearchExcerptPreview, ResearchExcerptRef } from "../../shared/researchExcerpts";
 import { readBusinessFlow } from "../director/api";
 import { listProjectFiles } from "../project-files/api";
 import {
@@ -126,7 +127,10 @@ export function ResearchPanel({
   });
 
   const attachToDirector = useContext(AttachToProjectDirector);
-  function attachForDiscussion(prompt: string) {
+  function attachForDiscussion(
+    prompt: string,
+    excerpts?: { passages: ResearchExcerptRef[]; preview: ResearchExcerptPreview },
+  ) {
     const rev = currentRevision.data;
     if (
       !attachToDirector ||
@@ -139,8 +143,19 @@ export function ResearchPanel({
       return;
     attachToDirector({
       label: `研究版本 ${rev.number} · ${selected.current?.summary || "文化研究"}`,
-      research_ref: { result_id: selected.id, revision_id: rev.id, content_hash: rev.content_hash },
-      body: rev.body,
+      research_ref: {
+        result_id: selected.id,
+        revision_id: rev.id,
+        content_hash: rev.content_hash,
+        ...(excerpts && {
+          excerpts: {
+            passages: excerpts.passages,
+            preview_fingerprint: excerpts.preview.preview_fingerprint,
+          },
+        }),
+      },
+      ...(excerpts && { excerptPreview: excerpts.preview }),
+      body: excerpts ? {} : rev.body,
       prompt,
     });
   }
@@ -466,6 +481,13 @@ export function ResearchPanel({
                     onAsk={() =>
                       attachForDiscussion(
                         "只根据这版已整理的研究正文提出一条综合修订建议。区分原文记录、推断和仍待核实的问题；不同人物、地点或事件阶段不要仅因同名合并。未见依据的日期留作未知。未读取的引文原文不能说已经核对。不要改写已有版本或启动制作。",
+                      )
+                    }
+                    files={parsedFiles}
+                    onAskExcerpts={(passages, preview) =>
+                      attachForDiscussion(
+                        "只比较本次选中的原文。分别说清楚各资料写了什么、哪里矛盾、哪些缺证待核。不要因同名合并、不补未知年份。逐条引用实际读到的片段，给我一份待核实草稿，不启动制作。",
+                        { passages, preview },
                       )
                     }
                     onDraft={({ text, revisionId, contentHash }) => {

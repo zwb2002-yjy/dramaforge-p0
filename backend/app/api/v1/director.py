@@ -52,7 +52,13 @@ from app.director.master_runs import PLAN_COMMAND
 from app.director.personal_skill import DirectorPersonalSkillRead, DirectorPersonalSkillSave
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, PartialApplyResult, ProposalService
-from app.director.research_discussion import KnowledgeDiscussionRef, ResearchDiscussionRef
+from app.director.research_discussion import (
+    KnowledgeDiscussionRef,
+    ResearchDiscussionRef,
+    ResearchExcerptPreviewInput,
+    preview_research_excerpts,
+)
+from app.director.research_excerpts import ResearchExcerptPreview
 from app.director.runtime.capabilities import (
     DirectorCapabilitiesRead,
     build_director_capabilities,
@@ -71,6 +77,7 @@ from app.director.suggestion import (
     ShotDirectorSuggestionRequest,
     ShotDirectorSuggestionService,
 )
+from app.director.text_transport import resolve_agent_text_model
 from app.director.turn_advisory import TurnAdvisory
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
@@ -81,6 +88,25 @@ from app.shared.errors import AppError, ConflictError, NotFoundError, Validation
 from app.shared.vision import SourceMediaInput
 
 router = APIRouter(tags=["director"], dependencies=[Depends(require_selected_workspace)])
+
+
+@router.post(
+    "/projects/{project_id}/director/research-excerpt-preview",
+    response_model=ResearchExcerptPreview,
+)
+async def preview_director_research_excerpts(
+    project_id: UUID,
+    body: ResearchExcerptPreviewInput,
+    user: CurrentUser,
+    session: SessionDep,
+    _: CsrfDep,
+) -> ResearchExcerptPreview:
+    """No writes or calls; resolve the exact passages and delivery destination before consent."""
+    project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
+    model = await resolve_agent_text_model(session, project=project)
+    return await preview_research_excerpts(
+        session, project=project, actor_id=user.id, request=body, resolution=model.resolution,
+    )
 
 
 class DirectorTurnRead(BaseModel):

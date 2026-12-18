@@ -47,13 +47,14 @@ export function searchLibrary(
 }
 
 export function libraryChunks(
-  item: LibraryItem,
+  item: Pick<LibraryItem, "source_id" | "revision_id">,
   projectId: string | undefined,
   offset: number,
   signal?: AbortSignal,
+  limit = 30,
 ) {
   return apiGet<components["schemas"]["LibraryChunkPage"]>(
-    `/api/v1/library/items/${item.source_id}/revisions/${item.revision_id}/chunks?${query(projectId, { limit: 30, offset })}`,
+    `/api/v1/library/items/${item.source_id}/revisions/${item.revision_id}/chunks?${query(projectId, { limit, offset })}`,
     undefined,
     signal,
   );

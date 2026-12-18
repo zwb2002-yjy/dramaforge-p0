@@ -549,6 +549,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/director/research-excerpt-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Director Research Excerpts
+         * @description No writes or calls; resolve the exact passages and delivery destination before consent.
+         */
+        post: operations["preview_director_research_excerpts_api_v1_projects__project_id__director_research_excerpt_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/director/proposals/{proposal_id}": {
         parameters: {
             query?: never;
@@ -13300,6 +13320,71 @@ export interface components {
             revision_id: string;
             /** Content Hash */
             content_hash: string;
+            excerpts?: components["schemas"]["ResearchExcerptSelection"] | null;
+        };
+        /** ResearchExcerptPreview */
+        ResearchExcerptPreview: {
+            /** Preview Fingerprint */
+            preview_fingerprint: string;
+            /** Destination Host */
+            destination_host: string;
+            /**
+             * Destination Revision Id
+             * Format: uuid
+             */
+            destination_revision_id: string;
+            /**
+             * Processing Location
+             * @enum {string}
+             */
+            processing_location: "local" | "external";
+            /** Model Id */
+            model_id: string;
+            /** Passages */
+            passages: components["schemas"]["ResearchExcerptPreviewItem"][];
+        };
+        /** ResearchExcerptPreviewInput */
+        ResearchExcerptPreviewInput: {
+            research_ref: components["schemas"]["ResearchDiscussionRef"];
+            excerpts: components["schemas"]["ResearchExcerptRefs"];
+        };
+        /** ResearchExcerptPreviewItem */
+        ResearchExcerptPreviewItem: {
+            citation: components["schemas"]["LibraryCitation"];
+            /** Text */
+            text: string;
+        };
+        /** ResearchExcerptRef */
+        ResearchExcerptRef: {
+            /**
+             * Doc Id
+             * Format: uuid
+             */
+            doc_id: string;
+            /**
+             * Revision Id
+             * Format: uuid
+             */
+            revision_id: string;
+            /**
+             * Chunk Id
+             * Format: uuid
+             */
+            chunk_id: string;
+            /** Content Hash */
+            content_hash: string;
+        };
+        /** ResearchExcerptRefs */
+        ResearchExcerptRefs: {
+            /** Passages */
+            passages: components["schemas"]["ResearchExcerptRef"][];
+        };
+        /** ResearchExcerptSelection */
+        ResearchExcerptSelection: {
+            /** Passages */
+            passages: components["schemas"]["ResearchExcerptRef"][];
+            /** Preview Fingerprint */
+            preview_fingerprint: string;
         };
         /** ResearchReceiptRead */
         ResearchReceiptRead: {
@@ -17720,6 +17805,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RepairRequestRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_director_research_excerpts_api_v1_projects__project_id__director_research_excerpt_preview_post: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+            };
+            header?: {
+                "X-Workspace-Id"?: string | null;
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: {
+                dramaforge_session?: string | null;
+                dramaforge_csrf?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchExcerptPreviewInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchExcerptPreview"];
                 };
             };
             /** @description Validation Error */

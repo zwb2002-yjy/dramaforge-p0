@@ -8,16 +8,23 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.egress_admission import AdmissionDecision, EgressAdmission
 from app.access.models import Project, User
 from app.assets.knowledge_references import KnowledgeReferenceService
-from app.assets.research_bodies import research_text_projection
+from app.assets.research_bodies import content_hash, research_text_projection
 from app.assets.research_models import ResearchResult, ResearchResultRevision
 from app.assets.research_source_access import research_source_permissions
 from app.contracts.agent import AgentMessage, AgentToolCall
+from app.director.research_excerpts import (
+    ResearchExcerptPreview,
+    ResearchExcerptRefs,
+    ResearchExcerptSelection,
+    excerpt_destination,
+    read_project_excerpts,
+)
 from app.director.text_transport import research_model_identity
 from app.shared.errors import ValidationAppError
 
@@ -27,6 +34,14 @@ class ResearchDiscussionRef(BaseModel):
     result_id: UUID
     revision_id: UUID
     content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    excerpts: ResearchExcerptSelection | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class ResearchExcerptPreviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    research_ref: ResearchDiscussionRef
+    excerpts: ResearchExcerptRefs
 
 
 class KnowledgeDiscussionRef(BaseModel):
@@ -36,7 +51,7 @@ class KnowledgeDiscussionRef(BaseModel):
     content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-async def read_discussion(
+async def _read_discussion(
     session: AsyncSession,
     project: Project,
     ref: ResearchDiscussionRef | KnowledgeDiscussionRef,
@@ -44,7 +59,8 @@ async def read_discussion(
     *,
     actor_id: UUID,
     expected: dict[str, object] | None = None,
-) -> tuple[dict[str, object], AdmissionDecision, str | None]:
+    for_preview: ResearchExcerptRefs | None = None,
+) -> tuple[dict[str, object], AdmissionDecision, str | None, ResearchExcerptPreview | None]:
     """The project, research head and cited-file locks are held through submission."""
     await session.scalar(
         select(Project.id).where(Project.id == project.id).with_for_update(read=True)
@@ -77,6 +93,8 @@ async def read_discussion(
                 ResearchResult.id == ref.result_id,
                 ResearchResult.project_id == project.id,
                 ResearchResult.archived_at.is_(None),
+                ResearchResult.allow_ai.is_(True)
+                if for_preview is not None or ref.excerpts is not None else true(),
                 ResearchResultRevision.result_id == ref.result_id,
                 ResearchResultRevision.project_id == project.id,
                 ResearchResultRevision.id == ref.revision_id,
@@ -109,35 +127,105 @@ async def read_discussion(
             "项目外发策略禁止发送此研究版本", details={"code": decision.reason_code}
         )
     basis: dict[str, object] = {
-        "ref": ref.model_dump(mode="json"),
+        "ref": ref.model_dump(mode="json", exclude={"excerpts"}),
         "model": identity,
         "source_grants": grants,
         "egress": decision.evidence(),
     }
+    preview = None
+    if isinstance(ref, ResearchDiscussionRef) and (excerpts := for_preview or ref.excerpts):
+        destination_id, location, host = await excerpt_destination(
+            session, project=project, identity=identity,
+        )
+        batch = await read_project_excerpts(
+            session, project=project, actor_id=actor_id,
+            research_revision_id=ref.revision_id, refs=excerpts,
+        )
+        basis["excerpt_generations"] = list(batch.generations)
+        fingerprint = content_hash({
+            "contract": "project_research_excerpts_v1",
+            "project_id": str(project.id),
+            "actor_id": str(actor_id),
+            "basis": basis,
+            "passages": [item.model_dump(mode="json") for item in excerpts.passages],
+        })
+        if for_preview is None and (
+            ref.excerpts is None or fingerprint != ref.excerpts.preview_fingerprint
+        ):
+            raise ValidationAppError(
+                "资料、用途或模型目的地已变化，请重新预览，原文未发送。",
+                details={"code": "RESEARCH_EXCERPT_PREVIEW_STALE"},
+            )
+        basis["ref"] = ref.model_dump(mode="json")
+        preview = ResearchExcerptPreview(
+            preview_fingerprint=fingerprint, destination_host=host,
+            destination_revision_id=destination_id, processing_location=location,
+            model_id=str(identity["model_id"]), passages=list(batch.items),
+        )
     evidence = None
     if expected is not None:
         if basis != expected:
             raise ValidationAppError(
                 "研究版本的发送依据已改变", details={"code": "RESEARCH_CONTEXT_STALE"}
             )
-        body = public_body
-        if isinstance(ref, ResearchDiscussionRef):
-            body = await session.scalar(
-                select(ResearchResultRevision.body).where(
-                    ResearchResultRevision.id == ref.revision_id,
-                    ResearchResultRevision.project_id == project.id,
+        if preview is not None:
+            payload: dict[str, object] = {
+                "kind": head,
+                "excerpts": [item.model_dump(mode="json") for item in preview.passages],
+            }
+        else:
+            body = public_body
+            if isinstance(ref, ResearchDiscussionRef):
+                body = await session.scalar(
+                    select(ResearchResultRevision.body).where(
+                        ResearchResultRevision.id == ref.revision_id,
+                        ResearchResultRevision.project_id == project.id,
+                    )
                 )
-            )
-        if isinstance(ref, ResearchDiscussionRef) and isinstance(body, dict):
-            body = research_text_projection(body)
-        evidence = json.dumps(
-            {"kind": head, "body": body}, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
+                if isinstance(body, dict):
+                    body = research_text_projection(body)
+            payload = {"kind": head, "body": body}
+        evidence = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         if len(evidence) > 32000:
             raise ValidationAppError(
                 "研究正文超出导演上下文上限", details={"code": "RESEARCH_CONTEXT_TOO_LARGE"}
             )
+    return basis, decision, evidence, preview
+
+
+async def read_discussion(
+    session: AsyncSession,
+    project: Project,
+    ref: ResearchDiscussionRef | KnowledgeDiscussionRef,
+    resolution: dict[str, Any],
+    *,
+    actor_id: UUID,
+    expected: dict[str, object] | None = None,
+) -> tuple[dict[str, object], AdmissionDecision, str | None]:
+    basis, decision, evidence, _ = await _read_discussion(
+        session, project, ref, resolution, actor_id=actor_id, expected=expected,
+    )
     return basis, decision, evidence
+
+
+async def preview_research_excerpts(
+    session: AsyncSession, *, project: Project, actor_id: UUID,
+    request: ResearchExcerptPreviewInput, resolution: dict[str, object],
+) -> ResearchExcerptPreview:
+    if request.research_ref.excerpts is not None:
+        raise ValidationAppError("请选择和预览本次要发送的原文片段")
+    _, _, _, preview = await _read_discussion(
+        session, project, request.research_ref, resolution,
+        actor_id=actor_id, for_preview=request.excerpts,
+    )
+    assert preview is not None
+    return preview
+
+
+def is_excerpt_discussion(snapshot: dict[str, object]) -> bool:
+    frozen = snapshot.get("research")
+    ref = frozen.get("ref") if isinstance(frozen, dict) else None
+    return isinstance(ref, dict) and ref.get("excerpts") is not None
 
 
 async def require_discussion_source(
@@ -161,6 +249,15 @@ async def require_discussion_source(
         raise ValidationAppError(
             "无法核对派生文本的研究来源", details={"code": "CONTEXT_SOURCE_UNPROVEN"},
         ) from exc
+    if (
+        isinstance(ref, ResearchDiscussionRef)
+        and ref.excerpts is not None
+        and not current_submission
+    ):
+        raise ValidationAppError(
+            "本轮选段不能作为后来会话的原文许可，请重新预览和选择。",
+            details={"code": "RESEARCH_EXCERPT_RESELECT_REQUIRED"},
+        )
     basis, decision, _ = await read_discussion(
         session, project, ref, resolution, actor_id=actor_id,
     )

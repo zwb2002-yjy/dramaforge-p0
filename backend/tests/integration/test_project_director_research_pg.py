@@ -14,8 +14,9 @@ from app.assets.models import (
     Shot,
 )
 from app.assets.project_files import ProjectFileService
-from app.assets.research import ResearchService
+from app.assets.research import CitationInput, ResearchService
 from app.assets.source_permissions import SourcePermissions
+from app.assets.source_retrieval import SourceRetrieval
 from app.assets.source_use import SourceUseService
 from app.director.agent_sources import (
     formal_story_source_basis,
@@ -66,6 +67,126 @@ from tests.fixtures.research_formal_story import (
     _set_file_use,
 )
 from tests.fixtures.research_formal_story import formal_story_world as formal_story_world
+
+
+@pytest.mark.parametrize("change", ["none", "revoke"])
+async def test_previewed_research_excerpts_reach_only_one_actual_director_request(
+    http_agent, agent_destinations, change,
+):
+    agent = http_agent
+    thread = await _open_thread(agent, project_scope=True)
+    drafts = []
+    passages = []
+    original_text = []
+    store = InMemoryObjectStore()
+    async with agent.factory() as db:
+        actor, project = await _agent_scope(agent, db)
+        service = ProjectFileService(db, actor=actor, project_id=project.id, store=store)
+        library = SourceRetrieval(
+            db, actor_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+        )
+        for index, text in enumerate(("古桥记载始建于1891年。", "访谈记录初建年份不详。")):
+            revision = await service.upload(
+                filename=f"original-{index}.txt", data=(
+                    text + "甲" * 800 + "未选择的同文件末尾不得发送"
+                ).encode(), mime_type="text/plain", request_key=f"source-{index}", allow_ai=True,
+            )
+            await service.extract(revision.id)
+            fragments, _ = await service.list_fragments(revision.current_extraction_id, limit=10)
+            drafts.extend(CitationInput(fragment.id, revision.id) for fragment in fragments)
+            chunks, _ = await library.list_chunks(revision.file_id, revision.id, limit=20)
+            selected = chunks[0]
+            assert text in selected.text and "未选择的同文件末尾不得发送" not in selected.text
+            passages.append({
+                "doc_id": str(revision.file_id), "revision_id": str(revision.id),
+                "chunk_id": str(selected.chunk_id), "content_hash": selected.content_hash,
+            })
+            original_text.append(selected.text)
+        research = await ResearchService(db, actor=actor, project_id=project.id).create_result(
+            kind="summary",
+            body={"text": "旧总结正文不得随选段发送"},
+            verification="unverified", citations=drafts, request_key="two-originals",
+        )
+        await db.commit()
+    for index, passage in enumerate(passages):
+        await _set_file_use(
+            agent, UUID(passage["revision_id"]),
+            allowed_uses=["research", "external_processing"], key=f"two-source-grant-{index}",
+        )
+
+    ref = {
+        "result_id": str(research.result_id), "revision_id": str(research.revision_id),
+        "content_hash": research.content_hash,
+    }
+    path = f"/api/v1/projects/{agent.project_id}/director/research-excerpt-preview"
+    selector = {"passages": passages}
+    assert (await agent.client.post(path, headers=agent.headers, json={
+        "research_ref": ref, "excerpts": {"passages": [passages[0]] * 2},
+    })).status_code == 422
+    preview = await agent.client.post(path, headers=agent.headers, json={
+        "research_ref": ref, "excerpts": selector,
+    })
+    assert preview.status_code == 200, preview.text
+    proof = preview.json()
+    assert proof["destination_revision_id"] == str(agent_destinations[0][0])
+    assert [item["text"] for item in proof["passages"]] == original_text
+    assert agent.chat.requests == []
+    accepted = await _accept(agent, thread, {
+        "request_key": "selected-originals", "content": "比较两份原文",
+        "research_ref": {
+            **ref, "excerpts": {**selector, "preview_fingerprint": proof["preview_fingerprint"]},
+        },
+    })
+    if change == "revoke":
+        await _set_file_use(
+            agent, UUID(passages[1]["revision_id"]), state="revoked",
+            key="revoke-selected-original",
+        )
+    calls = []
+
+    async def upstream(request):
+        payload = json.loads(request.content)
+        calls.append(payload)
+        wire = payload["messages"]
+        assert not payload.get("tools")
+        assert wire[-1]["role"] == "tool"
+        observed = json.loads(wire[-1]["content"])
+        assert [item["text"] for item in observed["excerpts"]] == original_text
+        assert "body" not in observed
+        assert "未选择的同文件末尾不得发送" not in str(wire)
+        assert "旧总结正文不得随选段发送" not in str(wire)
+        return _chat_text(request, json.dumps({
+            "protocol": "dramaforge_reply_v1",
+            "answer": "第一份有明确年份，第二份并无记录；先保留差异。",
+            "citations": [item["chunk_id"] for item in passages],
+        }))
+
+    agent.chat.handle = upstream
+    result = await _settle(agent, thread, accepted)
+    if change == "revoke":
+        assert result["turn"]["status"] == "stale" and calls == [], result
+        return
+    assert result["turn"]["status"] == "completed"
+    assert len(calls) == 1
+    thread_read = await agent.client.get(f"{agent.threads_path}/{thread}", headers=agent.headers)
+    assert thread_read.status_code == 200
+    assert {item["chunk_id"] for item in thread_read.json()["messages"][-1]["citations"]} == {
+        item["chunk_id"] for item in passages
+    }
+    async with agent.factory() as db:
+        actor, project = await _agent_scope(agent, db)
+        turn = await db.get(DirectorTurn, UUID(accepted["turn_id"]))
+        assert turn is not None
+        basis = read_source_basis(turn.response_summary["source_basis"])
+        assert {str(item.chunk_id) for item in basis.library_refs} == {
+            selected["chunk_id"] for selected in passages
+        }
+        with pytest.raises(AppError) as rejected:
+            await require_discussion_source(
+                db, project=project, actor_id=actor.id, snapshot=turn.intent_snapshot["research"],
+                resolution=dict(turn.model_resolution),
+            )
+        assert rejected.value.details["code"] == "RESEARCH_EXCERPT_RESELECT_REQUIRED"
 
 
 @pytest.mark.parametrize("change", ["none", "revoke", "new_revision", "unlink"])

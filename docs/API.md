@@ -1079,6 +1079,17 @@ locator_override 仅可缩小原片段的范围，保留页／段／表格身份
 重放原request_key返回当时receipt，即使head已前进也不回当前版本冒充原决定。归档禁止新生成消费，历史读取仍受项目权限。
 研究变化只发上下文失效/影响提示，不自动改Story、人物或正式镜头；这些写入仍由各领域用户门拥有。
 
+研究讨论默认仍只附所选研究正文。较窄的原文对照先 POST
+`/projects/{p}/director/research-excerpt-preview`，无写入、无模型调用。它只返回用户点选的
+2–4 个完整原文块的全文、位置、内容哈希、实际接收方和预览指纹；至少来自两个当前项目原件版本，
+全部跨度必须落在当前研究已经引用的原件片段，不自动包含相邻块。
+
+随后显式向同一个普通项目Director会话发消息，可在原 `research_ref` 增加
+`excerpts={passages:[{doc_id,revision_id,chunk_id,content_hash}],preview_fingerprint}`。
+它只用于单次研究讨论。原项目研究、外部处理、文本用途和已登记目的地按发送前的实际状态同锁复核；
+原件或解析版本、权限、策略、目的地变化要求重新预览。此模式不发送旧研究正文或此前对话，
+不向模型开放工具、不启动制作、不把本次外发许可带到后续轮次。模型回复仍为待核实建议。
+
 ### 独立知识库与项目固定引用
 
 `KnowledgeBody`使用D2安全形状：只允许KnowledgeEntry关联，不能序列化私有ResearchResult/Fragment ID。

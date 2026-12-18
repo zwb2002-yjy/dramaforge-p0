@@ -471,7 +471,7 @@ class AgentAdmission:
                     },
                 )
             try:
-                original = AgentRequest.from_stored(source.request_summary.get("request"))
+                original = AgentRequest.for_retry(source.request_summary.get("request"))
             except ValidationError as exc:
                 raise ConflictError(
                     "The original intent is not available for retry",

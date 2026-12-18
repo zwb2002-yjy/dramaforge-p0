@@ -96,6 +96,7 @@ import {
   type DirectionComparison,
   type StoryDirectionOption,
 } from "./api";
+import { ResearchExcerptPreviewCard } from "../research/ResearchExcerptPreviewCard";
 import { StoryDirectionComparison, DirectionDiscussionSource } from "./StoryDirectionComparison";
 import {
   compareDirectionPrompt,
@@ -369,6 +370,7 @@ function ProjectDiscussion({
     selection && ("research_ref" in selection || "knowledge_ref" in selection) ? selection : null;
   const knowledge = discussion && "knowledge_ref" in discussion ? discussion : null;
   const research = discussion && "research_ref" in discussion ? discussion : null;
+  const excerptPreview = research?.excerptPreview;
   const subject = workspaceMatches ? selectedSubject : null;
   const scopedShot = subject?.context.selected_refs?.find((ref) => ref.kind === "shot")?.id;
   const media =
@@ -1532,8 +1534,12 @@ function ProjectDiscussion({
       setError("无法核对这版成片所在的项目对话，请重新选择。");
       return;
     }
+    if (excerptPreview && (action || delivery || continuing)) {
+      setError("原文选段只用于本轮独立研究，请直接发送问题。");
+      return;
+    }
     const intent =
-      action ??
+      (excerptPreview ? "conversation" : action) ??
       (delivery
         ? "create_goal"
         : currentGoalId
@@ -1583,6 +1589,7 @@ function ProjectDiscussion({
       }),
       ...(!delivery && target),
       ...(intent === "conversation" &&
+        !excerptPreview &&
         memoryScope &&
         !selectedReview && { memory_scope: memoryScope }),
     };
@@ -2077,7 +2084,7 @@ function ProjectDiscussion({
                       查看本条讨论的画面
                     </ActionLink>
                   ))}
-              {item.role === "assistant" && !item.frame_review && (
+              {item.role === "assistant" && !item.frame_review && !item.research_ref?.excerpts && (
                 <>
                   <DirectionReplyActions
                     text={item.content}
@@ -2171,10 +2178,22 @@ function ProjectDiscussion({
         {discussion && (
           <article
             className="studio-context-card"
-            aria-label={knowledge ? "将随消息发送的知识正文" : "将随消息发送的研究正文"}
+            aria-label={
+              excerptPreview
+                ? "将随消息发送的原文"
+                : knowledge
+                  ? "将随消息发送的知识正文"
+                  : "将随消息发送的研究正文"
+            }
           >
             <strong>{discussion.label}</strong>
-            <ContentFields value={discussion.body} />
+            {excerptPreview ? (
+              <Disclosure title="核对原文和接收方" compact lazy>
+                <ResearchExcerptPreviewCard preview={excerptPreview} />
+              </Disclosure>
+            ) : (
+              <ContentFields value={discussion.body} />
+            )}
             <Button tone="ghost" onClick={() => studio?.showAttachment(null)}>
               {knowledge ? "移除知识附件" : "移除研究附件"}
             </Button>
@@ -2535,6 +2554,7 @@ function ProjectDiscussion({
           {!currentGoalId &&
             !deliveredRevision &&
             !selectedReview &&
+            !excerptPreview &&
             !preparedTarget &&
             composerReady && (
               <DirectorMemoryScope
@@ -2553,7 +2573,8 @@ function ProjectDiscussion({
           {composer?.setActionHost && (
             <div ref={composer.setActionHost} className="df-section-actions" />
           )}
-          {(!knowledge || deliveredRevision) &&
+          {!excerptPreview &&
+            (!knowledge || deliveredRevision) &&
             !currentGoalId &&
             !selectedReview &&
             !preparedTarget && (
@@ -2576,7 +2597,7 @@ function ProjectDiscussion({
                     : "制定完整制作方案"}
               </Button>
             )}
-          {canInterject && !selectedReview && !preparedTarget && (
+          {canInterject && !excerptPreview && !selectedReview && !preparedTarget && (
             <Button
               disabled={
                 !question.trim() ||
@@ -2599,7 +2620,7 @@ function ProjectDiscussion({
               </Button>
             )}
           {stopTurn.isError && <p role="alert">{stopTurn.error.message}</p>}
-          {canReviseGoal && !preparedTarget && (
+          {canReviseGoal && !excerptPreview && !preparedTarget && (
             <Button
               disabled={!question.trim() || send.isPending || shotDirty || scopePending}
               onClick={() => submitMessage(undefined, false, "revise_goal")}

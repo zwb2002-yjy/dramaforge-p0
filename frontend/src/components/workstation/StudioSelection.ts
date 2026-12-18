@@ -1,5 +1,6 @@
 import { createContext, useContext, type MutableRefObject } from "react";
 import type { components } from "../../shared/api/generated";
+import type { ResearchExcerptPreview } from "../../shared/researchExcerpts";
 export type StudioMedia = {
   id: string;
   shotId: string;
@@ -17,7 +18,8 @@ export type StudioSubject = {
 };
 export type ResearchAttachment = {
   label: string;
-  research_ref: { result_id: string; revision_id: string; content_hash: string };
+  research_ref: components["schemas"]["ResearchDiscussionRef"];
+  excerptPreview?: ResearchExcerptPreview;
   body: Record<string, unknown>;
   prompt: string;
 };

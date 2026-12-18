@@ -246,6 +246,8 @@ async def _media_research_files(
         ref = ResearchDiscussionRef.model_validate(raw)
     except ValidationError as exc:
         raise _unproven() from exc
+    if ref.excerpts is not None:
+        raise _media_source_blocked()
     revision = await session.scalar(select(ResearchResultRevision.id).join(
         ResearchResult, ResearchResult.current_revision_id == ResearchResultRevision.id,
     ).where(

@@ -3,6 +3,7 @@
 import { apiGet, apiSend, fetchCsrf } from "../../lib/api";
 import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
 import type { components } from "../../shared/api/generated";
+import type { ResearchExcerptPreview, ResearchExcerptRef } from "../../shared/researchExcerpts";
 
 export type ResearchResultRead = components["schemas"]["ResearchResultRead"];
 export type ResearchResultPage = components["schemas"]["ResearchResultPage"];
@@ -47,6 +48,26 @@ async function send<T>(
   if (workspaceId !== undefined && workspaceId !== getSelectedWorkspaceId())
     throw new Error("工作区已切换，请重新预览。");
   return apiSend<T>(method, path, body, csrf);
+}
+
+export function previewResearchExcerpts(
+  projectId: string,
+  revision: ResearchRevisionRead,
+  passages: ResearchExcerptRef[],
+): Promise<ResearchExcerptPreview> {
+  return send(
+    "POST",
+    `/api/v1/projects/${projectId}/director/research-excerpt-preview`,
+    {
+      research_ref: {
+        result_id: revision.result_id,
+        revision_id: revision.id,
+        content_hash: revision.content_hash,
+      },
+      excerpts: { passages },
+    },
+    getSelectedWorkspaceId() ?? undefined,
+  );
 }
 
 export function listResearchResults(

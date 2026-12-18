@@ -1,9 +1,13 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "../../components/ui";
+import type { ResearchExcerptPreview, ResearchExcerptRef } from "../../shared/researchExcerpts";
 import { readDirectorAgentThread } from "../director/api";
+import { CitationLinks } from "../knowledge/SourceExcerptDrawer";
+import type { ProjectFileRead } from "../project-files/api";
 import { useProjectDirectorThread } from "../director/deliveryGoalQueries";
 import type { ResearchRevisionRead } from "./api";
+import { ResearchExcerptPicker } from "./ResearchExcerptPicker";
 
 type Suggestion = { text: string; revisionId: string; contentHash: string };
 
@@ -12,13 +16,17 @@ export function ResearchSynthesisActions({
   revision,
   canDraft,
   onAsk,
+  onAskExcerpts,
   onDraft,
+  files,
 }: {
   projectId: string;
   revision: ResearchRevisionRead;
   canDraft: boolean;
   onAsk: () => void;
+  onAskExcerpts: (selection: ResearchExcerptRef[], preview: ResearchExcerptPreview) => void;
   onDraft: (suggestion: Suggestion) => void;
+  files: ProjectFileRead[];
 }) {
   const [open, setOpen] = useState(false);
   const [offset, setOffset] = useState<number>();
@@ -46,7 +54,7 @@ export function ResearchSynthesisActions({
   return (
     <section aria-label="多资料综合建议">
       <p>
-        导演只根据这版已整理的研究正文提出建议，不会读取这里列出的全部原文。
+        默认只请导演看这版已整理的研究正文。要比较原文，请另外选段。
         实际发送仍需要各份资料允许本次模型处理。
       </p>
       <div className="df-resource-actions">
@@ -63,6 +71,12 @@ export function ResearchSynthesisActions({
           {open ? "关闭导演建议" : "取回导演建议"}
         </Button>
       </div>
+      <ResearchExcerptPicker
+        projectId={projectId}
+        revision={revision}
+        files={files}
+        onAttach={onAskExcerpts}
+      />
       {open && (
         <>
           {(thread.isLoading || messages.isLoading) && <p role="status">正在查找同版本的回复…</p>}
@@ -71,23 +85,31 @@ export function ResearchSynthesisActions({
           )}
           {replies.length > 0 ? (
             <ul aria-label="这版研究的导演建议">
-              {[...replies].reverse().map((reply) => (
-                <li key={reply.id}>
-                  <p className="pre-wrap">{reply.content}</p>
-                  <Button
-                    disabled={!canDraft}
-                    onClick={() =>
-                      onDraft({
-                        text: reply.content.trim(),
-                        revisionId: revision.id,
-                        contentHash: revision.content_hash,
-                      })
-                    }
-                  >
-                    带入修正草稿
-                  </Button>
-                </li>
-              ))}
+              {[...replies].reverse().map((reply) => {
+                const exact = Boolean(reply.research_ref?.excerpts);
+                const hasCitations =
+                  new Set(reply.citations?.map(({ doc_id }) => doc_id)).size >= 2;
+                return (
+                  <li key={reply.id}>
+                    {exact && <strong>基于所选原文的建议 · 待核实</strong>}
+                    <p className="pre-wrap">{reply.content}</p>
+                    {exact && <CitationLinks projectId={projectId} citations={reply.citations} />}
+                    {exact && !hasCitations && <p>两份原文依据尚未核对，先不带入草稿。</p>}
+                    <Button
+                      disabled={!canDraft || (exact && !hasCitations)}
+                      onClick={() =>
+                        onDraft({
+                          text: reply.content.trim(),
+                          revisionId: revision.id,
+                          contentHash: revision.content_hash,
+                        })
+                      }
+                    >
+                      带入修正草稿
+                    </Button>
+                  </li>
+                );
+              })}
             </ul>
           ) : (
             (thread.data === null || messages.isSuccess) && (
