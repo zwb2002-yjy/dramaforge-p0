@@ -16,7 +16,6 @@ from app.director.editing_suggestion import (
     EditingDirectorSuggestionService,
 )
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
-from app.director.text_transport import DirectorTextRuntimeAdapter
 from app.director.turn_models import DirectorTurn
 from app.editing.models import EditSession
 from app.execution.models import Artifact, NodeRun
@@ -29,6 +28,7 @@ from app.shared.base import Base
 from app.shared.errors import ConflictError, ValidationAppError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from tests.fixtures.director_text import text_adapter
 
 MODEL_ID = "litellm/controlled-editing"
 pytestmark = pytest.mark.usefixtures("configured_director_runtime")
@@ -207,7 +207,7 @@ async def test_real_editing_model_receives_sanitized_timeline_and_links_one_turn
 
     service = EditingDirectorSuggestionService(
         session,
-        text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        text_transport=text_adapter(session, registry=_registry(handler)),
     )
     request = _request("editing-turn:one")
     first = await service.suggest(
@@ -272,7 +272,7 @@ async def test_real_editing_plan_with_unknown_clip_fails_and_creates_no_proposal
     with pytest.raises(ValidationAppError) as raised:
         await EditingDirectorSuggestionService(
             session,
-            text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+            text_transport=text_adapter(session, registry=_registry(handler)),
         ).suggest(
             project_id=project.id,
             session_id=edit_session.id,
@@ -301,7 +301,7 @@ async def test_unconfigured_editing_model_is_manual_safe_without_rule_fallback(
     with pytest.raises(ValidationAppError) as raised:
         await EditingDirectorSuggestionService(
             session,
-            text_transport=DirectorTextRuntimeAdapter(
+            text_transport=text_adapter(
                 session,
                 registry=_registry(must_not_call, configured=False),
             ),
@@ -340,7 +340,7 @@ async def test_edit_session_changed_during_real_call_marks_turn_stale(tmp_path) 
         with pytest.raises(ConflictError) as raised:
             await EditingDirectorSuggestionService(
                 session,
-                text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+                text_transport=text_adapter(session, registry=_registry(handler)),
             ).suggest(
                 project_id=project.id,
                 session_id=edit_session.id,

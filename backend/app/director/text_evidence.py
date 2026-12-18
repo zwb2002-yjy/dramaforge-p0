@@ -5,10 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Literal, Protocol
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -16,9 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.director.turn_models import DirectorTurn
 from app.providers.model_profiles.slots import ModelSlot
-from app.providers.registry import RegisteredModel
 from app.shared.errors import ValidationAppError
 from app.shared.production_source_evidence import PLAN_SOURCE_BASIS
+from app.shared.text_binding import TextBindingFacts
 
 
 class DirectorInvocationEvidence(BaseModel):
@@ -95,58 +95,36 @@ def _bounded_error(exc: Exception) -> str:
     return f"{_error_code(exc)}: {str(exc)}"[:2000]
 
 
-def _model_binding_ref(*, slot: ModelSlot, resolved: object) -> str:
-    profile_id = getattr(resolved, "profile_id", None)
-    profile_version = getattr(resolved, "profile_version", None)
-    model_id = str(getattr(resolved, "model_id", ""))
-    if profile_id is not None:
-        return f"production-model-profile:{profile_id}@{profile_version}:{slot}"
-    return f"{getattr(resolved, 'source', 'unknown')}:{model_id}:{slot}"
+def _model_binding_ref(*, slot: ModelSlot, binding: TextBindingFacts) -> str:
+    if binding.profile_id is not None:
+        return f"production-model-profile:{binding.profile_id}@{binding.profile_version}:{slot}"
+    return f"{binding.source}:{binding.model_id}:{slot}"
 
 
-class _TextBindingFacts(Protocol):
-    @property
-    def source(self) -> str: ...
-
-    @property
-    def model_id(self) -> str: ...
-
-    @property
-    def profile_id(self) -> UUID | None: ...
-
-    @property
-    def profile_version(self) -> int | None: ...
-
-    @property
-    def native_options(self) -> Mapping[str, object]: ...
-
-
-def _structured_text_resolution(
-    slot: ModelSlot, resolved: _TextBindingFacts, registered: RegisteredModel,
-) -> dict[str, object]:
-    if registered.adapter is None:
+def _structured_text_resolution(slot: ModelSlot, binding: TextBindingFacts) -> dict[str, object]:
+    if binding.provider_id is None:
         raise ValidationAppError(
             "Selected text model is a read-only contract",
             details={"code": "DIRECTOR_TEXT_MODEL_UNAVAILABLE"},
         )
-    metadata = registered.manifest.metadata
+    metadata = binding.metadata
     backend = metadata.get("backend")
     return {
         "slot": str(slot),
-        "source": resolved.source,
-        "model_id": resolved.model_id,
-        "profile_id": str(resolved.profile_id) if resolved.profile_id else None,
-        "profile_version": resolved.profile_version,
-        "model_binding_ref": _model_binding_ref(slot=slot, resolved=resolved),
+        "source": binding.source,
+        "model_id": binding.model_id,
+        "profile_id": str(binding.profile_id) if binding.profile_id else None,
+        "profile_version": binding.profile_version,
+        "model_binding_ref": _model_binding_ref(slot=slot, binding=binding),
         "connection_revision_id": metadata.get("connection_revision_id"),
         "credential_revision_id": metadata.get("credential_revision_id"),
-        "provider_id": registered.adapter.provider_id,
-        "manifest_version": registered.manifest.manifest_version,
+        "provider_id": binding.provider_id,
+        "manifest_version": binding.manifest_version,
         "backend": _safe_json(backend) if isinstance(backend, dict) else {},
         "gateway_reference": _safe_json(metadata.get("gateway_reference", {})),
         **({"text_context_budget": _safe_json(metadata["text_context_budget"])}
            if "text_context_budget" in metadata else {}),
-        "native_options": _safe_json(resolved.native_options),
+        "native_options": _safe_json(binding.native_options),
     }
 
 

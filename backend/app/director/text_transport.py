@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
@@ -46,11 +47,10 @@ from app.director.text_evidence import (
     canonical_json,
     content_hash,
 )
-from app.director.text_model import CapabilityTextModel, TextModelPort
+from app.director.text_model import TextBindingResolver, TextModelPort
 from app.director.text_turn_lifecycle import TextTurnLifecycle
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
-from app.providers.capabilities import Capability
 from app.providers.contracts.common import (
     ExecutionContext,
     GenerationStatus,
@@ -67,7 +67,6 @@ from app.providers.model_profiles.resolver import (
     lock_text_profile,
 )
 from app.providers.model_profiles.slots import ModelSlot
-from app.providers.registry import ModelRegistry
 from app.shared.errors import ConflictError, ValidationAppError
 from app.shared.production_source_evidence import PLAN_SOURCE_BASIS
 
@@ -79,19 +78,14 @@ class DirectorTextRuntimeAdapter:
         self,
         session: AsyncSession,
         *,
-        registry: ModelRegistry | None = None,
-        text_model: TextModelPort | None = None,
+        model_resolver_factory: Callable[
+            [AsyncSession], TextBindingResolver
+        ] = ModelBindingResolver,
     ) -> None:
         self._session = session
         self._turns = DirectorTurnService(session)
         self._lifecycle = TextTurnLifecycle(session, self._turns)
-        self._workspace_dynamic = registry is None and text_model is None
-        if registry is None:
-            from app.providers.model_profiles.service import default_model_registry
-
-            registry = default_model_registry()
-        self._registry = registry
-        self._text_model = text_model if text_model is not None else CapabilityTextModel(registry)
+        self._model_resolver_factory = model_resolver_factory
 
     async def generate_structured[OutputT: BaseModel](
         self,
@@ -175,24 +169,12 @@ class DirectorTextRuntimeAdapter:
                 expected_revision=turn.revision,
             )
 
-        runtime_registry = self._registry
-        runtime_text_model = self._text_model
-        resolver = ModelBindingResolver(
-            self._session,
-            None if self._workspace_dynamic else runtime_registry,
-        )
         try:
-            resolved, runtime_registry = await resolver.resolve_with_registry(
-                workspace_id=project.workspace_id,
-                project_id=project.id,
-                slot=slot,
-                capability=Capability.TEXT_GENERATE,
+            resolver = self._model_resolver_factory(self._session)
+            binding, runtime_text_model = await resolver.resolve_text(
+                workspace_id=project.workspace_id, project_id=project.id, slot=slot,
             )
-            if self._workspace_dynamic:
-                runtime_text_model = CapabilityTextModel(runtime_registry)
-            model_resolution = _structured_text_resolution(
-                slot, resolved, runtime_registry.get(resolved.model_id),
-            )
+            model_resolution = _structured_text_resolution(slot, binding)
         except Exception as exc:  # noqa: BLE001 - persist explicit resolution failure
             await self._turns.compare_and_set(
                 turn=turn,
@@ -271,7 +253,7 @@ class DirectorTextRuntimeAdapter:
                 model_resolution.get("text_context_budget") or {}
             ).reserved_output_tokens,
             response_format=_response_format(output_type, task_name),
-            native_options=dict(resolved.native_options),
+            native_options=dict(binding.native_options),
         )
         attempts: list[dict[str, object]] = []
         schema_repair_count = 0
@@ -282,7 +264,7 @@ class DirectorTextRuntimeAdapter:
                 actor=actor,
                 turn=turn,
                 slot=slot,
-                model_id=resolved.model_id,
+                model_id=binding.model_id,
                 text_model=runtime_text_model,
                 purpose="primary",
                 output_type=output_type,
@@ -329,7 +311,7 @@ class DirectorTextRuntimeAdapter:
                         model_resolution.get("text_context_budget") or {}
                     ).reserved_output_tokens,
                     response_format=_response_format(output_type, f"{task_name}_repair"),
-                    native_options=dict(resolved.native_options),
+                    native_options=dict(binding.native_options),
                 )
                 repaired = await self._dispatch(
                     request=repair_request,
@@ -337,7 +319,7 @@ class DirectorTextRuntimeAdapter:
                     actor=actor,
                     turn=turn,
                     slot=slot,
-                    model_id=resolved.model_id,
+                    model_id=binding.model_id,
                     text_model=runtime_text_model,
                     purpose="schema_repair",
                     output_type=output_type,
@@ -703,16 +685,12 @@ class DirectorTextRuntimeAdapter:
             await lock_text_profile(
                 self._session, workspace_id=project.workspace_id, profile_id=UUID(str(profile_id)),
             )
-        resolver = ModelBindingResolver(
-            self._session, None if self._workspace_dynamic else self._registry,
+        # Resolve from a fresh provider snapshot under the same write fence.
+        resolver = self._model_resolver_factory(self._session)
+        binding, _ = await resolver.resolve_text(
+            workspace_id=project.workspace_id, project_id=project.id, slot=slot,
         )
-        resolved, registry = await resolver.resolve_with_registry(
-            workspace_id=project.workspace_id, project_id=project.id,
-            slot=slot, capability=Capability.TEXT_GENERATE,
-        )
-        if _structured_text_resolution(slot, resolved, registry.get(resolved.model_id)) != (
-            turn.model_resolution
-        ):
+        if _structured_text_resolution(slot, binding) != turn.model_resolution:
             raise ValidationAppError(
                 "The resolved Story model changed after the request began",
                 details={"code": "SOURCE_USE_TEXT_BINDING_CHANGED"},

@@ -11,6 +11,7 @@ source (spec §44, §122 — no silent model switch).
 
 from __future__ import annotations
 
+from copy import deepcopy
 from uuid import UUID
 
 from sqlalchemy import select
@@ -33,7 +34,18 @@ from app.providers.model_profiles.slots import ModelSlot
 from app.providers.models import ProviderConnection
 from app.providers.registry import ModelRegistry, RegisteredModel
 from app.providers.selector import DefaultModelSelector
+from app.providers.text_model import CapabilityTextModel
 from app.shared.errors import ValidationAppError
+from app.shared.text_binding import TextBindingFacts
+
+_TEXT_BINDING_METADATA = (
+    "backend",
+    "connection_revision_id",
+    "credential_revision_id",
+    "gateway_reference",
+    "text_capabilities",
+    "text_context_budget",
+)
 
 
 class ModelBindingResolver:
@@ -136,6 +148,29 @@ class ModelBindingResolver:
             requested_model_id=requested_model_id,
         )
         return resolved, self._registry
+
+    async def resolve_text(
+        self, *, workspace_id: UUID, project_id: UUID, slot: str,
+    ) -> tuple[TextBindingFacts, CapabilityTextModel]:
+        """Resolve once and return the exact selected text port plus its evidence."""
+        resolved = await self.resolve(
+            workspace_id=workspace_id, project_id=project_id,
+            slot=ModelSlot(slot), capability=Capability.TEXT_GENERATE,
+        )
+        selected = self._registry.get(resolved.model_id)
+        metadata = selected.manifest.metadata
+        facts = TextBindingFacts(
+            model_id=resolved.model_id,
+            source=resolved.source,
+            profile_id=resolved.profile_id,
+            profile_version=resolved.profile_version,
+            native_options=deepcopy(resolved.native_options),
+            manifest_version=selected.manifest.manifest_version,
+            provider_id=selected.adapter.provider_id if selected.adapter is not None else None,
+            metadata={key: deepcopy(metadata[key]) for key in _TEXT_BINDING_METADATA
+                      if key in metadata},
+        )
+        return facts, CapabilityTextModel(self._registry, model_id=facts.model_id)
 
     async def _project_or_workspace_profile(
         self, *, workspace_id: UUID, project_id: UUID | None
