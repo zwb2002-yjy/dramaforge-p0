@@ -211,6 +211,51 @@ function FilmDelivery({
   );
 }
 
+function FilmImageReferences({
+  episodes,
+  projectId,
+}: {
+  projectId: string;
+  episodes: components["schemas"]["CompleteFilmPreview"]["episodes"];
+}) {
+  const groups = episodes.flatMap((episode) =>
+    (episode.generations ?? []).flatMap((generation, index) => {
+      const references = episode.generation_facts[generation.key]?.pinned_image_references;
+      return references?.length
+        ? [{ episode: episode.episode_number, index: index + 1, references }]
+        : [];
+    }),
+  );
+  if (!groups.length) return null;
+  return (
+    <section aria-label="本方案使用的参考图">
+      <p>这次生成将使用以下参考图：</p>
+      {groups.map(({ episode, index, references }) => (
+        <div key={episode + ":" + index}>
+          <p>
+            第 {episode} 集，第 {index} 项生成（{references.length} 张）
+          </p>
+          <ol>
+            {references.map((reference) => (
+              <li key={reference.source.asset_version_reference_id}>
+                {reference.source.purpose === "identity" ? "角色参考图" : "场景参考图"}：
+                {reference.display_name}
+                {reference.member_label && reference.member_label !== reference.display_name
+                  ? ` · ${reference.member_label}`
+                  : ""}
+                （版本 {reference.asset_version_number}）{" "}
+                <ExternalLink href={artifactContentUrl(projectId, reference.artifact_id)}>
+                  查看原图
+                </ExternalLink>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 export function CompleteFilmPlanCard({
   projectId,
   plan,
@@ -251,6 +296,7 @@ export function CompleteFilmPlanCard({
         次供应商操作，目标累计上限 {plan.max_provider_calls} 次。
       </p>
       {narrationCount > 0 && <p>含 {narrationCount} 段中文旁白，不绑定角色。</p>}
+      <FilmImageReferences episodes={plan.episodes} projectId={projectId} />
       {showDeliveryFirst &&
         plan.episodes.map((episode) => (
           <FilmDelivery key={episode.episode_number} projectId={projectId} episode={episode} />

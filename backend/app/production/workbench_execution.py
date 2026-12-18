@@ -540,11 +540,30 @@ class WorkbenchExecutionService:
         self._session = session
         self._user_id = user_id
 
+    async def hydrate_planned_private_references(
+        self, *, project: Project, references: list[ShotReferenceIntent],
+    ) -> list[ShotReferenceIntent]:
+        """Use Workbench reference order for exact project members before a draft Shot exists."""
+        if any(
+            ref.source != "private" or ref.resolution_mode != "pinned_version"
+            or ref.binding_id is not None or ref.publication_id is not None
+            or ref.publication_item_id is not None or ref.public_asset_link_id is not None
+            or ref.asset_version_id is None or ref.artifact_id is None
+            for ref in references
+        ):
+            raise WorkbenchExecutionError(
+                "draft references must pin private project version members",
+                details={"code": "REFERENCE_IDENTITY_INVALID"},
+            )
+        return await self._hydrate_and_validate_references(
+            project=project, shot_id=None, stage="video", references=references,
+        )
+
     async def _hydrate_and_validate_references(
         self,
         *,
         project: Project,
-        shot_id: UUID,
+        shot_id: UUID | None,
         stage: PlanStage,
         references: list[ShotReferenceIntent],
     ) -> list[ShotReferenceIntent]:
@@ -558,20 +577,21 @@ class WorkbenchExecutionService:
         plan cannot be driven by client-supplied display metadata.
         """
 
-        shot = await self._session.scalar(
-            select(Shot).where(Shot.id == shot_id, Shot.project_id == project.id)
-        )
-        if shot is None:
-            raise WorkbenchExecutionError(
-                "shot not found",
-                details={"code": "SHOT_NOT_FOUND"},
+        if shot_id is not None:
+            shot = await self._session.scalar(
+                select(Shot).where(Shot.id == shot_id, Shot.project_id == project.id)
             )
+            if shot is None:
+                raise WorkbenchExecutionError(
+                    "shot not found",
+                    details={"code": "SHOT_NOT_FOUND"},
+                )
         if not references:
             return []
 
         binding_ids = {reference.binding_id for reference in references if reference.binding_id}
         bindings: dict[UUID, ShotReferenceBinding] = {}
-        if binding_ids:
+        if binding_ids and shot_id is not None:
             binding_rows = (
                 (
                     await self._session.execute(
@@ -579,7 +599,7 @@ class WorkbenchExecutionService:
                         .where(
                             ShotReferenceBinding.id.in_(binding_ids),
                             ShotReferenceBinding.project_id == project.id,
-                            ShotReferenceBinding.shot_id == shot.id,
+                            ShotReferenceBinding.shot_id == shot_id,
                         )
                         .order_by(
                             ShotReferenceBinding.sort_order,

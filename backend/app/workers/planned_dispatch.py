@@ -194,9 +194,27 @@ async def _planned_media_source_proof(
     if source_basis.has_sources != bool(generation.context_sources):
         raise production_source_error()
     async def recheck() -> None:
-        if not source_basis.has_sources:
+        if not source_basis.has_sources and not generation.pinned_image_references:
             return
         project = await session.get(Project, scope.project_id)
+        if generation.pinned_image_references:
+            from app.production.film_image_references import (
+                matches_film_image_references,
+                require_frozen_film_image_references,
+            )
+
+            workbench = run.input_snapshot.get("workbench_plan")
+            if project is None or not isinstance(workbench, dict) or (
+                not matches_film_image_references(workbench, generation.pinned_image_references)
+                or workbench.get("egress") != generation.egress.model_dump(mode="json")
+            ):
+                raise planned_execution_expired()
+            await require_frozen_film_image_references(
+                session, project=project, actor_id=scope.actor_id,
+                expected=generation.pinned_image_references,
+            )
+        if not source_basis.has_sources:
+            return
         thread_id = await session.scalar(select(DirectorMasterRun.source_thread_id).where(
             DirectorMasterRun.id == scope.master_run_id,
             DirectorMasterRun.project_id == scope.project_id,
