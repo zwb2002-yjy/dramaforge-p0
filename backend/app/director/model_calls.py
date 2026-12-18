@@ -56,6 +56,7 @@ from app.director.research_discussion import (
     ResearchDiscussionRef,
     discussion_messages,
 )
+from app.director.text_gate import text_submission_gate
 from app.director.text_transport import (
     PreparedAgentTextRequest,
     ResolvedAgentTextModel,
@@ -64,7 +65,6 @@ from app.director.text_transport import (
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.providers.errors import ProviderErrorCode
-from app.providers.submission_gate import text_submission_gate
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
 from app.shared.vision import SourceMediaInput
 

@@ -10,30 +10,10 @@ accident.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
-from weakref import WeakKeyDictionary
 
-_GATES: WeakKeyDictionary[
-    asyncio.AbstractEventLoop, dict[tuple[str, str, int], asyncio.Semaphore]
-] = WeakKeyDictionary()
-TEXT_CONNECTION_CONCURRENCY = 4
+from app.shared.concurrency_gate import loop_gate
 
 
 def submission_gate(provider: str, host: str, limit: int) -> asyncio.Semaphore:
     """Return the per-loop create gate for one provider host."""
-    loop = asyncio.get_running_loop()
-    gates = _GATES.setdefault(loop, {})
-    key = (provider, host, limit)
-    gate = gates.get(key)
-    if gate is None:
-        gate = asyncio.Semaphore(limit)
-        gates[key] = gate
-    return gate
-
-
-def text_submission_gate(resolution: Mapping[str, object]) -> asyncio.Semaphore:
-    """Return the per-loop text gate for one resolved connection/model."""
-    key = str(
-        resolution.get("connection_revision_id") or resolution.get("model_id") or "default"
-    )
-    return submission_gate("director_text", key, TEXT_CONNECTION_CONCURRENCY)
+    return loop_gate(provider, host, limit)
