@@ -91,7 +91,10 @@ class DirectorAgentService:
         registry = ToolRegistry(include_model_tools=model_tools is not None)
         self._sources = TurnSources(self._sessions)
         film = FilmPlanBridge(self._sessions, film_production_factory, run_production_factory)
-        self._context = ContextAssembler(self._sessions, self._sources, film, registry)
+        self._context = ContextAssembler(
+            self._sessions, self._sources, film, registry,
+            shot_media_candidates=run_production_factory,
+        )
         self._admission = AgentAdmission(self._sessions, self._context, film)
         self._model_calls = AgentModelCalls(self._sessions, self._sources, self._context)
         proposals = ProposalBridge(

@@ -20,9 +20,11 @@ from app.config import Settings
 from app.contracts.agent import AgentMessage
 from app.delivery.models import HumanReviewDecision
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
+from app.director.agent_service import DirectorAgentService
 from app.director.invocation_models import DirectorInvocation
 from app.director.text_transport import ResolvedAgentTextModel
 from app.execution.models import Artifact, NodeRun, ProviderOperation
+from app.production.application.run_facts import ProductionRunFacts
 from app.providers.litellm_adapter import LiteLLMModelAdapter
 from app.providers.litellm_gateway.management import GatewayReference
 from app.providers.litellm_gateway.model_catalog import litellm_logical_manifest
@@ -59,7 +61,8 @@ def test_current_vision_stays_on_the_request_when_the_user_interjects():
         "still", "video", "text_only", "local_only", "revoked", "wrong_bytes",
         "history_window", "history_revoked", "history_egress_revoked", "history_reconnect",
         "frame_review", "frame_review_missing", "frame_review_revoked", "frame_review_text_only",
-        "frame_review_stale",
+        "frame_review_stale", "frame_review_not_candidate", "frame_review_unwired",
+        "frame_review_formal",
     ]
 )
 async def test_selected_media_reaches_only_an_admitted_vision_turn(
@@ -69,6 +72,11 @@ async def test_selected_media_reaches_only_an_admitted_vision_turn(
     store = reset_object_store_for_tests()
     incoming = []
     reviewing = case.startswith("frame_review")
+    if reviewing and case not in {"frame_review_unwired", "frame_review_formal"}:
+        w = replace(w, service=DirectorAgentService(
+            w.factory, actor_id=w.service.actor_id, workspace_id=w.service.workspace_id,
+            project_id=w.service.project_id, run_production_factory=ProductionRunFacts,
+        ))
     is_video = case == "video" or reviewing
     if is_video:
         path = tmp_path / "scene.mp4"
@@ -241,6 +249,12 @@ async def test_selected_media_reaches_only_an_admitted_vision_turn(
                 node_key="video", review_artifact_id=art.id,
             )
             art.produced_by_run_id = run.id
+            if case == "frame_review_not_candidate":
+                # Still the same project's Shot, but the run is not a successful candidate.
+                run.status = "failed"
+            if case == "frame_review_formal":
+                # The exact current Formal pointer is already a scoped Shot fact.
+                shot.formal_video_artifact_id = art.id
             shot_version = shot.version
         grant = await SourceUseService(session, actor=actor, project=project).declare(
             artifact_id=art.id,
@@ -289,6 +303,8 @@ async def test_selected_media_reaches_only_an_admitted_vision_turn(
         "local_only": "EGRESS_LOCAL_ONLY",
         "frame_review_text_only": "VISION_MODEL_UNSUPPORTED",
         "frame_review_stale": "FRAME_REVIEW_TARGET_STALE",
+        "frame_review_not_candidate": "FRAME_REVIEW_TARGET_UNAVAILABLE",
+        "frame_review_unwired": "FRAME_REVIEW_TARGET_UNAVAILABLE",
     }
     if case in denied:
         with pytest.raises(ValidationAppError) as err:
@@ -348,11 +364,14 @@ async def test_selected_media_reaches_only_an_admitted_vision_turn(
         assert "0.250 秒：没有可核对的结论" in reply["content"]
         async with w.factory() as session:
             shot = await session.get(Shot, w.shot_id)
-            assert shot is not None and shot.formal_video_artifact_id is None
+            assert shot is not None
+            assert shot.formal_video_artifact_id == (
+                art.id if case == "frame_review_formal" else None
+            )
             assert await session.scalar(select(func.count()).select_from(NodeRun)) == 1
             assert await session.scalar(select(func.count()).select_from(ProviderOperation)) == 0
             assert await session.scalar(select(func.count()).select_from(HumanReviewDecision)) == 0
-        if case == "frame_review":
+        if case in {"frame_review", "frame_review_formal"}:
             assert "1.250 秒：可能的问题，从蓝色画面变为红色" in reply["content"]
         else:
             assert "1.250 秒：没有可核对的结论" in reply["content"]

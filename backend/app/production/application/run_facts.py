@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import require_project_scope
 from app.access.models import Project
 from app.assets.agent_read_service import AgentReadService
 from app.contracts.production_facts import (
@@ -21,6 +22,7 @@ from app.contracts.production_facts import (
     RunProductionStop,
 )
 from app.execution.models import NodeRun, ProviderOperation
+from app.production.formal_selection import is_shot_media_candidate
 from app.production.run_control import ProductionRunControl
 from app.production.scope_versions import (
     require_expected_versions,
@@ -59,6 +61,15 @@ def _uuid(value: object) -> UUID | None:
 class ProductionRunFacts:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    async def is_shot_media_candidate(
+        self, *, project_id: UUID, shot_id: UUID, artifact_id: UUID, keyframe: bool,
+    ) -> bool:
+        require_project_scope(self._session, project_id)
+        return await is_shot_media_candidate(
+            self._session, project_id=project_id, shot_id=shot_id, artifact_id=artifact_id,
+            keyframe=keyframe,
+        )
 
     async def diagnostics(
         self, *, scope: DiagnosticScope, request: ExecutionDiagnosticsInput,

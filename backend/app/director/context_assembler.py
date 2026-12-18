@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -13,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project, ProjectCreativeProfile
 from app.assets.vision_media import resolve_visual_source
 from app.contracts.agent import AgentMessage
+from app.contracts.production_facts import ShotMediaCandidateReadPort
 from app.director import research_discussion
 from app.director.agent_admission import goal_allows_text, master_run_basis, stale_question
 from app.director.agent_budget import (
@@ -92,7 +94,6 @@ from app.director.text_transport import (
 )
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
-from app.production.formal_selection import is_shot_media_candidate
 from app.providers.contracts.text import TextContextContract
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
 from app.shared.vision import ArtifactVisionInput
@@ -108,11 +109,14 @@ class ContextAssembler:
         sources: TurnSources,
         film: FilmPlanBridge,
         registry: ToolRegistry,
+        *,
+        shot_media_candidates: Callable[[AsyncSession], ShotMediaCandidateReadPort] | None,
     ) -> None:
         self._sessions = sessions
         self._sources = sources
         self._film = film
         self._registry = registry
+        self._shot_media_candidates = shot_media_candidates
         # One Turn guards itself many times; validate its advisory notes once.
         self._memory_cache = MemorySelectionCache()
 
@@ -399,9 +403,12 @@ class ContextAssembler:
                             "镜头已变化，请重新选择审看片段。",
                             details={"code": "FRAME_REVIEW_TARGET_STALE"},
                         )
-                    if part.artifact_id != formal and not await is_shot_media_candidate(
-                        session, project_id=project.id, shot_id=shot_id,
-                        artifact_id=part.artifact_id, keyframe=keyframe,
+                    if part.artifact_id != formal and (
+                        self._shot_media_candidates is None
+                        or not await self._shot_media_candidates(session).is_shot_media_candidate(
+                            project_id=project.id, shot_id=shot_id, artifact_id=part.artifact_id,
+                            keyframe=keyframe,
+                        )
                     ):
                         raise ValidationAppError(
                             "当前画面不是本镜头的审片产物。",

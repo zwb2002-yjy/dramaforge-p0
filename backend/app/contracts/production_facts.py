@@ -266,7 +266,15 @@ class ExecutionDiagnosticsRead(BaseModel):
     observed_versions: dict[str, int] = Field(default_factory=dict)
 
 
-class ProductionRunPort(Protocol):
+class ShotMediaCandidateReadPort(Protocol):
+    """Read the committed lineage of one exact shot review candidate."""
+
+    async def is_shot_media_candidate(
+        self, *, project_id: UUID, shot_id: UUID, artifact_id: UUID, keyframe: bool,
+    ) -> bool: ...
+
+
+class ProductionRunPort(ShotMediaCandidateReadPort, Protocol):
     async def diagnostics(
         self, *, scope: DiagnosticScope, request: ExecutionDiagnosticsInput,
     ) -> ExecutionDiagnosticsRead: ...
