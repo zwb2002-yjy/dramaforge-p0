@@ -16,7 +16,7 @@ from app.director.agent_budget import (
 )
 from app.director.agent_context import DIRECTOR_PROMPT_VERSION
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
-from app.director.context_assembler import _admission_clock
+from app.director.history_scope import admission_clock as _admission_clock
 from app.director.context_calibration import (
     calibration_samples,
     model_identity,
