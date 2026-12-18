@@ -181,6 +181,8 @@ def test_pdf_without_ocr_language_keeps_readable_text_and_its_source(api, monkey
         assert extraction["file_revision_id"] == revision_id
         complete = pdf_path == text_pdf
         assert extraction["coverage"]["complete"] is complete
+        assert extraction["coverage"]["units_total"] == (1 if complete else 2)
+        assert extraction["coverage"]["units_processed"] == 1
         assert extraction["coverage"]["omitted_units"] == (0 if complete else 1)
         assert extraction["coverage"]["omitted_reasons"] == (
             [] if complete else ["page_without_text_layer"]
@@ -191,7 +193,13 @@ def test_pdf_without_ocr_language_keeps_readable_text_and_its_source(api, monkey
         [fragment] = client.get(extracts + "/fragments").json()["items"]
         assert fragment["file_revision_id"] == revision_id
         assert fragment["extraction_method"] == "native_text"
-        assert fragment["locator"]["page_start"] == 0 and fragment["text_content"] == "Page 1"
+        # Preserve the native Poppler page text (including newlines) and matching offsets.
+        native_text = "Page 1\n\n"
+        assert fragment["text_content"] == native_text
+        assert fragment["locator"] == {
+            "kind": "page_region", "page_start": 0, "page_end": 1,
+            "char_start": 0, "char_end": len(native_text),
+        }
 
 
 def test_storage_failure_is_per_file_retry_is_fenced_and_upload_is_bounded(api, monkeypatch):
