@@ -158,6 +158,7 @@ describe("Complete film plan in the project conversation", () => {
       },
       first_frame: {
         generation_key: "frame",
+        role: "first_frame" as const,
         source: "delivered_plan_formal_keyframe" as const,
       },
       last_frame: { binding_id: "saved-tail", binding_version: 2 },

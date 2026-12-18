@@ -1,9 +1,13 @@
 import { createHash, webcrypto } from "node:crypto";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { UiProvider } from "../../src/components/ui";
-import { ProjectScreeningRoom } from "../../src/features/director/ProjectScreeningRoom";
+import {
+  ProjectScreeningRoom,
+  type ScreeningSelection,
+} from "../../src/features/director/ProjectScreeningRoom";
 import type { FinalFilmRead } from "../../src/features/editing/api";
 import { setSelectedWorkspaceId } from "../../src/lib/navigationPreferences";
 
@@ -87,23 +91,31 @@ function mount(records: FinalFilmRead[], subtitles: Record<string, string>) {
     throw new Error("Unexpected read: " + input);
   });
   vi.stubGlobal("fetch", read);
+  function ScreeningHarness() {
+    const [selection, setSelection] = useState<ScreeningSelection>({});
+    return (
+      <ProjectScreeningRoom
+        projectId="project"
+        mode="film"
+        loading={false}
+        failed={false}
+        selection={selection}
+        onSelect={setSelection}
+        onOpenShot={vi.fn()}
+        onOpenScene={vi.fn()}
+        onEdit={vi.fn()}
+        onModeChange={vi.fn()}
+        onFormalChange={vi.fn(async () => undefined)}
+        onSelectSession={vi.fn()}
+      />
+    );
+  }
   render(
     <UiProvider>
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
-        <ProjectScreeningRoom
-          projectId="project"
-          mode="film"
-          loading={false}
-          failed={false}
-          onOpenShot={vi.fn()}
-          onOpenScene={vi.fn()}
-          onEdit={vi.fn()}
-          onModeChange={vi.fn()}
-          onFormalChange={vi.fn(async () => undefined)}
-          onSelectSession={vi.fn()}
-        />
+        <ScreeningHarness />
       </QueryClientProvider>
     </UiProvider>,
   );
