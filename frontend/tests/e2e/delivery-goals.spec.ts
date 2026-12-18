@@ -308,7 +308,10 @@ async function installFilmConversation(
   page: Page,
   workType: WorkType,
   title: string,
-  { accepted = false }: { accepted?: boolean } = {},
+  {
+    accepted = false,
+    deliveredImpacts,
+  }: { accepted?: boolean; deliveredImpacts?: Schema["FilmRevisionEpisodeImpact"][] } = {},
 ) {
   await installProfessionalMock(page);
   const run = initialRun(title);
@@ -439,7 +442,35 @@ async function installFilmConversation(
             id: "new-film-plan",
             delivered_film_base: message.delivered_film_base,
           } satisfies Plan;
-          state.successor = { run: successor, plan: successorPlan };
+          state.successor = {
+            run: successor,
+            plan: {
+              ...successorPlan,
+              ...(deliveredImpacts
+                ? {
+                    film_revision: {
+                      base: {
+                        kind: "delivered",
+                        plan_id: initial.id,
+                        plan_revision: initial.revision,
+                        plan_hash: initial.plan_hash,
+                        run_revision: run.revision,
+                      },
+                      changes: [],
+                      affected_generation_keys: {},
+                      preserved_episode_numbers: [1],
+                      provider_calls: {
+                        before_total: 0,
+                        after_total: 0,
+                        before_new: 0,
+                        after_new: 0,
+                      },
+                      episode_impacts: deliveredImpacts,
+                    },
+                  }
+                : {}),
+            },
+          };
         }
         const receivedRun = message.delivered_film_base ? state.successor!.run : run;
         const receivedPlan = message.delivered_film_base ? state.successor!.plan : state.plan;
@@ -1011,6 +1042,56 @@ test("从原交付版本继续修改，刷新保留草稿，同一对话创建�
   expect(state.plan.decision_status).toBe("accepted");
   await panel.getByRole("button", { name: "查看原方案", exact: true }).click();
   await expect(panel.getByRole("heading", { name: "已交付的灯会", exact: true })).toBeVisible();
+  expect(state.productionWrites).toEqual([]);
+});
+
+test("确认字幕修订时区分原交付和仅需重导的分集", async ({ page }) => {
+  const shared = { story: "retain", visuals: "retain", audio: "retain" } as const;
+  const state = await installFilmConversation(page, "serial_comic", "古桥灯影", {
+    accepted: true,
+    deliveredImpacts: [
+      {
+        ...shared,
+        episode_number: 1,
+        subtitles: "retain",
+        editing: "retain",
+        export: "retain",
+        caption_only: false,
+        new_provider_calls: 0,
+      },
+      {
+        ...shared,
+        episode_number: 2,
+        subtitles: "redo",
+        editing: "redo",
+        export: "redo",
+        caption_only: true,
+        new_provider_calls: 0,
+      },
+    ],
+  });
+  finishEpisode(state.plan, 1);
+  finishEpisode(state.plan, 2);
+  state.run.status = "succeeded";
+  state.run.available_actions = [];
+  await page.goto(`/projects/${PROJECT_ID}`);
+  const panel = composer(page);
+  const editor = panel.getByRole("textbox", { name: "给导演的想法" });
+  await editor.fill("只改第二集一个错字，不改画面或原音轨。");
+  const old = await openGoals(page);
+  await old.getByRole("button", { name: "在这版成片上修改", exact: true }).click();
+  await panel.getByRole("button", { name: "按这版制定新方案", exact: true }).click();
+  const proposed = panel.getByRole("region", { name: "本次制作方案与进度" });
+  await proposed.getByRole("button", { name: "确认方案并持续制作", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "核对制作授权" });
+  const rows = dialog.getByRole("list", { name: "逐集修改影响" }).getByRole("listitem");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("第 1 集 · 保留原交付文件");
+  await expect(rows.nth(1)).toContainText("第 2 集 · 只改字幕，重新导出本集");
+  await expect(rows.nth(1)).toContainText("画面保留");
+  await expect(rows.nth(1)).toContainText("音轨保留");
+  await expect(rows.nth(1)).toContainText("本集不新增供应商操作");
+  expect(state.writes).toEqual(["create_goal"]);
   expect(state.productionWrites).toEqual([]);
 });
 

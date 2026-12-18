@@ -9091,6 +9091,47 @@ export interface components {
             /** Preserved Episode Numbers */
             preserved_episode_numbers: number[];
             provider_calls: components["schemas"]["FilmRevisionProviderCalls"];
+            /** Episode Impacts */
+            episode_impacts?: components["schemas"]["FilmRevisionEpisodeImpact"][] | null;
+        };
+        /** FilmRevisionEpisodeImpact */
+        FilmRevisionEpisodeImpact: {
+            /** Episode Number */
+            episode_number: number;
+            /**
+             * Story
+             * @enum {string}
+             */
+            story: "retain" | "review";
+            /**
+             * Visuals
+             * @enum {string}
+             */
+            visuals: "retain" | "review";
+            /**
+             * Audio
+             * @enum {string}
+             */
+            audio: "retain" | "review";
+            /**
+             * Subtitles
+             * @enum {string}
+             */
+            subtitles: "retain" | "redo";
+            /**
+             * Editing
+             * @enum {string}
+             */
+            editing: "retain" | "redo";
+            /**
+             * Export
+             * @enum {string}
+             */
+            export: "retain" | "redo";
+            /** Caption Only */
+            caption_only: boolean;
+            /** New Provider Calls */
+            new_provider_calls: number;
         };
         /** FilmRevisionProviderCalls */
         FilmRevisionProviderCalls: {

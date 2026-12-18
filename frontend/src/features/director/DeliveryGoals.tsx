@@ -13,7 +13,7 @@ import {
 } from "./api";
 import { BusinessFlowPanel } from "./BusinessFlowPanel";
 import { CompleteFilmPlanCard } from "./CompleteFilmPlanCard";
-import { FilmPlanRevision, OriginalFilmPlan } from "./FilmPlanRevision";
+import { FilmPlanRevision, FilmRevisionImpact, OriginalFilmPlan } from "./FilmPlanRevision";
 import { filmStepNames, filmStepWaitReasons } from "./completeFilmLabels";
 import { agentErrorMessage } from "./agentPanelLabels";
 import {
@@ -710,12 +710,18 @@ function GoalDetail({
               <p>
                 {filmPreview.title} · v{decision.plan.revision}
               </p>
-              <p>
-                制作范围 ·{" "}
-                {filmPreview.episodes
-                  .map((episode) => `第 ${episode.episode_number} 集`)
-                  .join("、")}
-              </p>
+              {decision.plan.film_revision?.episode_impacts?.length ? (
+                <FilmRevisionImpact impacts={decision.plan.film_revision.episode_impacts} />
+              ) : (
+                <p>
+                  {decision.plan.delivered_film_base ? "交付范围" : "制作范围"} ·{" "}
+                  {filmPreview.episodes
+                    .map((episode) => `第 ${episode.episode_number} 集`)
+                    .join("、")}
+                  {decision.plan.delivered_film_base &&
+                    "。本方案没有逐集影响记录，请返回查看改动再确认。"}
+                </p>
+              )}
               <p>
                 本次预计新增 {filmPreview.new_provider_calls} 次供应商操作，目标累计上限{" "}
                 {filmPreview.max_provider_calls} 次。

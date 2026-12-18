@@ -1321,6 +1321,14 @@ async def test_delivered_series_new_goal_changes_only_second_caption(revision_wo
     assert pending["delivered_film_base"] == origin and pending["decision_status"] == "pending"
     assert pending["film_revision"]["preserved_episode_numbers"] == [1]
     assert pending["film_revision"]["provider_calls"]["after_new"] == 0
+    assert pending["film_revision"]["episode_impacts"] == [
+        {"episode_number": 1, "story": "retain", "visuals": "retain", "audio": "retain",
+         "subtitles": "retain", "editing": "retain", "export": "retain",
+         "caption_only": False, "new_provider_calls": 0},
+        {"episode_number": 2, "story": "retain", "visuals": "retain", "audio": "retain",
+         "subtitles": "redo", "editing": "redo", "export": "redo",
+         "caption_only": True, "new_provider_calls": 0},
+    ]
     assert pending["complete_film"]["max_provider_calls"] == 0
     kept, changed = pending["complete_film"]["episodes"]
     retained = kept["retained_delivery"]
@@ -1338,6 +1346,9 @@ async def test_delivered_series_new_goal_changes_only_second_caption(revision_wo
     )
     flows = await _flows(successor, pending["id"])
     assert set(flows) == {STORY_FLOW_KEY, film_episode_key(2)}
+    replay = await _apply(successor, pending)
+    assert replay.status_code == 200 and replay.json()["accepted"] == [pending["decision_ref"]]
+    assert await _flows(successor, pending["id"]) == flows
 
     async def second_delivered(steps):
         return _receipt(steps, film_episode_key(2), "deliver") is not None

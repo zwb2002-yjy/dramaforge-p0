@@ -70,6 +70,7 @@ from app.director.film_revision import (
     FilmRevisionDiff,
     FilmRevisionInput,
     FilmRevisionProviderCalls,
+    delivered_revision_impacts,
     describe_formal_revision,
     revise_film_plan,
 )
@@ -621,8 +622,33 @@ class MasterRunFilmCandidate:
                 ]
                 for episode in film.episodes if episode.episode_number in updated_episodes
             }}
+            impacts = None
+            if original_film is not None:
+                impacts = delivered_revision_impacts(
+                    original_film, film,
+                    story_changes={
+                        change.episode_number for change in revision_diff.changes
+                        if change.kind in {
+                            "replace_story_segment", "update_formal_story", "add_formal_story",
+                        }
+                    },
+                    retained_deliveries=set(retained_deliveries),
+                    retained_edits={
+                        episode.episode_number for episode in film.episodes
+                        if "save_edit" in carried.get(film_episode_key(episode.episode_number), {})
+                    },
+                    provider_calls={
+                        episode.episode_number: sum(
+                            "generate_media" not in carried.get(
+                                film_media_key(episode.episode_number, command.key), {},
+                            )
+                            for command in episode.generations
+                        )
+                        for episode in film.episodes
+                    },
+                )
             data["film_revision"] = revision_diff.model_copy(
-                update={"provider_calls": calls, "changes": [
+                update={"provider_calls": calls, "episode_impacts": impacts, "changes": [
                     describe_formal_revision(change, verified[change.story_entity_id])
                     if change.story_entity_id is not None else change
                     for change in revision_diff.changes

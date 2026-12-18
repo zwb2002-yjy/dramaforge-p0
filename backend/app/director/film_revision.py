@@ -366,12 +366,80 @@ class FilmRevisionProviderCalls(_Frozen):
     after_new: int
 
 
+class FilmRevisionEpisodeImpact(_Frozen):
+    episode_number: PositiveOrdinal
+    story: Literal["retain", "review"]
+    visuals: Literal["retain", "review"]
+    audio: Literal["retain", "review"]
+    subtitles: Literal["retain", "redo"]
+    editing: Literal["retain", "redo"]
+    export: Literal["retain", "redo"]
+    caption_only: bool
+    new_provider_calls: int = Field(ge=0)
+
+
 class FilmRevisionDiff(_Frozen):
     base: FilmRevisionBase
     changes: list[FilmRevisionChange]
     affected_generation_keys: dict[str, list[str]]
     preserved_episode_numbers: list[int]
     provider_calls: FilmRevisionProviderCalls
+    episode_impacts: list[FilmRevisionEpisodeImpact] | None = None
+
+
+def delivered_revision_impacts(
+    original: CompleteFilmPlanInput,
+    revised: CompleteFilmPlanInput,
+    *,
+    story_changes: set[int],
+    retained_deliveries: set[int],
+    retained_edits: set[int],
+    provider_calls: dict[int, int],
+) -> list[FilmRevisionEpisodeImpact]:
+    """Compare exact frozen clip instructions; old files are retained only by receipt."""
+    old = {episode.episode_number: episode for episode in original.episodes}
+
+    def timing(clip: CompleteFilmClip) -> tuple[float, float, float | None]:
+        return clip.duration_seconds, clip.source_in_seconds, clip.source_out_seconds
+
+    def audio_input(clip: CompleteFilmClip) -> tuple[object, object]:
+        # A video without a separate audio track may contain its own audio.
+        return clip.audio_source, clip.source if clip.audio_source is None else None
+
+    results = []
+    for episode in revised.episodes:
+        number = episode.episode_number
+        prior = old[number]
+        pairs = list(zip(prior.clips, episode.clips, strict=False))
+        same_count = len(prior.clips) == len(episode.clips)
+        same_story = number not in story_changes and prior.story_markdown == episode.story_markdown
+        same_visuals = same_count and all(
+            a.source == b.source and timing(a) == timing(b) for a, b in pairs
+        )
+        same_audio = same_count and all(
+            audio_input(a) == audio_input(b) and timing(a) == timing(b) for a, b in pairs
+        )
+        same_subtitles = same_count and all(
+            a.subtitle == b.subtitle and a.duration_seconds == b.duration_seconds for a, b in pairs
+        )
+        new_calls = provider_calls.get(number, 0)
+        export_retained = number in retained_deliveries
+        results.append(FilmRevisionEpisodeImpact(
+            episode_number=number,
+            story="retain" if same_story else "review",
+            visuals="retain" if same_visuals else "review",
+            audio="retain" if same_audio else "review",
+            subtitles="retain" if same_subtitles else "redo",
+            editing="retain" if export_retained or number in retained_edits else "redo",
+            export="retain" if export_retained else "redo",
+            caption_only=(
+                same_story and same_visuals and same_audio and not same_subtitles
+                and not export_retained and new_calls == 0
+                and prior.generations == episode.generations
+            ),
+            new_provider_calls=new_calls,
+        ))
+    return results
 
 
 def _value(
