@@ -12,6 +12,7 @@ from app.access.creative_direction import StoryDirectionComparison
 from app.access.project_intent import DurationSeconds, ProjectIntent, WorkType
 from app.assets.schemas import ShotDirectorState
 from app.production.execution_plan import WorkbenchExecutionPlan
+from app.production.repair_target import FrozenRepairArtifactTarget
 from app.providers.compile_preview import CompilePreview
 from app.shared.enums import ProjectStage
 from app.shared.story_provenance import ShotSuggestionDraftRef
@@ -168,6 +169,7 @@ class RepairCreateBody(BaseModel):
     repair_option: Literal["rerun_video", "regenerate_keyframe_then_video"]
     plan_hash: str = Field(min_length=64, max_length=64)
     idempotency_key: str = Field(min_length=1, max_length=160)
+    target: FrozenRepairArtifactTarget | None = None
 
 
 class RepairStepPlanBody(BaseModel):

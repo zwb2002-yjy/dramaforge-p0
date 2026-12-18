@@ -24,6 +24,11 @@ from app.delivery.models import ReviewAnnotation
 from app.execution.models import NodeRun
 from app.production.execution_plan import WorkbenchExecutionPlan
 from app.production.models import RepairRequest, RepairStep
+from app.production.repair_target import (
+    FrozenRepairArtifactTarget,
+    RepairArtifactTarget,
+    freeze_repair_artifact_target,
+)
 from app.production.review_gate import evaluate_artifact_admission
 from app.production.workbench_execution import (
     WorkbenchExecutionInput,
@@ -45,6 +50,7 @@ RepairStage = Literal[
 ]
 
 PLAN_SCHEMA_VERSION = 1
+_ARTIFACT_PLAN_SCHEMA_VERSION = 2
 
 STEP_STAGE_BY_OPTION: dict[str, dict[int, str]] = {
     "rerun_video": {1: "video_rerun", 2: "video_review"},
@@ -74,6 +80,7 @@ class RepairPlanRead(BaseModel):
     plan_schema_version: int
     steps: list[str]
     cost_estimate_note: str
+    target: FrozenRepairArtifactTarget | None = None
 
 
 class RepairStepRead(BaseModel):
@@ -119,6 +126,13 @@ class RepairRequestRead(BaseModel):
     steps: list[RepairStepRead]
     next_action: str
     next_step_ordinal: int | None
+    target: FrozenRepairArtifactTarget | None = None
+
+
+def _stored_repair_target(request: RepairRequest) -> FrozenRepairArtifactTarget | None:
+    if request.plan_schema_version == _ARTIFACT_PLAN_SCHEMA_VERSION:
+        return FrozenRepairArtifactTarget.model_validate(request.annotation_summary.get("target"))
+    return None
 
 
 def _canonical_hash(payload: object) -> str:
@@ -142,10 +156,28 @@ class RepairService:
         *,
         project: Project,
         shot_id: UUID,
+        target: RepairArtifactTarget | FrozenRepairArtifactTarget | None = None,
+        lock_target: bool = False,
     ) -> RepairPlanRead:
-        """Derive a repair plan from open annotations on the shot."""
-        shot = await self._require_shot(project=project, shot_id=shot_id)
-        annotations = await self._open_annotations(project=project, shot_id=shot_id)
+        """Derive a shot-level or exact Artifact repair plan from open annotations."""
+        lock_target = target is not None and lock_target
+        shot = await self._require_shot(project=project, shot_id=shot_id, lock=lock_target)
+        frozen = (
+            await freeze_repair_artifact_target(
+                self._session, shot=shot, target=target, lock=lock_target,
+            )
+            if target is not None else None
+        )
+        annotations = await self._open_annotations(
+            project=project, shot_id=shot_id,
+            artifact_id=frozen.artifact_id if frozen else None, lock=lock_target,
+        )
+        if frozen and not annotations:
+            raise ConflictError(
+                "当前素材没有待处理的批注，未创建修复计划。",
+                details={"code": "REPAIR_TARGET_NO_OPEN_ANNOTATIONS"},
+            )
+        schema_version = _ARTIFACT_PLAN_SCHEMA_VERSION if frozen else PLAN_SCHEMA_VERSION
 
         has_video_range = any(
             annotation.time_start is not None or annotation.time_end is not None
@@ -182,6 +214,12 @@ class RepairService:
                         "id": str(item.id),
                         "note": item.note,
                         "severity": item.severity,
+                        **(
+                            {
+                                "artifact_id": str(item.artifact_id),
+                                "target_kind": item.target_kind,
+                            } if frozen else {}
+                        ),
                         **{
                             key: float(value) if value is not None else None
                             for key, value in {
@@ -205,7 +243,11 @@ class RepairService:
                     str(shot.formal_video_artifact_id) if shot.formal_video_artifact_id else None
                 ),
                 "option": suggested,
-                "schema_version": PLAN_SCHEMA_VERSION,
+                "schema_version": schema_version,
+                **(
+                    {"project_id": str(project.id), "target": frozen.model_dump(mode="json")}
+                    if frozen else {}
+                ),
             }
         )
         return RepairPlanRead(
@@ -218,8 +260,9 @@ class RepairService:
             annotation_count=len(annotations),
             annotation_ids=annotation_ids,
             plan_hash=plan_hash,
-            plan_schema_version=PLAN_SCHEMA_VERSION,
+            plan_schema_version=schema_version,
             steps=list(STEP_STAGE_BY_OPTION[suggested].values()),
+            target=frozen,
             cost_estimate_note=(
                 "修复执行会真实调用已绑定的媒体模型；具体金额取决于所选模型与时长，"
                 "此处不做确定性报价。执行前需要本次操作的正数预算授权。"
@@ -235,6 +278,7 @@ class RepairService:
         option: RepairOption,
         plan_hash: str,
         request_key: str,
+        target: FrozenRepairArtifactTarget | None = None,
     ) -> RepairRequest:
         """Persist a confirmed repair intent after re-checking the plan."""
         if option not in STEP_STAGE_BY_OPTION:
@@ -250,8 +294,12 @@ class RepairService:
         )
         existing = await self._request_by_key(project=project, request_key=key)
         if existing is not None:
-            if existing.shot_id != shot_id or existing.request_hash != repair_request_hash(
-                plan_hash=plan_hash, option=option, annotation_ids=existing.annotation_ids
+            if (
+                existing.shot_id != shot_id
+                or _stored_repair_target(existing) != target
+                or existing.request_hash != repair_request_hash(
+                    plan_hash=plan_hash, option=option, annotation_ids=existing.annotation_ids
+                )
             ):
                 raise ConflictError(
                     "this repair request key was already used with a different request",
@@ -260,7 +308,9 @@ class RepairService:
             return existing
 
         shot = await self._require_shot(project=project, shot_id=shot_id)
-        plan = await self.build_repair_plan(project=project, shot_id=shot_id)
+        plan = await self.build_repair_plan(
+            project=project, shot_id=shot_id, target=target, lock_target=True,
+        )
         if plan.plan_hash != plan_hash:
             # The annotations, the source assets or the design changed since the
             # preview: the confirmed plan is no longer valid.
@@ -292,13 +342,14 @@ class RepairService:
             shot_id=shot_id,
             created_by=user.id,
             option=option,
-            plan_schema_version=PLAN_SCHEMA_VERSION,
+            plan_schema_version=plan.plan_schema_version,
             plan_hash=plan.plan_hash,
             annotation_ids=[str(value) for value in plan.annotation_ids],
             annotation_summary={
                 "count": plan.annotation_count,
                 "affected_nodes": plan.affected_nodes,
                 "retained_assets": plan.retained_assets,
+                **({"target": plan.target.model_dump(mode="json")} if plan.target else {}),
             },
             source_formal_artifact_id=(
                 shot.formal_video_artifact_id
@@ -624,30 +675,32 @@ class RepairService:
 
     # ---------------------------------------------------------------- helpers
 
-    async def _require_shot(self, *, project: Project, shot_id: UUID) -> Shot:
-        shot = await self._session.scalar(
-            select(Shot).where(Shot.id == shot_id).execution_options(populate_existing=True)
-        )
-        if shot is None or shot.project_id != project.id:
+    async def _require_shot(
+        self, *, project: Project, shot_id: UUID, lock: bool = False,
+    ) -> Shot:
+        query = select(Shot).where(
+            Shot.id == shot_id, Shot.project_id == project.id,
+        ).execution_options(populate_existing=True)
+        if lock:
+            query = query.with_for_update(read=True)
+        shot = await self._session.scalar(query)
+        if shot is None:
             raise ValidationAppError("shot not found", details={"code": "SHOT_NOT_FOUND"})
         return shot
 
-    async def _open_annotations(self, *, project: Project, shot_id: UUID) -> list[ReviewAnnotation]:
-        return list(
-            (
-                await self._session.execute(
-                    select(ReviewAnnotation)
-                    .where(
-                        ReviewAnnotation.project_id == project.id,
-                        ReviewAnnotation.shot_id == shot_id,
-                        ReviewAnnotation.status == "open",
-                    )
-                    .order_by(ReviewAnnotation.id)
-                )
-            )
-            .scalars()
-            .all()
-        )
+    async def _open_annotations(
+        self, *, project: Project, shot_id: UUID, artifact_id: UUID | None, lock: bool,
+    ) -> list[ReviewAnnotation]:
+        query = select(ReviewAnnotation).where(
+            ReviewAnnotation.project_id == project.id,
+            ReviewAnnotation.shot_id == shot_id,
+            ReviewAnnotation.status == "open",
+        ).order_by(ReviewAnnotation.id).execution_options(populate_existing=True)
+        if artifact_id is not None:
+            query = query.where(ReviewAnnotation.artifact_id == artifact_id)
+        if lock:
+            query = query.with_for_update(read=True)
+        return list(await self._session.scalars(query))
 
     async def _request_by_key(self, *, project: Project, request_key: str) -> RepairRequest | None:
         return (
@@ -777,6 +830,7 @@ class RepairService:
             steps=step_reads,
             next_action=next_action,
             next_step_ordinal=ordinal,
+            target=_stored_repair_target(request),
         )
 
     @staticmethod

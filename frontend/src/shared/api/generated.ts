@@ -439,7 +439,7 @@ export interface paths {
         put?: never;
         /**
          * Get Repair Plan
-         * @description Compute a repair plan from open annotations (03 §57).
+         * @description Compute a shot-level or exact Artifact repair plan from open annotations.
          */
         post: operations["get_repair_plan_api_v1_projects__project_id__shots__shot_id__repair_plan_post"];
         delete?: never;
@@ -9519,6 +9519,26 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /**
+         * FrozenRepairArtifactTarget
+         * @description Server-observed exact selection; confirmation must repeat this identity.
+         */
+        FrozenRepairArtifactTarget: {
+            /**
+             * Artifact Id
+             * Format: uuid
+             */
+            artifact_id: string;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "formal_keyframe" | "formal_video";
+            /** Expected Shot Version */
+            expected_shot_version: number;
+            /** Artifact Hash */
+            artifact_hash: string;
+        };
         /** GatewayConfigurationRead */
         GatewayConfigurationRead: {
             /** Base Url */
@@ -12504,6 +12524,26 @@ export interface components {
             /** Preview Fingerprint */
             preview_fingerprint: string;
         };
+        /**
+         * RepairArtifactTarget
+         * @description Exact selection for preview, with a comparison hash when the reader has one.
+         */
+        RepairArtifactTarget: {
+            /**
+             * Artifact Id
+             * Format: uuid
+             */
+            artifact_id: string;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "formal_keyframe" | "formal_video";
+            /** Expected Shot Version */
+            expected_shot_version: number;
+            /** Artifact Hash */
+            artifact_hash?: string | null;
+        };
         /** RepairCloseBody */
         RepairCloseBody: {
             /**
@@ -12523,6 +12563,7 @@ export interface components {
             plan_hash: string;
             /** Idempotency Key */
             idempotency_key: string;
+            target?: components["schemas"]["FrozenRepairArtifactTarget"] | null;
         };
         /** RepairExecuteRead */
         RepairExecuteRead: {
@@ -12577,6 +12618,7 @@ export interface components {
             steps: string[];
             /** Cost Estimate Note */
             cost_estimate_note: string;
+            target?: components["schemas"]["FrozenRepairArtifactTarget"] | null;
         };
         /** RepairRequestRead */
         RepairRequestRead: {
@@ -12616,6 +12658,7 @@ export interface components {
             next_action: string;
             /** Next Step Ordinal */
             next_step_ordinal: number | null;
+            target?: components["schemas"]["FrozenRepairArtifactTarget"] | null;
         };
         /** RepairStepExecuteBody */
         RepairStepExecuteBody: {
@@ -16839,7 +16882,11 @@ export interface operations {
                 dramaforge_session?: string | null;
             };
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RepairArtifactTarget"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

@@ -64,6 +64,7 @@ from app.production.repair_service import (
     RepairStepPlanRead,
     record_repair_adoption,
 )
+from app.production.repair_target import RepairArtifactTarget
 from app.production.trace import ExecutionTraceRead, build_execution_trace
 from app.production.workbench_execution import (
     WorkbenchExecutionService,
@@ -636,12 +637,14 @@ async def get_repair_plan(
     shot_id: UUID,
     user: CurrentUser,
     session: SessionDep,
+    body: RepairArtifactTarget | None = None,
 ) -> RepairPlanRead:
-    """Compute a repair plan from open annotations (03 §57)."""
+    """Compute a shot-level or exact Artifact repair plan from open annotations."""
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     return await RepairService(session).build_repair_plan(
         project=project,
         shot_id=shot_id,
+        target=body,
     )
 
 
@@ -668,6 +671,7 @@ async def create_repair(
         option=body.repair_option,
         plan_hash=body.plan_hash,
         request_key=body.idempotency_key,
+        target=body.target,
     )
     state = await service.read_repair(project=project, shot_id=shot_id, repair_id=request.id)
     await session.commit()

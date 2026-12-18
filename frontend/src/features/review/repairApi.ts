@@ -4,6 +4,7 @@ import { apiGet, apiGetList, apiSend, fetchCsrf } from "../../lib/api";
 import type { components } from "../../shared/api/generated";
 
 export type RepairPlanRead = components["schemas"]["RepairPlanRead"];
+export type RepairArtifactTarget = components["schemas"]["RepairArtifactTarget"];
 export type RepairRequestRead = components["schemas"]["RepairRequestRead"];
 export type RepairStepRead = components["schemas"]["RepairStepRead"];
 export type RepairStepPlanBody = components["schemas"]["RepairStepPlanBody"];
@@ -97,12 +98,16 @@ function repairPath(projectId: string, shotId: string, repairId?: string): strin
   return repairId ? `${path}/${encodeURIComponent(repairId)}` : path;
 }
 
-export async function fetchRepairPlan(projectId: string, shotId: string): Promise<RepairPlanRead> {
+export async function fetchRepairPlan(
+  projectId: string,
+  shotId: string,
+  target?: RepairArtifactTarget,
+): Promise<RepairPlanRead> {
   const csrf = await fetchCsrf();
   return apiSend<RepairPlanRead>(
     "POST",
     `/api/v1/projects/${encodeURIComponent(projectId)}/shots/${encodeURIComponent(shotId)}/repair-plan`,
-    undefined,
+    target,
     csrf,
   );
 }

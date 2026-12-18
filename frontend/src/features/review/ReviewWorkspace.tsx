@@ -201,6 +201,15 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
   const previewHash = candidates.find(
     (candidate) => candidate.artifactId === previewId,
   )?.contentHash;
+  const repairTarget =
+    targetValid && target && shot
+      ? {
+          artifact_id: target.artifactId,
+          stage: target.stage,
+          expected_shot_version: shot.version,
+          ...(previewHash ? { artifact_hash: previewHash } : {}),
+        }
+      : undefined;
   const previewIsVideo = Boolean(videoId);
   const previewShotId = shot?.id;
   useEffect(() => {
@@ -472,14 +481,16 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
               type="button"
               data-testid="review-open-repair"
               onClick={() => setRepairOpen((open) => !open)}
-              disabled={!shotId}
+              disabled={!shotId || (explicitTarget && !repairTarget)}
             >
               {repairOpen ? "收起修复计划" : "创建修复计划"}
             </Button>
-            {repairOpen && shotId && (
+            {repairOpen && shotId && (!explicitTarget || repairTarget) && (
               <RepairPlanPanel
                 projectId={projectId}
                 shotId={shotId}
+                target={repairTarget}
+                linkedRepairId={target?.repairRequestId}
                 onClose={() => setRepairOpen(false)}
               />
             )}
