@@ -56,12 +56,7 @@ from app.providers.contracts.common import (
     GenerationStatus,
     ProviderCreateResult,
 )
-from app.providers.contracts.text import (
-    TEXT_CONTEXT_BUDGET_ERRORS,
-    TextContextContract,
-    TextGenerateRequest,
-    TextMessage,
-)
+from app.providers.contracts.text import TextGenerateRequest, TextMessage
 from app.providers.model_profiles.resolver import (
     ModelBindingResolver,
     lock_text_profile,
@@ -69,6 +64,7 @@ from app.providers.model_profiles.resolver import (
 from app.providers.model_profiles.slots import ModelSlot
 from app.shared.errors import ConflictError, ValidationAppError
 from app.shared.production_source_evidence import PLAN_SOURCE_BASIS
+from app.shared.text_binding import TEXT_CONTEXT_BUDGET_ERRORS, TextContextContract
 
 
 class DirectorTextRuntimeAdapter:

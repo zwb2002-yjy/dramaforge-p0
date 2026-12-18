@@ -86,7 +86,7 @@ async def test_long_turn_usage_advisory_is_reported_without_halting(agent_world)
 async def test_strict_window_preflight_precedes_start_and_never_replays_unknown(
     agent_world, monkeypatch, outcome,
 ):
-    from app.providers.contracts.text import TextContextBudgetReceipt
+    from app.shared.text_binding import TextContextBudgetReceipt
     from tests.unit.test_litellm_text_bridge import strict_text_budget
 
     world = agent_world
@@ -161,7 +161,7 @@ async def test_strict_window_retry_loops_inside_one_model_step(agent_world, monk
     The retry must drop exactly one more complete history group per count and must
     submit the request that was actually counted last.
     """
-    from app.providers.contracts.text import TextContextBudgetReceipt
+    from app.shared.text_binding import TextContextBudgetReceipt
     from tests.unit.test_litellm_text_bridge import strict_text_budget
 
     world = agent_world

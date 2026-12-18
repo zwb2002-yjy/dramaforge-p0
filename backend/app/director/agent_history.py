@@ -41,8 +41,8 @@ from app.director.assistant_models import (
 )
 from app.director.turn_advisory import INTERRUPTED_STATUSES, turn_advisory
 from app.director.turn_models import DirectorTurn
-from app.providers.contracts.text import TextContextContract
 from app.shared.errors import AppError, NotFoundError
+from app.shared.text_binding import TextContextContract
 
 
 class AgentHistoryInvalid(ValueError):

@@ -2,10 +2,11 @@
 
 from app.providers.capabilities import Capability
 from app.providers.contracts.common import ExecutionContext, ProviderCreateResult
-from app.providers.contracts.text import TextContextBudgetReceipt, TextGenerateRequest
+from app.providers.contracts.text import TextGenerateRequest
 from app.providers.registry import ModelRegistry
 from app.providers.router import CapabilityRouter
 from app.shared.errors import ValidationAppError
+from app.shared.text_binding import TextContextBudgetReceipt
 
 
 class CapabilityTextModel:

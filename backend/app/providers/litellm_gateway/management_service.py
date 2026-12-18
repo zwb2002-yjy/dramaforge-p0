@@ -20,7 +20,6 @@ from app.access.guard import select_access_scope
 from app.access.models import User, Workspace
 from app.config import Settings, get_settings
 from app.providers.connection_service import ProviderConnectionService
-from app.providers.contracts.text import TextContextContract
 from app.providers.litellm_gateway.management import (
     GatewayConfigurationRead,
     GatewayKeyWrite,
@@ -35,6 +34,7 @@ from app.providers.models import ProviderConnection, ProviderConnectionRevision
 from app.providers.workspace_credentials import configured_byok_keyring
 from app.security.credentials import read_credential_by_id, store_credential
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.text_binding import TextContextContract
 
 
 class GatewayModelService:

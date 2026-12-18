@@ -18,7 +18,6 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.config import Settings, get_settings
 from app.providers.contracts.common import TextDelta
-from app.providers.contracts.text import TEXT_CONTEXT_BUDGET_ERRORS, TextContextBudgetReceipt
 from app.providers.errors import ProviderError, SubmissionOutcomeUnknownError
 from app.providers.litellm_gateway.errors import (
     classify_http,
@@ -29,6 +28,7 @@ from app.providers.litellm_gateway.metadata import (
 )
 from app.providers.litellm_gateway.stream import read_chat_stream
 from app.shared.errors import ValidationAppError
+from app.shared.text_binding import TEXT_CONTEXT_BUDGET_ERRORS, TextContextBudgetReceipt
 
 # Proxy retries/fallbacks are disabled. Only DF→Proxy proven pre-send failures
 # may be retried once; a response never proves that upstream did not execute.

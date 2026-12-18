@@ -25,7 +25,8 @@ from app.director.context_metrics import context_with_usage, measure_context
 from app.director.history_scope import admission_clock as _admission_clock
 from app.director.invocation_models import DirectorInvocation
 from app.director.turn_models import DirectorTurn
-from app.providers.contracts.text import TextContextBudgetReceipt, TextContextContract, TextMessage
+from app.providers.contracts.text import TextMessage
+from app.shared.text_binding import TextContextBudgetReceipt, TextContextContract
 from pydantic import SecretBytes
 from sqlalchemy import select
 from tests.unit.test_director_agent_service import ScriptedModel, accept_turn, execute

@@ -120,7 +120,6 @@ async def _seed_film_gateway() -> None:
     from app.access.models import Project, Workspace
     from app.access.service import AccessService
     from app.model_registry import load_all_models
-    from app.providers.contracts.text import TextContextContract
     from app.providers.litellm_gateway.management import (
         GatewayManagementError,
         GatewayModelWrite,
@@ -133,6 +132,7 @@ async def _seed_film_gateway() -> None:
     from app.providers.model_profiles.slots import ModelSlot
     from app.providers.models import ProviderConnection
     from app.shared.db import get_session_factory
+    from app.shared.text_binding import TextContextContract
     from mock_llm_server import FILM_MODEL, FILM_SHAPES
     from pydantic import SecretStr
     from sqlalchemy import select
@@ -212,7 +212,6 @@ async def _seed_narration_gateway(session, actor, workspace, gateway_service) ->
     from app.access.models import Project
     from app.providers.catalog_service import ModelCatalogService
     from app.providers.connection_service import ProviderConnectionService
-    from app.providers.contracts.text import TextContextContract
     from app.providers.destinations import DestinationService, destination_configuration_hash
     from app.providers.litellm_gateway.management import GatewayModelWrite, GatewayReference
     from app.providers.model_profiles.models import ModelSlotBinding
@@ -220,6 +219,7 @@ async def _seed_narration_gateway(session, actor, workspace, gateway_service) ->
     from app.providers.model_profiles.service import ProductionModelProfileService
     from app.providers.model_profiles.slots import ModelSlot
     from app.shared.production_source_evidence import media_execution_hash
+    from app.shared.text_binding import TextContextContract
     from institution_narration import (
         DIRECTOR_FIXTURE_MODEL,
         PROJECT_NAME,

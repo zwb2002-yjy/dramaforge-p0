@@ -12,14 +12,10 @@ from app.director.text_transport import DirectorTextRuntimeAdapter
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
 from app.providers.contracts.common import GenerationStatus, ProviderCreateResult
-from app.providers.contracts.text import (
-    TextContextBudgetReceipt,
-    TextGenerateRequest,
-    TextMessage,
-    text_request_hash,
-)
+from app.providers.contracts.text import TextGenerateRequest, TextMessage, text_request_hash
 from app.providers.model_profiles.slots import ModelSlot
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.text_binding import TextContextBudgetReceipt
 from pg_support import _alembic, _async_url, _create_database, _drop_database
 from pg_support import pytestmark as pytestmark
 from pydantic import BaseModel

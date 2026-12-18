@@ -75,7 +75,9 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
    剩余调用边违反 MODULE_BOUNDARIES §4.4，按既定顺序优先收敛，不以静态改名隐藏。
 3. **Director 文本推理直连 Provider adapter（部分收敛）**：已通过既有 TextModelPort 和中立 TextBindingFacts 注入
    锁定模型，Provider 层仍走唯一 CapabilityRouter；精确身份、冻结上下文、错误语义保持。
-   其余 Provider 共用请求/响应 DTO、ModelSlot 和 Resolver 依赖仍待收敛。
+   窗口合同、计数回执和预检错误码由 TextBinding 共享事实定义，Director 普通上下文预算及历史
+   选择不再依赖 Provider 的请求层；协议格式化、请求哈希及实际预检仍归 Provider。
+   其余 Provider 共用请求/响应 DTO、指标协议渲染、ModelSlot 和 Resolver/目的地依赖仍待收敛。
 4. **workflows 跨 creative/production 职责**：执行模板、参与计划与引用能力跨域；
    是否拆分物理路径需结合实际调用，不先大搬文件。
 5. **（已解决，编号保留）Workflow 规划与执行图分离**：Workflow registry 只保留版本化

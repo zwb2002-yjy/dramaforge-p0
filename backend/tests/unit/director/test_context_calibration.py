@@ -26,7 +26,8 @@ from app.director.context_calibration import calibration_samples
 from app.director.context_metrics import measure_context
 from app.director.invocation_models import DirectorInvocation
 from app.director.turn_models import DirectorTurn
-from app.providers.contracts.text import TextContextContract, TextMessage
+from app.providers.contracts.text import TextMessage
+from app.shared.text_binding import TextContextContract
 from sqlalchemy import select
 from tests.unit.test_director_agent_service import ScriptedModel, submit
 from tests.unit.test_director_agent_service import agent_world as agent_world

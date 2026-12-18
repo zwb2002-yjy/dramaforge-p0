@@ -138,7 +138,7 @@ def _managed_payload(contract_profile: object, *, scenario: str = "tools") -> tu
 def test_context_render_proof_is_same_wire_and_never_replayed_by_real_proxy(
     proxy, served_model, stream,
 ):
-    from app.providers.contracts.text import TextContextContract
+    from app.shared.text_binding import TextContextContract
     from tests.fixtures.mock_llm_server import CONTEXT_TOKENIZER, json_hash
 
     body, frozen = _managed_payload("chat_tools_v1")
@@ -284,7 +284,7 @@ def test_context_verification_cache_never_authorizes_a_different_frozen_contract
     proxy: httpx.Client,
 ) -> None:
     """The static deployment read is cached per contract, never per base URL."""
-    from app.providers.contracts.text import TextContextContract
+    from app.shared.text_binding import TextContextContract
     from tests.fixtures.mock_llm_server import CONTEXT_TOKENIZER, json_hash
 
     upstream = "contract-" + uuid.uuid4().hex
@@ -345,7 +345,8 @@ def test_context_verification_cache_never_authorizes_a_different_frozen_contract
 def test_strict_proxy_rejects_request_fields_outside_the_counted_contract(
     proxy: httpx.Client,
 ) -> None:
-    from app.providers.contracts.text import TEXT_STRICT_WIRE_KEYS, TextContextContract
+    from app.providers.contracts.text import TEXT_STRICT_WIRE_KEYS
+    from app.shared.text_binding import TextContextContract
     from tests.fixtures.mock_llm_server import CONTEXT_TOKENIZER, json_hash
 
     upstream = "whitelist-" + uuid.uuid4().hex
@@ -378,10 +379,11 @@ async def test_strict_adapter_rejects_unverifiable_native_options_without_proxy_
     proxy: httpx.Client,
 ) -> None:
     from app.config import Settings
-    from app.providers.contracts.text import TextContextContract, TextGenerateRequest, TextMessage
+    from app.providers.contracts.text import TextGenerateRequest, TextMessage
     from app.providers.litellm_adapter import LiteLLMModelAdapter
     from app.providers.litellm_gateway.model_catalog import litellm_logical_manifest
     from app.shared.errors import ValidationAppError
+    from app.shared.text_binding import TextContextContract
     from tests.fixtures.mock_llm_server import CONTEXT_TOKENIZER, json_hash
 
     upstream = "options-" + uuid.uuid4().hex

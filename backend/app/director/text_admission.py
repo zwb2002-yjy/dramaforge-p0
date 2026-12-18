@@ -22,19 +22,14 @@ from app.providers.contracts.common import (
     GenerationStatus,
     TextDelta,
 )
-from app.providers.contracts.text import (
-    TextContextBudgetReceipt,
-    TextContextContract,
-    TextGenerateRequest,
-    TextMessage,
-    supports_parallel_calls,
-)
+from app.providers.contracts.text import TextGenerateRequest, TextMessage, supports_parallel_calls
 from app.providers.model_profiles.resolver import (
     ModelBindingResolver,
     resolve_text_destination,
 )
 from app.providers.model_profiles.slots import ModelSlot
 from app.shared.errors import ConflictError, ValidationAppError
+from app.shared.text_binding import TextContextBudgetReceipt, TextContextContract
 
 
 def agent_binding_supports_images(resolution: dict[str, object]) -> bool:

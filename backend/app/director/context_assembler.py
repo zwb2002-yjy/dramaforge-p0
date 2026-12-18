@@ -89,8 +89,8 @@ from app.director.text_transport import (
 from app.director.tool_context import prepare_tool_context, restore_tool_context
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
-from app.providers.contracts.text import TextContextContract
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
+from app.shared.text_binding import TextContextContract
 from app.shared.vision import ArtifactVisionInput
 
 if TYPE_CHECKING:
