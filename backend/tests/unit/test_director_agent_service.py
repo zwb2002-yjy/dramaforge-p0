@@ -2553,7 +2553,9 @@ async def test_director_metrics_count_checkpoint_evidence_once(agent_world: Agen
     "normal", "plain-discussion", "discussion-purpose", "no-participation", "cross-project",
     "role-hidden", "model-invents-target", "shot-stale", "role-revoked",
 ])
-async def test_explicit_speaker_choice_uses_the_ordinary_durable_apply(agent_world, case) -> None:
+async def test_explicit_speaker_choice_uses_the_ordinary_durable_apply(
+    agent_world, case, configured_director_runtime, monkeypatch,
+) -> None:
     import httpx
     from fastapi import FastAPI
 
@@ -2561,6 +2563,7 @@ async def test_explicit_speaker_choice_uses_the_ordinary_durable_apply(agent_wor
     from app.api.v1.director import router as director_router
     from app.assets.models import Asset
     from app.config import get_settings
+    from app.director import context_assembler
     from app.director.agent_contracts import AgentUIContext, SelectedReference
     from app.director.dialogue_casting import SHOT_SPEAKER_TOOL, SPEAKER_REQUEST
     from app.director.workflows.character_participation import (
@@ -2650,7 +2653,45 @@ async def test_explicit_speaker_choice_uses_the_ordinary_durable_apply(agent_wor
             assert await session.scalar(select(func.count(DirectorProposal.id))) == 0
             assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
         return
-    outcome = await submit(world, thread.id, request, model=model)
+    app = FastAPI()
+    app.include_router(director_router, prefix="/api/v1")
+
+    async def request_session():
+        async with world.factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = request_session
+    secret = get_settings().session_secret
+    csrf = issue_csrf_token(secret=secret)
+
+    def client_for_project():
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://local-director.fixture",
+            headers={"X-Workspace-Id": str(world.service.workspace_id), CSRF_HEADER: csrf},
+            cookies={
+                SESSION_COOKIE: issue_session_token(user_id=world.service.actor_id, secret=secret),
+                CSRF_COOKIE: csrf,
+            },
+        )
+
+    if case == "normal":
+        async def resolve_fixture_model(*args, **kwargs):
+            return model
+
+        monkeypatch.setattr(context_assembler, "resolve_agent_text_model", resolve_fixture_model)
+        async with client_for_project() as client:
+            path = (
+                f"/api/v1/projects/{world.service.project_id}/director/threads/{thread.id}/messages"
+            )
+            payload = request.model_dump(mode="json")
+            accepted = await client.post(path, json=payload)
+            assert accepted.status_code == 202, accepted.text
+            replayed = await client.post(path, json=payload)
+            assert replayed.status_code == 200 and replayed.json() == accepted.json()
+            assert not model.calls
+        outcome = await execute(world, AgentAcceptance.model_validate(accepted.json()), model=model)
+    else:
+        outcome = await submit(world, thread.id, request, model=model)
     async with world.factory.begin() as session:
         current = await session.get(Shot, world.shot_id)
         assert current is not None and current.director_state == original_state
@@ -2672,24 +2713,7 @@ async def test_explicit_speaker_choice_uses_the_ordinary_durable_apply(agent_wor
             assert role is not None
             role.allow_ai = False
 
-    app = FastAPI()
-    app.include_router(director_router, prefix="/api/v1")
-
-    async def request_session():
-        async with world.factory() as session:
-            yield session
-
-    app.dependency_overrides[get_session] = request_session
-    secret = get_settings().session_secret
-    csrf = issue_csrf_token(secret=secret)
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://local-director.fixture",
-        headers={"X-Workspace-Id": str(world.service.workspace_id), CSRF_HEADER: csrf},
-        cookies={
-            SESSION_COOKIE: issue_session_token(user_id=world.service.actor_id, secret=secret),
-            CSRF_COOKIE: csrf,
-        },
-    ) as client:
+    async with client_for_project() as client:
         url = f"/api/v1/projects/{world.service.project_id}/director/proposals/{proposal_id}"
         visible = await client.get(url)
         assert visible.status_code == 200, visible.text
