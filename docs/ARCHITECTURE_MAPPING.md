@@ -70,6 +70,8 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
    `contracts/reference_capability.py`，规划输入转换保留在 Director；Production 不再经
    Director 获取该能力。Shot Save 已从 API/Worker 装配面注入同事务失效端口，
    已移除 `workbench.shot_service → director.turn_service`；保留 ownership、expected version、revision 和失败回滚。
+   手工制作首次发送前由 Worker 与受控 Tick 注入同事务的正文来源核验端口，保留原证明和拒绝语义；
+   预览/受理阶段 Workbench 正文来源冻结仍依赖 Director，尚未收口。
    剩余调用边违反 MODULE_BOUNDARIES §4.4，按既定顺序优先收敛，不以静态改名隐藏。
 3. **Director 文本推理直连 Provider adapter（部分收敛）**：已通过既有 TextModelPort 和中立 TextBindingFacts 注入
    锁定模型，Provider 层仍走唯一 CapabilityRouter；精确身份、冻结上下文、错误语义保持。

@@ -298,11 +298,6 @@
       "reason": "ARCHITECTURE_MAPPING 搂4.13: Timeline construction validates selected Formal Artifacts without rewriting production truth. Remove through a typed formal-media read boundary preserving availability, project identity and Editing ownership."
     },
     {
-      "from": "app.execution.media_submission",
-      "to": "app.director.story_media_sources",
-      "reason": "Post-merge boundary debt. Accept frozen source evidence through the execution contract."
-    },
-    {
       "from": "app.production.workbench_execution",
       "to": "app.director.story_media_sources",
       "reason": "Post-merge boundary debt. Accept frozen source evidence through the production contract."

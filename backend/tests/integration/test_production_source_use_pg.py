@@ -23,6 +23,7 @@ from app.assets.source_use import SourceUseService, vision_source_revisions
 from app.assets.source_use_models import ArtifactSourceUse
 from app.config import get_settings
 from app.delivery.models import Export
+from app.director import story_media_sources
 from app.director.agent_proposals import DeliveryPlanProposalInput
 from app.director.agent_sources import freeze_media_context_sources, read_source_basis
 from app.director.business_flow_models import (
@@ -216,8 +217,9 @@ async def _context_media_binding(agent, monkeypatch):
         return binding_id, admitted.id
 
 
+@pytest.mark.parametrize("revoked_before_dispatch", [False, True], ids=["current", "revoked"])
 async def test_manual_workbench_persists_story_sources_for_later_reuse(
-    formal_story_world, monkeypatch,
+    formal_story_world, monkeypatch, revoked_before_dispatch,
 ):
     world = formal_story_world
     agent = world.agent
@@ -277,6 +279,30 @@ async def test_manual_workbench_persists_story_sources_for_later_reuse(
     monkeypatch.setattr(agnes.AgnesRuntime, "__init__", inject_runtime)
     monkeypatch.setattr(media_io, "_download_provider_media", inject_download)
     monkeypatch.setattr(jobs, "get_session_factory", lambda: agent.factory)
+    authority = story_media_sources.recheck_workbench_story_media_sources
+    checked = []
+
+    async def observed(db, *, project, actor_id, shot_id, semantic):
+        transaction = db.get_transaction()
+        assert transaction is not None
+        checked.append((project.id, actor_id, shot_id, semantic[STORY_MEDIA_SOURCES]))
+        try:
+            return await authority(
+                db, project=project, actor_id=actor_id, shot_id=shot_id, semantic=semantic,
+            )
+        finally:
+            assert db.get_transaction() is transaction
+
+    monkeypatch.setattr(story_media_sources, "recheck_workbench_story_media_sources", observed)
+
+    async def withdraw():
+        async with agent.factory() as db:
+            actor, _ = await _agent_scope(agent, db)
+            source = await db.get(ProjectFileRevision, world.source_file)
+            assert source is not None
+            await SourcePermissions(db, actor).put("project_file", source.file_id, allow_ai=False)
+            await db.commit()
+
     async with agent.factory() as db:
         await _agent_scope(agent, db)
         prompt = await db.scalar(select(NodeRun.id).where(
@@ -286,7 +312,24 @@ async def test_manual_workbench_persists_story_sources_for_later_reuse(
         ))
     if prompt is not None:
         await jobs.execute_node_run({}, str(prompt))
+    if revoked_before_dispatch:
+        await withdraw()
     result = await jobs.execute_node_run({}, str(run_id))
+    assert checked == [(
+        agent.project_id, agent.actor_id, UUID(world.shots[0]),
+        prepared["plan"]["semantic_intent"][STORY_MEDIA_SOURCES],
+    )]
+    if revoked_before_dispatch:
+        assert result["status"] == "failed" and not posts, result
+        async with agent.factory() as db:
+            await _agent_scope(agent, db)
+            run = await db.get(NodeRun, run_id)
+            assert run is not None and run.error_code == "SOURCE_USE_BLOCKED"
+            assert run.result_artifact_id is None
+            assert not await db.scalar(
+                select(ProviderOperation.id).where(ProviderOperation.node_run_id == run_id)
+            )
+        return
     assert result["status"] == "completed" and len(posts) == 1, result
     assert "FORMAL-PG-ORIGINAL-RESEARCH" not in str(posts[0])
 
@@ -311,12 +354,7 @@ async def test_manual_workbench_persists_story_sources_for_later_reuse(
         assert await db.scalar(origins, {"artifact": artifact_id}) is True
         assert await reference_source_available(db, agent.project_id, artifact_id, public=False)
 
-    async with agent.factory() as db:
-        actor, _ = await _agent_scope(agent, db)
-        source = await db.get(ProjectFileRevision, world.source_file)
-        assert source is not None
-        await SourcePermissions(db, actor).put("project_file", source.file_id, allow_ai=False)
-        await db.commit()
+    await withdraw()
 
     async with agent.factory() as db:
         await _agent_scope(agent, db)

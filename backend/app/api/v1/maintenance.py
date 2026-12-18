@@ -149,7 +149,11 @@ async def worker_tick(
         raise ForbiddenError("worker tick is disabled because WORKER_TOKEN is not configured")
     if not secrets.compare_digest(x_worker_token or "", expected):
         raise ForbiddenError("worker token required")
+    from app.director.story_media_sources import recheck_workbench_story_media_sources
+
     n = await WorkerRuntime(
-        session, before_planned_dispatch=require_node_run_dispatch,
+        session,
+        check_workbench_story_sources=recheck_workbench_story_media_sources,
+        before_planned_dispatch=require_node_run_dispatch,
     ).process_queued(limit=20)
     return WorkerTickResponse(processed=n)

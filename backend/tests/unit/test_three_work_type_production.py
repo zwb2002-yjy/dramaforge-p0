@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 from app.config import clear_settings_cache
 from app.contracts.shot_reference import ShotReferenceIntent
+from app.director.story_media_sources import recheck_workbench_story_media_sources
 from app.execution.models import Artifact
 from app.execution.product_path import execute_media_node_run
 from app.production.formal_selection import set_formal_keyframe
@@ -75,7 +76,10 @@ async def test_each_work_type_reaches_formal_keyframes(
             ),
         )
         await session.commit()
-        result = await execute_media_node_run(session, node_run_id=run.id, store=store)
+        result = await execute_media_node_run(
+            session, node_run_id=run.id, store=store,
+            check_workbench_story_sources=recheck_workbench_story_media_sources,
+        )
         produced = await session.get(Artifact, result.artifact_id)
         assert produced is not None
         await approve_candidate(session, shot=shot, artifact=produced, actor_id=owner.id)
@@ -146,7 +150,10 @@ async def test_serial_comic_produces_both_episodes_with_one_shared_asset(
             ),
         )
         await session.commit()
-        result = await execute_media_node_run(session, node_run_id=run.id, store=store)
+        result = await execute_media_node_run(
+            session, node_run_id=run.id, store=store,
+            check_workbench_story_sources=recheck_workbench_story_media_sources,
+        )
         await session.commit()
         produced = await session.get(Artifact, result.artifact_id)
         assert produced is not None

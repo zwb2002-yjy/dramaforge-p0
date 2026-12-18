@@ -16,6 +16,7 @@ from app.config import clear_settings_cache
 from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
 from app.contracts.shot_reference import ShotReferenceIntent
 from app.delivery.models import HumanReviewDecision
+from app.director.story_media_sources import recheck_workbench_story_media_sources
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.execution.product_path import execute_media_node_run
 from app.production.formal_selection import set_formal_keyframe, set_formal_video
@@ -122,7 +123,8 @@ async def _shot_with_formal_keyframe(
     )
     await session.commit()
     keyframe_result = await execute_media_node_run(
-        session, node_run_id=keyframe_run.id, store=store
+        session, node_run_id=keyframe_run.id, store=store,
+        check_workbench_story_sources=recheck_workbench_story_media_sources,
     )
     keyframe = await session.get(Artifact, keyframe_result.artifact_id)
     assert keyframe is not None
@@ -172,6 +174,22 @@ def _creates(requests: list) -> list:
 
 
 @pytest.mark.asyncio
+async def test_new_workbench_send_fails_closed_without_story_source_authority(
+    session: AsyncSession, monkeypatch,
+) -> None:
+    ready = await _shot_with_formal_keyframe(session, monkeypatch)
+    plan, run = await _dispatch_video(session, ready)
+    assert plan.semantic_intent["scene_version"]
+    with pytest.raises(ValidationAppError) as denied:
+        await execute_media_node_run(session, node_run_id=run.id, store=ready.store)
+    assert denied.value.details["code"] == "CONTEXT_SOURCE_UNPROVEN"
+    assert not _creates(ready.video_requests)
+    assert not await session.scalar(
+        select(ProviderOperation.id).where(ProviderOperation.node_run_id == run.id)
+    )
+
+
+@pytest.mark.asyncio
 async def test_video_stage_submits_the_formal_keyframe(session: AsyncSession, monkeypatch) -> None:
     ready = await _shot_with_formal_keyframe(session, monkeypatch)
     plan, run = await _dispatch_video(session, ready)
@@ -182,7 +200,10 @@ async def test_video_stage_submits_the_formal_keyframe(session: AsyncSession, mo
     assert plan.egress.destination_revision_id == ready.video_destination_id
 
     with pytest.raises(ProviderTaskPendingError):
-        await execute_media_node_run(session, node_run_id=run.id, store=ready.store)
+        await execute_media_node_run(
+            session, node_run_id=run.id, store=ready.store,
+            check_workbench_story_sources=recheck_workbench_story_media_sources,
+        )
     await session.commit()
 
     # Exactly one paid create, and it carries a signed reference to the keyframe.
@@ -224,7 +245,10 @@ async def test_video_stage_completes_to_a_formal_video(
     _, run = await _dispatch_video(session, ready)
 
     with pytest.raises(ProviderTaskPendingError):
-        await execute_media_node_run(session, node_run_id=run.id, store=ready.store)
+        await execute_media_node_run(
+            session, node_run_id=run.id, store=ready.store,
+            check_workbench_story_sources=recheck_workbench_story_media_sources,
+        )
     await session.commit()
 
     if rejected_after_submission:
@@ -325,7 +349,10 @@ async def test_latest_rejection_blocks_only_new_consumption_of_a_formal_first_fr
             await create_execution(project_id, shot_id, request, ready.owner, session, None, "new")
         else:
             assert queued is not None
-            await execute_media_node_run(session, node_run_id=queued.node_run_id, store=ready.store)
+            await execute_media_node_run(
+                session, node_run_id=queued.node_run_id, store=ready.store,
+                check_workbench_story_sources=recheck_workbench_story_media_sources,
+            )
     assert blocked.value.details["reason"] == "REVIEW_DECISION_REJECTED"
     assert not _creates(ready.video_requests)
     assert set(await session.scalars(select(NodeRun.id))) == before_runs
@@ -345,7 +372,10 @@ async def test_historical_formal_without_a_recorded_rejection_keeps_existing_com
     await session.commit()
     _, queued = await _dispatch_video(session, ready)
     with pytest.raises(ProviderTaskPendingError):
-        await execute_media_node_run(session, node_run_id=queued.id, store=ready.store)
+        await execute_media_node_run(
+            session, node_run_id=queued.id, store=ready.store,
+            check_workbench_story_sources=recheck_workbench_story_media_sources,
+        )
     assert len(_creates(ready.video_requests)) == 1
 
 
@@ -366,5 +396,8 @@ async def test_a_new_explicit_approval_supersedes_the_rejection_for_future_use(
 
     _, queued = await _dispatch_video(session, ready)
     with pytest.raises(ProviderTaskPendingError):
-        await execute_media_node_run(session, node_run_id=queued.id, store=ready.store)
+        await execute_media_node_run(
+            session, node_run_id=queued.id, store=ready.store,
+            check_workbench_story_sources=recheck_workbench_story_media_sources,
+        )
     assert len(_creates(ready.video_requests)) == 1

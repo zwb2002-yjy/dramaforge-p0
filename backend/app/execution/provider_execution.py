@@ -20,6 +20,7 @@ from app.consistency.identity_policy import (
     identity_evidence_policy_snapshot,
 )
 from app.contracts.production_film import PlannedMediaSourceProof
+from app.contracts.story_media_sources import WorkbenchStorySourceCheck
 from app.events.models import OutboxEvent
 from app.execution.branches import is_retired_experiment_run
 from app.execution.media_io import (
@@ -269,6 +270,7 @@ async def _execute_unified_media_node_run(
     lead_identity_required: bool,
     has_canonical_binding: bool,
     canonical_artifact: Artifact | None = None,
+    check_workbench_story_sources: WorkbenchStorySourceCheck[Project] | None = None,
     before_planned_dispatch: (
         Callable[[AsyncSession, NodeRun], Awaitable[PlannedMediaSourceProof | None]] | None
     ) = None,
@@ -484,6 +486,7 @@ async def _execute_unified_media_node_run(
             workbench_plan=workbench_plan,
             op=op,
             now=now,
+            check_workbench_story_sources=check_workbench_story_sources,
             before_planned_dispatch=before_planned_dispatch,
         )
         op = prepared.operation

@@ -27,6 +27,7 @@ import pytest
 from app.access.guard import select_access_scope
 from app.access.models import Project
 from app.config import Settings, clear_settings_cache
+from app.director.story_media_sources import recheck_workbench_story_media_sources
 from app.events.models import OutboxEvent
 from app.execution.experiment_nodes import queue_branch_nodes
 from app.execution.models import (
@@ -350,7 +351,10 @@ async def test_old_task_never_reads_new_binding_pg(
     assert prompt_run is not None and run is not None
     assert (run.input_snapshot or {})["model_binding_id"] == str(b1.id)
     # The prompt node is a zero-cost upstream that must complete before keyframe.
-    runtime = WorkerRuntime(pg_session, before_planned_dispatch=require_node_run_dispatch)
+    runtime = WorkerRuntime(
+        pg_session, check_workbench_story_sources=recheck_workbench_story_media_sources,
+        before_planned_dispatch=require_node_run_dispatch,
+    )
     assert await runtime.process_one(prompt_run.id)
     await pg_session.commit()
 
@@ -384,7 +388,10 @@ async def test_old_task_never_reads_new_binding_pg(
             database_url=database_url(),
         ),
     )
-    runtime = WorkerRuntime(pg_session, before_planned_dispatch=require_node_run_dispatch)
+    runtime = WorkerRuntime(
+        pg_session, check_workbench_story_sources=recheck_workbench_story_media_sources,
+        before_planned_dispatch=require_node_run_dispatch,
+    )
     ok = await runtime.process_one(run.id)
     assert ok
     await pg_session.refresh(run)

@@ -15,6 +15,7 @@ from app.consistency.identity_policy import (
 )
 from app.contracts.domain_events import ExecutionStarted
 from app.contracts.production_film import PlannedMediaSourceProof
+from app.contracts.story_media_sources import WorkbenchStorySourceCheck
 from app.events.models import EventLog
 from app.execution.artifact_inputs import (
     _bind_review_input_artifacts,
@@ -140,6 +141,7 @@ async def execute_media_node_run(
     require_canonical: bool = False,
     canonical_image_bytes: bytes | None = None,
     already_claimed: bool = False,
+    check_workbench_story_sources: WorkbenchStorySourceCheck[Project] | None = None,
     before_planned_dispatch: (
         Callable[[AsyncSession, NodeRun], Awaitable[PlannedMediaSourceProof | None]] | None
     ) = None,
@@ -325,6 +327,7 @@ async def execute_media_node_run(
             lead_identity_required=lead_identity_required,
             has_canonical_binding=has_canonical_binding,
             canonical_artifact=canonical_artifact,
+            check_workbench_story_sources=check_workbench_story_sources,
             before_planned_dispatch=before_planned_dispatch,
         )
     raise ValidationAppError(f"unsupported executable node type: {node_type}")

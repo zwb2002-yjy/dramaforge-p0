@@ -311,6 +311,7 @@ async def test_two_configured_models_produce_separate_artifacts_through_the_cano
     session, monkeypatch, interrupt_result, result_transport,
 ):
     from app.assets.models import Shot
+    from app.director.story_media_sources import recheck_workbench_story_media_sources
     from app.execution.models import Artifact, ProviderOperation
     from app.execution.product_path import execute_media_node_run
     from app.production.application.provider_generation_facts import ProviderGenerationFacts
@@ -450,7 +451,10 @@ async def test_two_configured_models_produce_separate_artifacts_through_the_cano
 
             monkeypatch.setattr(provider_execution, "_inspect_media_metadata", interrupted_result)
             with pytest.raises(asyncio.CancelledError):
-                await execute_media_node_run(session, node_run_id=run.id, store=store)
+                await execute_media_node_run(
+                    session, node_run_id=run.id, store=store,
+                    check_workbench_story_sources=recheck_workbench_story_media_sources,
+                )
             await session.rollback()
             for entity in (project, owner, connection, binding, shot, run, scene, contract,
                            *artifacts, *bindings):
@@ -460,7 +464,10 @@ async def test_two_configured_models_produce_separate_artifacts_through_the_cano
                 session, node_run_id=run.id, store=store, already_claimed=True,
             )
         else:
-            result = await execute_media_node_run(session, node_run_id=run.id, store=store)
+            result = await execute_media_node_run(
+                session, node_run_id=run.id, store=store,
+                check_workbench_story_sources=recheck_workbench_story_media_sources,
+            )
         operation = (
             await session.scalars(
                 select(ProviderOperation).where(ProviderOperation.node_run_id == run.id)

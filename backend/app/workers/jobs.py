@@ -353,12 +353,14 @@ async def execute_node_run(ctx: dict[str, Any], node_run_id: str) -> dict[str, A
                 await session.commit()
                 await select_node_run_scope(session, node_run_id=run_uuid)
             claimed_started_at = run.started_at
+            from app.director.story_media_sources import recheck_workbench_story_media_sources
             from app.workers.planned_dispatch import require_node_run_dispatch
 
             result = await execute_media_node_run(
                 session,
                 node_run_id=run_uuid,
                 already_claimed=True,
+                check_workbench_story_sources=recheck_workbench_story_media_sources,
                 before_planned_dispatch=require_node_run_dispatch,
             )
             terminal_status = run.status

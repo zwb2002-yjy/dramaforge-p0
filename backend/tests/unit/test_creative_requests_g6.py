@@ -17,6 +17,7 @@ from app.director.creative_capabilities.creative_compiler import CreativeCapabil
 from app.director.creative_capabilities.freeze import freeze_shot_capabilities
 from app.director.creative_capabilities.packs_library import STYLE_PACKS
 from app.director.creative_capabilities.skill_library import BASELINE_SKILLS
+from app.director.story_media_sources import recheck_workbench_story_media_sources
 from app.execution.media_submission import prepare_media_submission
 from app.production.workbench_execution import WorkbenchExecutionService
 from app.providers.agnes import AgnesImageCompiler, AgnesRuntime
@@ -144,6 +145,7 @@ async def test_four_creative_inputs_reach_distinct_frozen_provider_requests(
             workbench_plan=plan,
             op=None,
             now=datetime.now(UTC),
+            check_workbench_story_sources=recheck_workbench_story_media_sources,
         )
         await prepared.runtime.submit_image(prepared.compiled)
         body = captured[-1]

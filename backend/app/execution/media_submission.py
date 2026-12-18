@@ -19,6 +19,7 @@ from app.access.models import Project
 from app.access.work_scopes import select_node_run_scope
 from app.contracts.egress_preview import EgressPreview
 from app.contracts.production_film import PlannedMediaSourceProof
+from app.contracts.story_media_sources import WorkbenchStorySourceCheck
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.execution.production_source_use import freeze_media_production_sources
 from app.execution.run_state import (
@@ -78,6 +79,7 @@ from app.shared.errors import (
 from app.shared.production_source_evidence import (
     MEDIA_CONTEXT_SOURCE_EVIDENCE,
     PRODUCTION_SOURCE_GRANTS,
+    STORY_MEDIA_SOURCES,
     MediaContextSourceEvidence,
     media_completion_grants,
     media_execution_hash,
@@ -194,6 +196,7 @@ async def prepare_media_submission(
     workbench_plan: WorkbenchExecutionPlan | None,
     op: ProviderOperation | None,
     now: datetime,
+    check_workbench_story_sources: WorkbenchStorySourceCheck[Project] | None = None,
     before_planned_dispatch: (
         Callable[[AsyncSession, NodeRun], Awaitable[PlannedMediaSourceProof | None]] | None
     ) = None,
@@ -1363,25 +1366,19 @@ async def prepare_media_submission(
         )
     story_proof = None
     if context_proof is None and workbench_plan is not None and workbench_plan.shot_id is not None:
-        from app.director.story_media_sources import (
-            STORY_MEDIA_SOURCES,
-            read_story_media_sources,
-            require_story_media_sources,
-        )
-
         semantic = workbench_plan.semantic_intent
-        frozen_story = semantic.get(STORY_MEDIA_SOURCES)
-        if frozen_story is None and "scene_version" in semantic and await read_story_media_sources(
-            session, project=project, actor_id=run.created_by,
-            shot_id=workbench_plan.shot_id, semantic=semantic,
-        ):
-            raise ValidationAppError(
-                "本次执行未冻结制作正文来源，请重新预览",
-                details={"code": "CONTEXT_SOURCE_UNPROVEN"},
+        # Only historical plans with neither a frozen source nor a versioned scene
+        # had no authority call. A missing port must not skip checks for new work.
+        if semantic.get(STORY_MEDIA_SOURCES) is not None or "scene_version" in semantic:
+            if check_workbench_story_sources is None:
+                raise ValidationAppError(
+                    "无法核对制作正文的来源，未提交本次生成。",
+                    details={"code": "CONTEXT_SOURCE_UNPROVEN"},
+                )
+            story_proof = await check_workbench_story_sources(
+                session, project=project, actor_id=run.created_by,
+                shot_id=workbench_plan.shot_id, semantic=semantic,
             )
-        story_proof = await require_story_media_sources(
-            session, project=project, actor_id=run.created_by, raw=frozen_story,
-        )
     admission = await require_media_egress(
         session,
         project=project,

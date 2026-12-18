@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.guard import select_access_scope
+from app.access.models import Project
 from app.access.work_scopes import (
     ProjectScope,
     list_pending_outbox_event_scopes,
@@ -22,6 +23,7 @@ from app.access.work_scopes import (
 )
 from app.config import get_settings
 from app.contracts.production_film import PlannedMediaSourceProof
+from app.contracts.story_media_sources import WorkbenchStorySourceCheck
 from app.events.outbox import OutboxDispatcher, StreamPublisher
 from app.execution.models import GraphNode, NodeRun
 from app.execution.scheduling import (
@@ -377,11 +379,13 @@ class WorkerRuntime:
 
     def __init__(
         self, session: AsyncSession, *,
+        check_workbench_story_sources: WorkbenchStorySourceCheck[Project] | None = None,
         before_planned_dispatch: (
             Callable[[AsyncSession, NodeRun], Awaitable[PlannedMediaSourceProof | None]] | None
         ) = None,
     ) -> None:
         self._session = session
+        self._check_workbench_story_sources = check_workbench_story_sources
         self._before_planned_dispatch = before_planned_dispatch or self._unconfigured_dispatch
 
     @staticmethod
@@ -475,6 +479,7 @@ class WorkerRuntime:
                         self._session,
                         node_run_id=run_id,
                         already_claimed=True,
+                        check_workbench_story_sources=self._check_workbench_story_sources,
                         before_planned_dispatch=self._before_planned_dispatch,
                     )
                     await self._session.commit()
@@ -563,6 +568,7 @@ class WorkerRuntime:
                 self._session,
                 node_run_id=node_run_id,
                 already_claimed=True,
+                check_workbench_story_sources=self._check_workbench_story_sources,
                 before_planned_dispatch=self._before_planned_dispatch,
             )
         except ProviderTaskPendingError:
