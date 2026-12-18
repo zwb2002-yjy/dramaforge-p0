@@ -2191,9 +2191,7 @@ function ProjectDiscussion({
                 saving={updatePersonalSkill.isPending}
                 onSave={(id) => updatePersonalSkill.mutate(id)}
                 promotingId={
-                  updateMemoryPromotion.isPending
-                    ? updateMemoryPromotion.variables?.itemId
-                    : null
+                  updateMemoryPromotion.isPending ? updateMemoryPromotion.variables?.itemId : null
                 }
                 onPromote={(id) => updateMemoryPromotion.mutate({ action: "promote", itemId: id })}
                 onWithdraw={(id) =>

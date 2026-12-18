@@ -129,8 +129,7 @@ function usageAdvisoryFromEvent(context: unknown): UsageAdvisory | null {
         : null,
     total_tokens:
       "total_tokens" in raw && typeof raw.total_tokens === "number" ? raw.total_tokens : null,
-    model_calls:
-      "model_calls" in raw && typeof raw.model_calls === "number" ? raw.model_calls : 0,
+    model_calls: "model_calls" in raw && typeof raw.model_calls === "number" ? raw.model_calls : 0,
     token_limit:
       "token_limit" in raw && typeof raw.token_limit === "number" ? raw.token_limit : 100_000,
     model_call_limit:

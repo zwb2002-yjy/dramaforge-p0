@@ -279,11 +279,7 @@ export function readDirectorAgentThread(
   );
 }
 
-export async function promoteDirectorMemory(
-  projectId: string,
-  threadId: string,
-  itemId: string,
-) {
+export async function promoteDirectorMemory(projectId: string, threadId: string, itemId: string) {
   return apiSend<components["schemas"]["DirectorMemoryRead"]>(
     "POST",
     directorPath(projectId, "agentMemoryPromote", { thread_id: threadId, item_id: itemId }),
