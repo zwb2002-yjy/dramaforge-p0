@@ -64,6 +64,7 @@ from app.director.checkpoint_resume import (
 )
 from app.director.director_telemetry import observe_director_settlement
 from app.director.effect_metrics import runtime_effect_verdict
+from app.director.frame_review import frame_review_answer
 from app.director.interjections import consume_interjections
 from app.director.library_citations import select_citations, visible_citations
 from app.director.runtime.checkpoint_refs import CheckpointRef, epoch_key
@@ -82,6 +83,7 @@ from app.events.service import EventService
 from app.shared.errors import AppError, ConflictError
 from app.shared.vision import (
     MAX_VISION_BYTES,
+    ArtifactVisionInput,
     SourceMediaInput,
 )
 from app.storage.minio_store import get_object_store
@@ -242,6 +244,7 @@ class TurnLifecycle:
             names = frozenset(spec.name for spec in frozen_tools)
             tools = openai_tools_from_specs(frozen_tools)
             vision = turn.intent_snapshot.get("vision")
+            frame_review = bool(turn.intent_snapshot.get("frame_review_shot_id"))
             read_only = frozenset(spec.name for spec in frozen_tools if spec.risk == "READ")
             parallel_reads: frozenset[str] = frozenset()
             if isinstance(model, ResolvedAgentTextModel):
@@ -320,7 +323,13 @@ class TurnLifecycle:
                     raise AgentHalt(
                         str(exc.details.get("code", "VISION_ATTACHMENT_UNAVAILABLE"))
                     ) from exc
-            return await self._model_calls.model_step(
+            review_frames = [
+                part for part, frame in prepared
+                if isinstance(part, ArtifactVisionInput) and frame.png
+            ] if frame_review else []
+            if frame_review and (not review_frames or len(review_frames) != len(prepared)):
+                raise AgentHalt("VISION_ATTACHMENT_UNAVAILABLE")
+            response = await self._model_calls.model_step(
                 turn_id,
                 lease,
                 model,
@@ -330,9 +339,16 @@ class TurnLifecycle:
                 context_evidence=harness.last_context,
                 prepared=prepared,
                 initial_sources=initial_sources,
-                on_answer_delta=stream.answer_delta if stream else None,
+                on_answer_delta=stream.answer_delta if stream and not frame_review else None,
                 stream=stream,
             )
+            if frame_review:
+                if response.tool_calls:
+                    raise AgentHalt("model_output_blocked")
+                return response.model_copy(update={
+                    "text": frame_review_answer(response.text, review_frames),
+                })
+            return response
 
         async def call_tool(call: AgentToolCall, step: int) -> dict[str, Any]:
             if (discussion is not None or automatic_resume) and call.name not in names:

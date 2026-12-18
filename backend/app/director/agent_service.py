@@ -246,6 +246,7 @@ class DirectorAgentService:
                 await session.execute(
                     select(DirectorMessage, DirectorTurn.intent_snapshot["ui_context"],
                            DirectorTurn.intent_snapshot["vision"]["parts"],
+                           DirectorTurn.intent_snapshot["frame_review_shot_id"].as_string(),
                            DirectorTurn.intent_snapshot["research"]["ref"],
                            DirectorTurn.status, DirectorTurn.wait_reason, DirectorInterjection)
                     .outerjoin(DirectorTurn, DirectorMessage.turn_id == DirectorTurn.id)
@@ -297,6 +298,7 @@ class DirectorAgentService:
                         ),
                         **({"context": ui_context} if ui_context and command is None else {}),
                         **({"media_parts": parts} if parts and command is None else {}),
+                        "frame_review": True if review_shot and command is None else None,
                         "advisory": turn_advisory(status, reason) if row.ordinal == 0 else None,
                         "question": stored_question((row.metadata_json or {}).get("question")),
                         **({
@@ -307,7 +309,9 @@ class DirectorAgentService:
                             ),
                         } if command is not None else {}),
                     }
-                    for row, ui_context, parts, research_ref, status, reason, command in rows
+                    for (
+                        row, ui_context, parts, review_shot, research_ref, status, reason, command
+                    ) in rows
                 ],
                 "memory": (
                     await self._read_thread_memory(session, thread) if offset is None else None

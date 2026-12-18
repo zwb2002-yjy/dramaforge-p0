@@ -51,6 +51,7 @@ afterEach(() => vi.restoreAllMocks());
 describe("ReviewEvidenceStrip", () => {
   it("renders sorted immutable evidence and only seeks on frame click", async () => {
     const seeks = vi.fn();
+    const asks = vi.fn();
     vi.spyOn(globalThis, "fetch").mockImplementation(() =>
       json(
         summary([
@@ -99,6 +100,7 @@ describe("ReviewEvidenceStrip", () => {
           reviewKind="video_drift"
           stage="formal_video"
           onSelectTime={seeks}
+          onFrameReview={asks}
         />
       </QueryClientProvider>,
     );
@@ -119,6 +121,8 @@ describe("ReviewEvidenceStrip", () => {
     );
     fireEvent.click(sceneChange);
     expect(seeks.mock.calls).toEqual([[1], [1.5]]);
+    fireEvent.click(screen.getByRole("button", { name: "附上取样画面问导演" }));
+    expect(asks).toHaveBeenCalledWith("b".repeat(64), [0, 1000, 1500, 2000]);
   });
   it("distinguishes missing automatic frame samples from a missing video", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => json(summary([])));

@@ -38,6 +38,7 @@ from app.director.usage_advisory import UsageAdvisory, usage_advisory
 from app.shared.errors import NotFoundError
 from app.shared.vision import (
     MAX_VISION_PARTS,
+    ArtifactVisionInput,
     SourceMediaInput,
 )
 
@@ -131,6 +132,7 @@ class AgentRequest(BaseModel):
     research_ref: ResearchDiscussionRef | None = None
     knowledge_ref: KnowledgeDiscussionRef | None = None
     media_parts: list[SourceMediaInput] = Field(default_factory=list, max_length=MAX_VISION_PARTS)
+    frame_review: bool | None = Field(default=None, strict=True)
     expected_versions: dict[str, StrictInt] = Field(default_factory=dict, max_length=100)
     skill_ids: list[str] | None = Field(default=None, max_length=20)
     limits: AgentLimits = Field(default_factory=AgentLimits)
@@ -174,6 +176,8 @@ class AgentRequest(BaseModel):
             omit.add("research_ref")
         if not self.media_parts:
             omit.add("media_parts")
+        if not self.frame_review:
+            omit.add("frame_review")
         if self.predecessor_turn_id is None:
             omit.add("predecessor_turn_id")
         if self.expected_run_revision is None:
@@ -200,6 +204,22 @@ class AgentRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_intent_binding(self) -> Self:
+        if self.frame_review:
+            frames = [part for part in self.media_parts if isinstance(part, ArtifactVisionInput)]
+            refs = self.ui_context.selected_refs if self.ui_context else []
+            shots = [ref.id for ref in refs if ref.kind == "shot"]
+            media = [ref.id for ref in refs if ref.kind == "artifact"]
+            if (
+                self.intent != "conversation" or self.memory_scope is not None
+                or self.skill_ids is not None or self.resume_policy != "manual"
+                or not frames or len(frames) != len(self.media_parts)
+                or len(shots) != 1 or len(media) != 1 or len(refs) != 2
+                or f"shot:{shots[0]}" not in self.expected_versions
+                or any(part.artifact_id != media[0] for part in frames)
+                or len({part.expected_content_hash for part in frames}) != 1
+                or len({part.transform.frame_time_ms for part in frames}) != len(frames)
+            ):
+                raise ValueError("Visual review needs a selected Shot, version and exact frames")
         if self.question_message_id is not None and (
             self.intent != "conversation" or self.memory_scope or self.research_ref
             or self.knowledge_ref or self.media_parts or self.resume_policy != "manual"

@@ -8,6 +8,7 @@ export type ReviewTargetSearch = {
   reviewKind?: string;
   repairRequestId?: string;
   repairStepId?: string;
+  frameTimeMs?: string;
 };
 
 export type ReviewTarget = {
@@ -17,6 +18,7 @@ export type ReviewTarget = {
   reviewKind: Extract<ReviewDecisionKind, "identity" | "video_drift">;
   repairRequestId?: string;
   repairStepId?: string;
+  frameTimeMs?: string;
 };
 
 export type ReviewOrigin = {
@@ -50,6 +52,7 @@ export function reviewTargetSearch(search: Record<string, unknown>): ReviewTarge
     "reviewKind",
     "repairRequestId",
     "repairStepId",
+    "frameTimeMs",
   ] as const) {
     // Preserve malformed explicit targets as invalid; never silently use Formal.
     if (key in search) result[key] = typeof search[key] === "string" ? search[key] : "";
@@ -67,6 +70,13 @@ export function parseReviewTarget(search: ReviewTargetSearch): ReviewTarget | nu
   if (
     (search.repairRequestId !== undefined || search.repairStepId !== undefined) &&
     (!search.repairRequestId || !search.repairStepId)
+  )
+    return null;
+  if (
+    search.frameTimeMs !== undefined &&
+    (search.stage !== "formal_video" ||
+      !/^\d+$/.test(search.frameTimeMs) ||
+      !Number.isSafeInteger(Number(search.frameTimeMs)))
   )
     return null;
   return search as ReviewTarget;

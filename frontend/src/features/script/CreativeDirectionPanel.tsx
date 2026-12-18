@@ -67,6 +67,7 @@ import { DirectorQuestionChoices } from "../director/DirectorQuestionChoices";
 import { DirectorTurnUsage, DirectorWorkTrace } from "../director/DirectorWorkTrace";
 import { useDirectorTurnStream } from "../director/useDirectorTurnStream";
 import { CitationLinks } from "../knowledge/SourceExcerptDrawer";
+import { reviewTargetHref } from "../review/reviewTarget";
 import { ProjectAgentActivity } from "../director/ProjectAgentActivity";
 import { queryKeys } from "../../lib/queryKeys";
 import {
@@ -342,6 +343,7 @@ function ProjectDiscussion({
   const selectedSubject = useContext(StudioSubjectContext);
   const selection = workspaceMatches ? studio?.attachment : null;
   const selectedPart = selection && "part" in selection ? selection.part : null;
+  const selectedReview = selection && "frameReview" in selection ? selection.frameReview : null;
   const discussion =
     selection && ("research_ref" in selection || "knowledge_ref" in selection) ? selection : null;
   const knowledge = discussion && "knowledge_ref" in discussion ? discussion : null;
@@ -449,12 +451,15 @@ function ProjectDiscussion({
     else sessionStorage.removeItem(draftKey);
   }, [localDraft, draftKey]);
   const lastSuggestedQuestion = useRef<string | null>(null);
+  const suggestedQuestion =
+    discussion?.prompt ??
+    (selectedReview ? "请只根据这些画面指出能定位的问题；没有依据时请说明。" : null);
   useEffect(() => {
-    if (!discussion) return;
+    if (!suggestedQuestion) return;
     const prior = lastSuggestedQuestion.current;
-    setQuestion((value) => (!value.trim() || value === prior ? discussion.prompt : value));
-    lastSuggestedQuestion.current = discussion.prompt;
-  }, [discussion, setQuestion]);
+    setQuestion((value) => (!value.trim() || value === prior ? suggestedQuestion : value));
+    lastSuggestedQuestion.current = suggestedQuestion;
+  }, [suggestedQuestion, setQuestion]);
   const submitLock = useRef(false);
   const sentText = useRef<string | null>(null);
   const mounted = useRef(true);
@@ -467,10 +472,10 @@ function ProjectDiscussion({
   const transcript = useRef<HTMLDivElement>(null);
   const composerInput = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
-    if (focusOnAttachment && selection && composerReady) {
+    if ((focusOnAttachment || selectedReview) && selection && composerReady) {
       composerInput.current?.focus({ preventScroll: true });
     }
-  }, [focusOnAttachment, selection, composerReady]);
+  }, [focusOnAttachment, selection, selectedReview, composerReady]);
   const followLatest = useRef(true);
   const [modelSetup, setModelSetup] = useState(false);
   const [goalsOpen, setGoalsOpen] = useState(false);
@@ -490,13 +495,24 @@ function ProjectDiscussion({
     currentGoalRead.data &&
     ["succeeded", "failed", "cancelled"].includes(currentGoalRead.data.status),
   );
-  const currentGoal = goalFinished ? null : selectedGoal;
+  const currentGoal = goalFinished || selectedReview ? null : selectedGoal;
   const currentGoalReady =
     currentGoalRead.data &&
     currentGoalRead.data.id === currentGoal?.id &&
     ["planning", "waiting", "running", "paused"].includes(currentGoalRead.data.status) &&
     currentGoalRead.data.source_thread_id === threadId;
-  const target = discussionTarget(subject, media);
+  const target =
+    selectedReview && selectedReview.parts[0]
+      ? {
+          ui_context: {
+            selected_refs: [
+              { kind: "shot" as const, id: selectedReview.shotId },
+              { kind: "artifact" as const, id: selectedReview.parts[0].artifact_id },
+            ],
+          },
+          expected_versions: { [`shot:${selectedReview.shotId}`]: selectedReview.shotVersion },
+        }
+      : discussionTarget(subject, media);
   const scopeKey = JSON.stringify([draftKey, target, currentGoal?.id, deliveredRevision?.base]);
   const [memoryChoice, setMemoryChoice] = useState<{
     key: string;
@@ -1403,7 +1419,7 @@ function ProjectDiscussion({
 
   function submitMessage(reuseKey?: string, continuing = false, action?: "revise_goal") {
     const text = question.trim();
-    if (movedReference || (preparedTarget && (continuing || action))) return;
+    if (movedReference || ((preparedTarget || selectedReview) && (continuing || action))) return;
     if (reuseKey) {
       if (submitLock.current || !composerReady || scopePending || shotDirty) return;
       try {
@@ -1501,6 +1517,7 @@ function ProjectDiscussion({
       ...(research && { research_ref: research.research_ref }),
       ...(knowledge && { knowledge_ref: knowledge.knowledge_ref }),
       ...(selectedPart && { media_parts: [selectedPart] }),
+      ...(selectedReview && { frame_review: true, media_parts: selectedReview.parts }),
       ...(attached && {
         media_parts: [
           {
@@ -1512,7 +1529,9 @@ function ProjectDiscussion({
         ],
       }),
       ...(!delivery && target),
-      ...(intent === "conversation" && memoryScope && { memory_scope: memoryScope }),
+      ...(intent === "conversation" &&
+        memoryScope &&
+        !selectedReview && { memory_scope: memoryScope }),
     };
     submitLock.current = true;
     if (historyOffset !== null) changeHistory(null);
@@ -1934,35 +1953,60 @@ function ProjectDiscussion({
                     }
                   />
                 ))}
-              {item.context?.selected_refs
-                ?.filter((ref) => ref.kind === "artifact")
-                .map((ref) => (
-                  <ActionLink
-                    key={ref.id}
-                    tone="ghost"
-                    to="/projects/$projectId"
-                    params={{ projectId }}
-                    search={{
-                      shotId: item.context?.selected_refs?.find((r) => r.kind === "shot")?.id,
-                      artifactId: ref.id,
-                    }}
-                    className={
-                      item === inlineMediaMessage && preview?.id === ref.id
-                        ? "studio-thread-media"
-                        : undefined
-                    }
-                  >
-                    {item === inlineMediaMessage && preview?.id === ref.id && (
-                      <StudioMediaThumbnail
-                        key={preview.id}
-                        url={preview.url}
-                        video={preview.video}
-                      />
-                    )}
-                    查看本条讨论的画面
-                  </ActionLink>
-                ))}
-              {item.role === "assistant" && (
+              {item.frame_review &&
+                item.role === "assistant" &&
+                item.media_parts?.map((part, index) => {
+                  const shotId = item.context?.selected_refs?.find(
+                    (ref) => ref.kind === "shot",
+                  )?.id;
+                  if (!shotId || part.kind !== "artifact") return null;
+                  const time = part.transform?.frame_time_ms;
+                  const video = time !== null && time !== undefined;
+                  return (
+                    <a
+                      key={index}
+                      href={reviewTargetHref(projectId, {
+                        shotId,
+                        artifactId: part.artifact_id,
+                        stage: video ? "formal_video" : "formal_keyframe",
+                        reviewKind: video ? "video_drift" : "identity",
+                        ...(video ? { frameTimeMs: String(time) } : {}),
+                      })}
+                    >
+                      查看证据 {index + 1} · {video ? `${(time / 1000).toFixed(3)} 秒` : "静帧"}
+                    </a>
+                  );
+                })}
+              {!item.frame_review &&
+                item.context?.selected_refs
+                  ?.filter((ref) => ref.kind === "artifact")
+                  .map((ref) => (
+                    <ActionLink
+                      key={ref.id}
+                      tone="ghost"
+                      to="/projects/$projectId"
+                      params={{ projectId }}
+                      search={{
+                        shotId: item.context?.selected_refs?.find((r) => r.kind === "shot")?.id,
+                        artifactId: ref.id,
+                      }}
+                      className={
+                        item === inlineMediaMessage && preview?.id === ref.id
+                          ? "studio-thread-media"
+                          : undefined
+                      }
+                    >
+                      {item === inlineMediaMessage && preview?.id === ref.id && (
+                        <StudioMediaThumbnail
+                          key={preview.id}
+                          url={preview.url}
+                          video={preview.video}
+                        />
+                      )}
+                      查看本条讨论的画面
+                    </ActionLink>
+                  ))}
+              {item.role === "assistant" && !item.frame_review && (
                 <>
                   <DirectionReplyActions
                     text={item.content}
@@ -2084,6 +2128,30 @@ function ProjectDiscussion({
             />
             <Button tone="ghost" onClick={() => studio?.showAttachment(null)}>
               移除附件
+            </Button>
+          </article>
+        )}
+        {selection && selectedReview && (
+          <article className="studio-context-card" aria-label="将随消息发送的审片画面">
+            <strong>
+              {selection.label} · {selectedReview.parts.length} 张
+            </strong>
+            <p>只发送这些画面供导演提出建议。不会发送或检查音频、字幕，也不会替你通过审片。</p>
+            {selectedReview.parts.map((part, index) => (
+              <img
+                key={index}
+                src={artifactVisionPreviewUrl(
+                  projectId,
+                  part.artifact_id,
+                  part.expected_content_hash,
+                  part.transform?.frame_time_ms ?? null,
+                  part.transform?.max_edge,
+                )}
+                alt={`审片画面 ${index + 1}`}
+              />
+            ))}
+            <Button tone="ghost" onClick={() => studio?.showAttachment(null)}>
+              移除审片附件
             </Button>
           </article>
         )}
@@ -2370,15 +2438,19 @@ function ProjectDiscussion({
               创作参考的讨论对象或附件已变化。请返回原对象并移除新附件，或清空草稿后重新起草。
             </p>
           )}
-          {!currentGoal && !deliveredRevision && !preparedTarget && composerReady && (
-            <DirectorMemoryScope
-              projectId={projectId}
-              context={target.ui_context}
-              selected={memoryScope}
-              disabled={scopePending || shotDirty || awaitingReply || send.isPending}
-              onChange={(scope) => setMemoryChoice(scope ? { key: scopeKey, scope } : null)}
-            />
-          )}
+          {!currentGoal &&
+            !deliveredRevision &&
+            !selectedReview &&
+            !preparedTarget &&
+            composerReady && (
+              <DirectorMemoryScope
+                projectId={projectId}
+                context={target.ui_context}
+                selected={memoryScope}
+                disabled={scopePending || shotDirty || awaitingReply || send.isPending}
+                onChange={(scope) => setMemoryChoice(scope ? { key: scopeKey, scope } : null)}
+              />
+            )}
           {shotDirty && (
             <p role="status" data-testid="director-agent-dirty-guard">
               镜头有未保存修改，请先保存后发送或采纳。
@@ -2387,27 +2459,30 @@ function ProjectDiscussion({
           {composer?.setActionHost && (
             <div ref={composer.setActionHost} className="df-section-actions" />
           )}
-          {(!knowledge || deliveredRevision) && !currentGoal && !preparedTarget && (
-            <Button
-              disabled={
-                !composerReady ||
-                !question.trim() ||
-                send.isPending ||
-                awaitingReply ||
-                !!pendingRequest ||
-                shotDirty ||
-                scopePending
-              }
-              onClick={() => submitMessage(undefined, true)}
-            >
-              {deliveredRevision
-                ? "按这版制定新方案"
-                : research
-                  ? "根据这份研究制定制作方案"
-                  : "制定完整制作方案"}
-            </Button>
-          )}
-          {canInterject && !preparedTarget && (
+          {(!knowledge || deliveredRevision) &&
+            !currentGoal &&
+            !selectedReview &&
+            !preparedTarget && (
+              <Button
+                disabled={
+                  !composerReady ||
+                  !question.trim() ||
+                  send.isPending ||
+                  awaitingReply ||
+                  !!pendingRequest ||
+                  shotDirty ||
+                  scopePending
+                }
+                onClick={() => submitMessage(undefined, true)}
+              >
+                {deliveredRevision
+                  ? "按这版制定新方案"
+                  : research
+                    ? "根据这份研究制定制作方案"
+                    : "制定完整制作方案"}
+              </Button>
+            )}
+          {canInterject && !selectedReview && !preparedTarget && (
             <Button
               disabled={
                 !question.trim() ||

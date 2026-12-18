@@ -10,6 +10,10 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReviewWorkspace } from "../../src/features/review/ReviewWorkspace";
 import {
+  StudioSelection,
+  type StudioAttachment,
+} from "../../src/components/workstation/StudioSelection";
+import {
   reviewTargetHref,
   reviewTargetSearch,
   type ReviewTargetSearch,
@@ -35,12 +39,28 @@ const json = (body: unknown) =>
   Promise.resolve(
     new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }),
   );
-function show(search: ReviewTargetSearch) {
+function show(
+  search: ReviewTargetSearch,
+  showAttachment?: (attachment: StudioAttachment | null) => void,
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const root = createRootRoute({
     component: () => (
       <QueryClientProvider client={client}>
-        <ReviewWorkspace projectId="p1" targetSearch={search} />
+        <StudioSelection.Provider
+          value={
+            showAttachment
+              ? {
+                  attachment: null,
+                  media: null,
+                  showAttachment,
+                  show: vi.fn(),
+                }
+              : null
+          }
+        >
+          <ReviewWorkspace projectId="p1" targetSearch={search} />
+        </StudioSelection.Provider>
       </QueryClientProvider>
     ),
   });
@@ -54,7 +74,7 @@ function show(search: ReviewTargetSearch) {
   );
 }
 afterEach(() => vi.restoreAllMocks());
-function mockApi(repairPlan?: object, existingRepairs: object[] = []) {
+function mockApi(repairPlan?: object, existingRepairs: object[] = [], withHash = false) {
   const writes: Record<string, unknown>[] = [];
   const summaries: string[] = [];
   const repairPreviews: unknown[] = [];
@@ -71,6 +91,7 @@ function mockApi(repairPlan?: object, existingRepairs: object[] = []) {
             artifact_type: "video",
             stage: "video",
             status: "completed",
+            ...(withHash ? { content_hash: "b".repeat(64) } : {}),
           },
         ],
       });
@@ -168,6 +189,34 @@ describe("exact review target", () => {
     await waitFor(() => expect(writes).toHaveLength(2));
     expect(writes[1]).toMatchObject({ artifact_id: "candidate-B", review_node_run_id: "review-B" });
   });
+  it("locates and attaches the routed Artifact frame without starting a request", async () => {
+    const { writes } = mockApi(undefined, [], true);
+    const attach = vi.fn();
+    show({ ...target, frameTimeMs: "1250" }, attach);
+    const player = await screen.findByLabelText<HTMLVideoElement>("指定视频审片播放器");
+    Object.defineProperty(player, "duration", { value: 5, configurable: true });
+    fireEvent.loadedMetadata(player);
+    await waitFor(() => expect(player.currentTime).toBe(1.25));
+    fireEvent.click(screen.getByRole("button", { name: "附上当前画面问导演" }));
+    expect(attach).toHaveBeenCalledWith(
+      expect.objectContaining({
+        frameReview: {
+          shotId: "s1",
+          shotVersion: 4,
+          parts: [
+            {
+              kind: "artifact",
+              artifact_id: "candidate-B",
+              expected_content_hash: "b".repeat(64),
+              transform: { frame_time_ms: 1250, max_edge: 560 },
+            },
+          ],
+        },
+      }),
+    );
+    expect(writes).toHaveLength(0);
+  });
+
   it("sends the visible Artifact to repair preview and repeats the frozen target at confirmation", async () => {
     const { writes, repairPreviews } = mockApi(exactRepairPlan);
     show(target);

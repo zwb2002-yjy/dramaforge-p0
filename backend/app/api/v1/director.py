@@ -261,6 +261,7 @@ class DirectorAgentMessageRead(BaseModel):
     knowledge_ref: KnowledgeDiscussionRef | None = None
     context: AgentUIContext | None = None
     media_parts: list[SourceMediaInput] = Field(default_factory=list)
+    frame_review: bool | None = None
     citations: list[LibraryCitation] = Field(default_factory=list)
     advisory: TurnAdvisory | None = None
     interjection_status: Literal["pending", "consumed", "unused"] | None = None

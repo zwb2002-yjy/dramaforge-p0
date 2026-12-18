@@ -43,6 +43,114 @@ afterEach(() => {
 });
 
 describe("CreativeDirectionPanel", () => {
+  it("sends reviewed frames only on message submit and links the result to the same positions", async () => {
+    const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
+    const parts = [250, 1250].map((frame_time_ms) => ({
+      kind: "artifact" as const,
+      artifact_id: "take-A",
+      expected_content_hash: "a".repeat(64),
+      transform: { frame_time_ms, max_edge: 560 },
+    }));
+    const context = {
+      selected_refs: [
+        { kind: "shot", id: "shot-A" },
+        { kind: "artifact", id: "take-A" },
+      ],
+    };
+    const writes: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = new URL(String(input), "http://local.test").pathname;
+        if (path.endsWith("/auth/me")) return json({ id: "owner" });
+        if (path.endsWith("/auth/csrf")) return json({ csrf_token: "csrf" });
+        if (path.endsWith("/threads")) return json(thread);
+        if (path.endsWith("/threads/thread/messages")) {
+          const body = JSON.parse(String(init?.body));
+          writes.push(body);
+          return json(
+            {
+              thread_id: thread.id,
+              turn_id: "review-turn",
+              request_key: body.request_key,
+              accepted_revision: 1,
+              status: "queued",
+            },
+            202,
+          );
+        }
+        if (path.endsWith("/requests")) {
+          return json({
+            acceptance: { request_key: writes[0]?.request_key },
+            turn: { status: "completed", transport_status: "succeeded" },
+          });
+        }
+        if (path.endsWith("/threads/thread")) {
+          return json({
+            ...thread,
+            offset: 0,
+            limit: 20,
+            total: writes.length ? 1 : 0,
+            messages: writes.length
+              ? [
+                  {
+                    id: "review-reply",
+                    turn_id: "review-turn",
+                    role: "assistant",
+                    content: "证据 2 有画面差异；其余画面、音频和字幕未检查。",
+                    context,
+                    media_parts: parts,
+                    frame_review: true,
+                  },
+                ]
+              : [],
+          });
+        }
+        return json(null);
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <UiProvider>
+        <QueryClientProvider client={client}>
+          <StudioSelection.Provider
+            value={{
+              media: null,
+              attachment: {
+                label: "本次审片",
+                frameReview: { shotId: "shot-A", shotVersion: 4, parts },
+              },
+              show: vi.fn(),
+              showAttachment: vi.fn(),
+            }}
+          >
+            <CreativeDirectionPanel projectId={PROJECT} />
+          </StudioSelection.Provider>
+        </QueryClientProvider>
+      </UiProvider>,
+    );
+    expect(await screen.findByLabelText("将随消息发送的审片画面")).toBeVisible();
+    expect(writes).toHaveLength(0);
+    const composer = screen.getByRole("textbox", { name: "给导演的想法" });
+    fireEvent.change(composer, { target: { value: "请比较这两帧" } });
+    const send = screen.getByRole("button", { name: "发送给导演" });
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toMatchObject({
+      frame_review: true,
+      intent: "conversation",
+      media_parts: parts,
+      ui_context: context,
+      expected_versions: { "shot:shot-A": 4 },
+    });
+    const link = await screen.findByRole("link", { name: /查看证据 2/ });
+    const location = new URL(link.getAttribute("href")!, "http://local.test");
+    expect(location.searchParams.get("artifactId")).toBe("take-A");
+    expect(location.searchParams.get("frameTimeMs")).toBe("1250");
+    expect(location.searchParams.get("tool")).toBe("review");
+  });
+
   it("discloses active and expired discussion memory and reports forgotten entries", async () => {
     const thread = { id: "thread", scope_type: "project", scope_entity_id: PROJECT };
     vi.stubGlobal(

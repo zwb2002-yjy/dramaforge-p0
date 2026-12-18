@@ -64,6 +64,7 @@ from app.director.context_calibration import sample_context_calibration
 from app.director.creative_capabilities.agent_skills import build_agent_skill_context
 from app.director.creative_capabilities.contracts import ContentStage
 from app.director.creative_capabilities.skill_library import WORK_METHODS
+from app.director.frame_review import frame_review_instruction
 from app.director.history_ancestors import include_ancestor_hits
 from app.director.history_scope import admission_clock, with_question_sources
 from app.director.library_tools import LIBRARY_TOOLS
@@ -91,6 +92,7 @@ from app.director.text_transport import (
 )
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
+from app.production.formal_selection import is_shot_media_candidate
 from app.providers.contracts.text import TextContextContract
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
 from app.shared.vision import ArtifactVisionInput
@@ -247,7 +249,8 @@ class ContextAssembler:
         context_bytes = planned_context_bytes(
             request.limits.context_bytes, input_limit, tokens_per_byte,
         )
-        replay_vision = agent_binding_supports_images(model.resolution)
+        vision_supported = agent_binding_supports_images(model.resolution)
+        replay_vision = vision_supported and not request.frame_review
         focus_versions: dict[str, int] = {}
         focus = await resolve_focus(
             reader, project_id=project.id, scope_type=thread.scope_type,
@@ -355,7 +358,7 @@ class ContextAssembler:
                 raise
         if request.media_parts:
             try:
-                if not replay_vision:
+                if not vision_supported:
                     raise ValidationAppError(
                         "所选导演模型不支持图片输入，请选择视觉模型",
                         details={"code": "VISION_MODEL_UNSUPPORTED"},
@@ -380,6 +383,32 @@ class ContextAssembler:
                         scope_type=thread.scope_type,
                         scope_entity_id=thread.scope_entity_id,
                     )
+                if request.frame_review:
+                    # Only this project/Shot's actual review candidate or Formal media.
+                    shot_id = next(ref.id for ref in ui.selected_refs if ref.kind == "shot")
+                    shot = await reader.shot(shot_id)
+                    part = request.media_parts[0]
+                    assert isinstance(part, ArtifactVisionInput)
+                    keyframe = part.transform.frame_time_ms is None
+                    formal = (
+                        shot.formal_keyframe_artifact_id if keyframe
+                        else shot.formal_video_artifact_id
+                    )
+                    if shot.version != request.expected_versions[f"shot:{shot_id}"]:
+                        raise ValidationAppError(
+                            "镜头已变化，请重新选择审看片段。",
+                            details={"code": "FRAME_REVIEW_TARGET_STALE"},
+                        )
+                    if part.artifact_id != formal and not await is_shot_media_candidate(
+                        session, project_id=project.id, shot_id=shot_id,
+                        artifact_id=part.artifact_id, keyframe=keyframe,
+                    ):
+                        raise ValidationAppError(
+                            "当前画面不是本镜头的审片产物。",
+                            details={"code": "FRAME_REVIEW_TARGET_UNAVAILABLE"},
+                        )
+                    snapshot["frame_review_shot_id"] = str(shot_id)
+                    snapshot["tools"] = []
                 admission = await director_egress_decision(
                     session, project=project, resolution=model.resolution, vision=True
                 )
@@ -637,6 +666,16 @@ class ContextAssembler:
                     ),
                 )
             )
+        if snapshot.get("frame_review_shot_id"):
+            try:
+                vision = snapshot.get("vision")
+                parts = vision.get("parts") if isinstance(vision, dict) else None
+                if not isinstance(parts, list) or not parts:
+                    raise ValueError("No review evidence")
+                frames = [ArtifactVisionInput.model_validate(raw) for raw in parts]
+            except (KeyError, TypeError, ValueError) as exc:
+                raise AgentHalt("context_stale") from exc
+            messages.append(AgentMessage(role="system", content=frame_review_instruction(frames)))
         messages.extend(history.messages)
         messages.append(AgentMessage(role="user", content=message.content))
         try:
@@ -792,6 +831,10 @@ class ContextAssembler:
         # The provider may finish after a grant was withdrawn. The invocation still
         # owns that response, but no later tool, proposal or message may consume it.
         try:
+            if raw := turn.intent_snapshot.get("frame_review_shot_id"):
+                shot = await self._sessions.reader(session).shot(UUID(str(raw)))
+                if shot.version != turn.input_versions.get(f"shot:{shot.id}"):
+                    raise AgentHalt("context_stale")
             await self.require_active_sources(session, turn=turn, project=project)
         except AppError as exc:
             raise AgentHalt("context_stale") from exc

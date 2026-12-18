@@ -16,6 +16,7 @@ export function ReviewEvidenceStrip({
   reviewKind,
   stage,
   onSelectTime,
+  onFrameReview,
 }: {
   projectId: string;
   shotId: string;
@@ -23,6 +24,7 @@ export function ReviewEvidenceStrip({
   reviewKind: ReviewDecisionKind;
   stage: ReviewStage;
   onSelectTime?: (seconds: number) => void;
+  onFrameReview?: (hash: string, times: number[]) => void;
 }) {
   const queryClient = useQueryClient();
   const regenerate = useMutation({
@@ -44,6 +46,25 @@ export function ReviewEvidenceStrip({
   const frames = [...(summary.data?.evidence?.frames ?? [])].sort(
     (left, right) => left.timestamp_seconds - right.timestamp_seconds,
   );
+  const source = summary.data?.evidence;
+  const reviewHash =
+    source?.source_artifact_id === artifactId &&
+    /^[0-9a-f]{64}$/.test(source.source_content_hash ?? "")
+      ? source.source_content_hash
+      : null;
+  const reviewTimes = [
+    ...new Set(
+      ["start", "mid", "end", "scene_change_1", "scene_change_2"]
+        .flatMap((role) =>
+          frames
+            .filter((frame) => frame.role === role && frame.delivery_path)
+            .map((frame) => Math.round(frame.timestamp_seconds * 1000)),
+        )
+        .filter((time) => Number.isSafeInteger(time) && time >= 0),
+    ),
+  ]
+    .slice(0, 4)
+    .sort((left, right) => left - right);
   if (summary.isLoading)
     return (
       <p className="muted" role="status">
@@ -87,6 +108,11 @@ export function ReviewEvidenceStrip({
       <p className="muted">
         这里只展示抽样画面。其余画面、音频和字幕未在此处检查；抽帧不代表内容审片通过。
       </p>
+      {!!reviewTimes.length && reviewHash && onFrameReview && (
+        <Button type="button" onClick={() => onFrameReview(reviewHash, reviewTimes)}>
+          附上取样画面问导演
+        </Button>
+      )}
       <div>
         {frames.map((frame) => (
           <figure key={frame.sample_id} data-testid={`review-evidence-${frame.sample_id}`}>

@@ -4476,6 +4476,8 @@ export interface components {
             knowledge_ref?: components["schemas"]["KnowledgeDiscussionRef"] | null;
             /** Media Parts */
             media_parts?: (components["schemas"]["ArtifactVisionInput"] | components["schemas"]["FileVisionInput"] | components["schemas"]["PublicVisionInput"])[];
+            /** Frame Review */
+            frame_review?: boolean | null;
             /** Expected Versions */
             expected_versions?: {
                 [key: string]: number;
@@ -7461,6 +7463,8 @@ export interface components {
             context?: components["schemas"]["AgentUIContext"] | null;
             /** Media Parts */
             media_parts?: (components["schemas"]["ArtifactVisionInput"] | components["schemas"]["FileVisionInput"] | components["schemas"]["PublicVisionInput"])[];
+            /** Frame Review */
+            frame_review?: boolean | null;
             /** Citations */
             citations?: components["schemas"]["LibraryCitation"][];
             advisory?: components["schemas"]["TurnAdvisory"] | null;
