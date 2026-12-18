@@ -7,7 +7,7 @@ import type { components } from "../../shared/api/generated";
 import { FinalFilmPlayback } from "../editing/FinalFilmPlayback";
 import { replayRecoveryItem } from "../maintenance/api";
 import { HumanReviewDecisionPanel } from "../review";
-import { filmStepNames, filmStepWaitReasons } from "./completeFilmLabels";
+import { filmStepNames, filmStepWaitReasons, filmVoiceMismatchText } from "./completeFilmLabels";
 import { FilmStoryUpdates } from "./FilmStoryUpdates";
 import "./complete-film-plan.css";
 
@@ -121,6 +121,10 @@ function FilmStep({
     actionable &&
     step.status === "waiting_user" &&
     step.wait_reason === "PROVIDER_MEDIA_DOWNLOAD_FAILED";
+  const voiceMismatchText =
+    step.status === "waiting_user" && step.wait_reason === "COMPLETE_FILM_VOICE_DURATION_MISMATCH"
+      ? filmVoiceMismatchText(step.receipt)
+      : null;
   return (
     <li>
       {actionable && step.episode_number != null && `第 ${step.episode_number} 集 · `}
@@ -137,7 +141,8 @@ function FilmStep({
       ) : (
         step.wait_reason && (
           <p>
-            {filmStepWaitReasons[step.wait_reason] ??
+            {voiceMismatchText ??
+              filmStepWaitReasons[step.wait_reason] ??
               "这一步有待处理事项，请查看目标中的等待原因。"}
           </p>
         )

@@ -253,6 +253,16 @@ async def _advance_complete_film(
             and download.get("node_run_id") == generated.get("node_run_id")
             else None
         )
+        voice_seconds = exc.details.get("voice_duration_seconds")
+        clip_seconds = exc.details.get("clip_duration_seconds")
+        duration_mismatch = (
+            {"voice_duration_seconds": voice_seconds, "clip_duration_seconds": clip_seconds}
+            if step.step_key == "save_edit" and code == "COMPLETE_FILM_VOICE_DURATION_MISMATCH"
+            and isinstance(voice_seconds, (float, int)) and not isinstance(voice_seconds, bool)
+            and isinstance(clip_seconds, (float, int)) and not isinstance(clip_seconds, bool)
+            and 0 < clip_seconds < voice_seconds < float("inf")
+            else None
+        )
         # The local-command savepoint rolled back completely. A terminal export
         # has already been accepted and is recovered through its original receipt.
         observation = (
@@ -263,6 +273,8 @@ async def _advance_complete_film(
                 "waiting_user", detail=code,
                 evidence={"review_target": review_target, "code": code,
                           **({"download_recovery": download_recovery} if download_recovery else {}),
+                          **({"voice_duration_mismatch": duration_mismatch}
+                             if duration_mismatch else {}),
                           "retryable": (
                     retry_unsent
                     or step.step_key == "deliver" and code == "PLANNED_EXECUTION_STALE"
