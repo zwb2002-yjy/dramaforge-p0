@@ -99,7 +99,7 @@ describe("AssetReferencePicker recycled assets and empty resolution", () => {
 
     await waitFor(() => expect(screen.getByTestId("asset-reference-picker")).toBeInTheDocument());
     fireEvent.click(await screen.findByRole("button", { name: "添加" }));
-    const options = await screen.findByLabelText("选择资产");
+    const options = await screen.findByLabelText("选择素材");
     await waitFor(() => {
       const values = selectOptions(options).map((option) => option.value);
       expect(values).toContain(ACTIVE_ASSET);
@@ -191,7 +191,7 @@ it("persists a new binding after existing reference slots instead of reusing sor
   });
   renderPicker();
   fireEvent.click(await screen.findByRole("button", { name: "添加" }));
-  await selectValue(await screen.findByLabelText("选择资产"), ACTIVE_ASSET);
+  await selectValue(await screen.findByLabelText("选择素材"), ACTIVE_ASSET);
   fireEvent.click(screen.getByRole("button", { name: "添加引用" }));
   await waitFor(() => {
     const post = calls.find((call) => call.method === "POST" && call.url.endsWith("/references"));

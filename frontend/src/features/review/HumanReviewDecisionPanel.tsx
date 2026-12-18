@@ -149,7 +149,7 @@ function ReviewDecisionSession({
         decision = saved.decision;
         requestKey.current = `review:${globalThis.crypto.randomUUID()}`;
       }
-      if (decision !== "approved") throw new Error("人工判断未被记录为通过");
+      if (decision !== "approved") throw new Error("审片结论未被记录为通过");
       const formal =
         stage === "formal_keyframe"
           ? await setShotFormalKeyframe(projectId, shotId, artifactId, version)
@@ -271,7 +271,7 @@ function ReviewDecisionSession({
         <dd data-testid="review-machine-status">
           {reviewMachineStatusLabel(data?.machine_status ?? null)}
         </dd>
-        <dt>人工决定</dt>
+        <dt>审片结论</dt>
         <dd data-testid="review-current-decision">
           {data?.decision === "approved"
             ? "已通过"
@@ -335,7 +335,7 @@ function ReviewDecisionSession({
           }
           onClick={() => decide.mutate("approved")}
         >
-          人工通过此素材
+          通过此素材
         </Button>
         <Button
           type="button"
@@ -350,13 +350,13 @@ function ReviewDecisionSession({
           onClick={() => decide.mutate("rejected")}
           tone="default"
         >
-          人工拒绝此素材
+          拒绝此素材
         </Button>
       </div>
       {!hasEvidence && (
         <>
           <p className="muted" data-testid="review-evidence-missing">
-            当前素材还没有自动检查证据，无法记录人工决定；请先运行对应审查节点。
+            当前素材还没有自动检查证据，无法记录审片结论；请先运行对应审查节点。
           </p>
           <div className="qc-unsaved-actions">
             <Button
@@ -391,8 +391,8 @@ function ReviewDecisionSession({
           ? "通过或拒绝会记录到这份候选。原制作目标按已确认的方案处理后续步骤。"
           : formalSelection === "combined"
             ? "“通过并设为正式”用于连续审片；单独通过/拒绝保留为高级模式。"
-            : "通过仅记录人工判断；返回候选后仍须显式设为正式。"}
-        自动检查只是初筛，不能替代人工判断。
+            : "通过仅记录审片结论；返回候选后仍须显式设为正式。"}
+        自动检查只是初筛，不能替代人工审片。
       </p>
     </section>
   );

@@ -72,13 +72,13 @@ describe("HumanReviewDecisionPanel", () => {
     renderPanel();
 
     await waitFor(() =>
-      expect(screen.getByTestId("review-machine-status")).toHaveTextContent("待人工判断"),
+      expect(screen.getByTestId("review-machine-status")).toHaveTextContent("待审片结论"),
     );
     await waitFor(() =>
       expect(screen.getByTestId("review-current-decision")).toHaveTextContent("尚未判断"),
     );
     await waitFor(() =>
-      expect(screen.getByTestId("review-blocker")).toHaveTextContent("尚未记录决定"),
+      expect(screen.getByTestId("review-blocker")).toHaveTextContent("尚未记录审片结论"),
     );
     // A machine `needs_human` is never presented as a pass.
     expect(screen.queryByText("已通过")).not.toBeInTheDocument();
@@ -321,7 +321,7 @@ describe("HumanReviewDecisionPanel", () => {
   });
   it("translates the machine and blocker vocabulary", () => {
     expect(reviewMachineStatusLabel(null)).toBe("尚无自动检查证据");
-    expect(reviewMachineStatusLabel("needs_human")).toBe("待人工判断");
+    expect(reviewMachineStatusLabel("needs_human")).toBe("待审片结论");
     expect(reviewMachineStatusLabel("not_applicable")).toBe("无需自动检查");
     // An unknown stored value must not reach the surface as a raw token.
     expect(reviewMachineStatusLabel("weird_status")).toBe("自动检查状态待同步");

@@ -73,7 +73,7 @@ type ShotProductionActionsProps = {
   /** Saves the selected Shot design; the primary action when it is dirty. */
   onSave?: () => void;
   saving?: boolean;
-  /** Parsed candidates of this Shot; drive the "检查候选" primary action. */
+  /** Parsed candidates of this Shot; drive the "审片" primary action. */
   candidates?: ShotCandidate[];
   onReviewCandidates?: () => void;
   configuredVideoMode?: ShotVideoMode;
@@ -1035,7 +1035,7 @@ export function ShotProductionActions({
         };
       case "review_candidate":
         return {
-          label: "检查候选",
+          label: "审片",
           testId: "shot-primary-review",
           disabled: !onReviewCandidates,
           run: () => onReviewCandidates?.(),

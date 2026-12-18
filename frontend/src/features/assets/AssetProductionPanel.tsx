@@ -272,7 +272,7 @@ export function AssetProductionPanel({
                     })
                   }
                 >
-                  采纳为素材
+                  加入素材
                 </Button>
               </>
             )}

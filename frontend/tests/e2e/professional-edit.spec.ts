@@ -333,8 +333,8 @@ test("professional edit: formal manifest → persisted session → proposal-only
     "upstream/editor-e2e",
   );
   await expect(page.getByTestId("editing-suggestion-model-evidence")).toContainText("99999999");
-  await expect(page.getByTestId("editing-suggestion-pending-status")).toHaveText("pending");
-  await expect(preview).toContainText("待审核建议预览，不是已应用的时间线事件");
+  await expect(page.getByTestId("editing-suggestion-pending-status")).toHaveText("待确认");
+  await expect(preview).toContainText("待确认建议预览，不是已应用的时间线事件");
   await expect(page.getByTestId("editing-suggestion-operation")).toHaveCount(3);
   await expect(page.getByTestId("editing-suggestion-operation").nth(0)).toHaveAttribute(
     "data-operation",

@@ -17,7 +17,7 @@ describe("deliveryGateMessage", () => {
 
     const message = deliveryGateMessage(error);
 
-    expect(message).toContain("尚未记录人工决定");
+    expect(message).toContain("尚未记录审片结论");
     expect(message).toContain("待审内容");
   });
 
@@ -35,7 +35,7 @@ describe("deliveryGateMessage", () => {
       }),
     );
 
-    expect(awaiting).toContain("要求人工判断");
+    expect(awaiting).toContain("要求人工审片");
     expect(stale).toContain("不再适用");
     expect(awaiting).not.toBe(stale);
   });

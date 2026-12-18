@@ -89,8 +89,8 @@ afterEach(() => vi.restoreAllMocks());
 describe("ProductionWorkflowNavigator stored shot states", () => {
   it.each([
     ["in_production", "制作中"],
-    ["review_passed", "审查已通过"],
-    ["review_rejected", "审查未通过"],
+    ["review_passed", "审片已通过"],
+    ["review_rejected", "审片未通过"],
     ["pending", "待处理"],
   ])("keeps %s distinct from the scene's formal completion", async (status, label) => {
     mount(status);

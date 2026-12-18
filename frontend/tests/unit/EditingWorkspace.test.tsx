@@ -898,10 +898,8 @@ describe("EditingWorkspace", () => {
     );
     expect(screen.getByTestId("editing-suggestion-model-evidence")).toHaveTextContent("88888888");
     expect(screen.getAllByTestId("editing-suggestion-operation")).toHaveLength(2);
-    expect(screen.getByTestId("editing-suggestion-operations")).toHaveTextContent("reorder_clips");
-    expect(screen.getByTestId("editing-suggestion-operations")).toHaveTextContent(
-      "set_clip_duration",
-    );
+    expect(screen.getByTestId("editing-suggestion-operations")).toHaveTextContent("调整片段顺序");
+    expect(screen.getByTestId("editing-suggestion-operations")).toHaveTextContent("调整片段时长");
     expect(screen.getByTestId("editing-suggestion-rationale")).toHaveTextContent(
       "让开场更快进入冲突",
     );
@@ -909,7 +907,7 @@ describe("EditingWorkspace", () => {
     expect(screen.getByTestId("editing-suggestion-cost")).toHaveTextContent("重新确认停顿");
     expect(screen.getByTestId("editing-suggestion-risk")).toHaveTextContent("对白衔接");
     expect(screen.getByTestId("editing-suggestion-impact")).toHaveTextContent("当前 EditSession");
-    expect(screen.getByTestId("editing-suggestion-pending-status")).toHaveTextContent("pending");
+    expect(screen.getByTestId("editing-suggestion-pending-status")).toHaveTextContent("待确认");
     expect(screen.getAllByTestId("edit-session-clip")).toHaveLength(2);
     expect(screen.getByTestId("save-edit-timeline")).toBeDisabled();
 
@@ -999,9 +997,7 @@ describe("EditingWorkspace", () => {
     fireEvent.click(screen.getByTestId("request-editing-director-suggestion"));
     await screen.findByTestId("editing-suggestion-preview");
     expect(screen.getAllByTestId("editing-suggestion-operation")).toHaveLength(3);
-    expect(screen.getByTestId("editing-suggestion-operations")).toHaveTextContent(
-      "set_clip_subtitle",
-    );
+    expect(screen.getByTestId("editing-suggestion-operations")).toHaveTextContent("修改字幕");
     fireEvent.click(screen.getByTestId("editing-suggestion-apply-all"));
     expect(screen.getByTestId("clip-subtitle-1")).toHaveValue("停一下。\n再回答。");
     expect(screen.getByTestId("edit-session-dirty")).toBeInTheDocument();

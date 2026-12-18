@@ -326,7 +326,7 @@ export const ShotInspector = memo(function ShotInspector({
               dirty={designDirty}
               onApplyDraft={onApplySuggestionDraft}
             />
-            <Disclosure compact className="df-inspector-subsection" title="创作手法">
+            <Disclosure compact className="df-inspector-subsection" title="导演手法">
               <CreativeCapabilitiesPanel
                 key={`methods:${shotScope}`}
                 projectId={projectId}

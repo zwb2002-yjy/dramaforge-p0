@@ -125,7 +125,7 @@ function rejectionText(error: ApiError): string {
       return "这个版本已经采用。请查看当前正式版本和公共资产库。";
     default:
       if (error.status === 409 && /already exists/i.test(error.message)) {
-        return "项目中已有同一类型的同名资产，请修改项目内名称。";
+        return "项目中已有同一类型的同名素材，请修改项目内名称。";
       }
       if (error.status === 401 || error.status === 403) {
         return "当前账号无权采用此素材。请核对账号及工作区。";
