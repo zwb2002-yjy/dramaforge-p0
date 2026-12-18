@@ -587,9 +587,9 @@ class MasterRunFilmCandidate:
                 item.episode_number: item.story_markdown for item in previous.episodes
             } if previous is not None else {}
             if previous is not None or STORY_FLOW_KEY not in carried:
-                for episode in film.episodes:
-                    if episode.story_markdown != before.get(episode.episode_number):
-                        require_story_avoids(episode.story_markdown, phrases)
+                for draft_episode in film.episodes:
+                    if draft_episode.story_markdown != before.get(draft_episode.episode_number):
+                        require_story_avoids(draft_episode.story_markdown, phrases)
 
         new_calls = sum(
             "generate_media" not in carried.get(key, {}) for key in film_generation_keys(film)
