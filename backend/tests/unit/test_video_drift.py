@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import AsyncIterator
+from hashlib import sha256
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
+from app.api.v1.production import get_artifact_video_frame
+from app.api.v1.review_editing import read_review_summary
 from app.consistency.video_drift import (
     VIDEO_DRIFT_POLICY_ID,
     VIDEO_DRIFT_POLICY_STATUS,
@@ -19,6 +23,8 @@ from app.consistency.video_drift import (
     read_video_evidence,
     score_video_samples,
 )
+from sqlalchemy.ext.asyncio import AsyncSession
+from tests.unit.test_review_gate import _artifact, _env, _review_run
 
 
 def _make_sample_mp4(path: Path) -> bytes:
@@ -58,6 +64,67 @@ def test_video_samples_include_stable_anchors_and_scene_roles(tmp_path: Path) ->
     assert first[0].timestamp_seconds == 0.0
     assert first[-1].timestamp_seconds >= first[0].timestamp_seconds
     assert all(sample.image_bytes.startswith(b"\x89PNG") for sample in first)
+
+
+@pytest.mark.parametrize("unavailable_role", [None, "scene_change_2"])
+async def test_review_summary_links_available_scene_change_frames(
+    session: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    unavailable_role: str | None,
+) -> None:
+    path = tmp_path / "review.mp4"
+    clip = _make_sample_mp4(path)
+    decoded = extract_video_samples(path)
+    samples = score_video_samples(decoded, canonical_image_bytes=decoded[0].image_bytes)
+    scene_roles = {"scene_change_1", "scene_change_2"}
+    assert scene_roles <= {sample["role"] for sample in samples}
+    for sample in samples:
+        if sample["role"] == unavailable_role:
+            sample.update(status="unavailable", frame_content_hash=None)
+
+    actor, project, shot = await _env(session)
+    video = await _artifact(session, project_id=project.id, artifact_type="video")
+    video.content_hash, video.byte_size = sha256(clip).hexdigest(), len(clip)
+    evidence = await _artifact(session, project_id=project.id, artifact_type="document")
+    evidence.mime_type = "application/json"
+    review = await _review_run(
+        session, project_id=project.id, shot_id=shot.id, created_by=actor.id,
+        node_key="video_drift_review", upstream_artifact_id=video.id,
+        review_artifact_id=evidence.id,
+    )
+    evidence.produced_by_run_id = review.id
+    review.output_summary = {
+        "status": "needs_human",
+        "video_artifact_id": str(video.id),
+        "video_content_hash": video.content_hash,
+        "video_drift_policy": {"sampling_version": VIDEO_DRIFT_SAMPLING_VERSION},
+        "samples": samples,
+    }
+    await session.flush()
+
+    class ClipStore:
+        async def iter_bytes(self, *, object_key: str) -> AsyncIterator[bytes]:
+            assert object_key == video.object_key
+            yield clip
+
+    monkeypatch.setattr("app.storage.minio_store.get_object_store", ClipStore)
+    summary = await read_review_summary(
+        project.id, shot.id, actor, session, video.id,
+        review_kind="video_drift", stage="formal_video",
+    )
+    assert summary.evidence is not None
+    assert summary.evidence.source_content_hash == video.content_hash
+    assert summary.decision is None and "set_formal" not in summary.allowed_actions
+    frames = {frame.role: frame for frame in summary.evidence.frames}
+    for role in sorted(scene_roles):
+        frame = frames[role]
+        if role == unavailable_role:
+            assert frame.delivery_path is None and frame.unavailable_reason
+        else:
+            assert frame.delivery_path == (
+                f"/api/v1/projects/{project.id}/artifacts/{video.id}/video-frames/{role}"
+            )
+            response = await get_artifact_video_frame(project.id, video.id, role, actor, session)
+            assert sha256(response.body).hexdigest() == frame.frame_content_hash
 
 
 def test_video_samples_are_hashed_for_human_review() -> None:
