@@ -19,7 +19,6 @@ from app.config import Settings
 from app.contracts.agent import AgentMessage
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate
 from app.director.invocation_models import DirectorInvocation
-from app.director.text_model import CapabilityTextModel
 from app.director.text_transport import ResolvedAgentTextModel
 from app.execution.models import Artifact
 from app.providers.litellm_adapter import LiteLLMModelAdapter
@@ -27,6 +26,7 @@ from app.providers.litellm_gateway.management import GatewayReference
 from app.providers.litellm_gateway.model_catalog import litellm_logical_manifest
 from app.providers.models import ProviderConnection
 from app.providers.registry import ModelRegistry
+from app.providers.text_model import CapabilityTextModel
 from app.security.models import EncryptedProviderCredential
 from app.shared.errors import ValidationAppError
 from app.storage.minio_store import reset_object_store_for_tests
@@ -142,7 +142,7 @@ async def test_selected_media_reaches_only_an_admitted_vision_turn(
             "gateway_reference": ref.execution_reference(),
             "text_capabilities": {"image_input": case != "text_only"},
         },
-        CapabilityTextModel(registry),
+        CapabilityTextModel(registry, model_id=manifest.id),
         {},
     )
 

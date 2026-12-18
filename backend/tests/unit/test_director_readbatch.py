@@ -16,7 +16,6 @@ from app.director.agent_contracts import AgentRequest, AgentThreadCreate
 from app.director.assistant_models import DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
 from app.director.text_admission import ResolvedAgentTextModel
-from app.director.text_model import CapabilityTextModel
 from app.director.turn_models import DirectorTurn
 from app.providers.capabilities import Capability
 from app.providers.contracts.text import TextGenerateRequest, TextMessage, text_request_hash
@@ -24,6 +23,7 @@ from app.providers.errors import InvalidOptionCombinationError
 from app.providers.litellm_adapter import LiteLLMModelAdapter
 from app.providers.litellm_gateway.model_catalog import litellm_logical_manifest
 from app.providers.registry import ModelRegistry
+from app.providers.text_model import CapabilityTextModel
 from app.shared.errors import ConflictError
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
@@ -61,7 +61,7 @@ class Chat:
         registry = ModelRegistry()
         registry.register(manifest, self.adapter)
         self.model = ResolvedAgentTextModel(
-            manifest.id, resolution, CapabilityTextModel(registry), {},
+            manifest.id, resolution, CapabilityTextModel(registry, model_id=manifest.id), {},
         )
 
     async def resolve(self, _session, *, project):

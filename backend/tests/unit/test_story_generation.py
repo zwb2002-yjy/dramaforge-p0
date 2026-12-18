@@ -21,7 +21,6 @@ from app.director.story_generation import (
     StoryGenerationService,
     render_story_markdown,
 )
-from app.director.text_transport import DirectorTextRuntimeAdapter
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
 from app.providers.litellm_adapter import LiteLLMModelAdapter
@@ -39,6 +38,7 @@ from app.shared.story_provenance import (
 )
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from tests.fixtures.director_text import text_adapter
 
 MODEL_ID = "litellm/controlled-script"
 pytestmark = pytest.mark.usefixtures("configured_director_runtime")
@@ -250,7 +250,7 @@ async def test_brief_generates_parser_compatible_proposal_without_canonical_writ
     before = await _counts(session, project.id)
     result = await StoryGenerationService(
         session,
-        text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        text_transport=text_adapter(session, registry=_registry(handler)),
     ).generate_proposal(
         project=project,
         actor=user,
@@ -333,7 +333,7 @@ async def test_story_source_gate_fences_each_submission_marker(
     monkeypatch.setattr("app.director.story_text_sources.formal_story_source_basis", basis_fixture)
     monkeypatch.setattr("app.director.story_text_sources.require_source_basis", authorize_fixture)
     service = StoryGenerationService(
-        session, text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        session, text_transport=text_adapter(session, registry=_registry(handler)),
     )
     with pytest.raises(ValidationAppError) as denied:
         await service.generate_proposal(
@@ -385,7 +385,7 @@ async def test_story_generation_accepts_parameter_wrapped_structured_output(
 
     result = await StoryGenerationService(
         session,
-        text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        text_transport=text_adapter(session, registry=_registry(handler)),
     ).generate_proposal(
         project=project,
         actor=user,
@@ -414,7 +414,7 @@ async def test_same_request_reuses_turn_and_proposal_then_changed_brief_conflict
 
     service = StoryGenerationService(
         session,
-        text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        text_transport=text_adapter(session, registry=_registry(handler)),
     )
     request = _request(key="story-turn:idempotent")
     first = await service.generate_proposal(project=project, actor=user, request=request)
@@ -450,7 +450,7 @@ async def test_partial_decisions_apply_only_selected_generated_story_items(
 
     generated = await StoryGenerationService(
         session,
-        text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        text_transport=text_adapter(session, registry=_registry(handler)),
     ).generate_proposal(
         project=project,
         actor=user,
@@ -525,7 +525,7 @@ async def test_rejected_generated_story_can_be_regenerated_from_the_same_brief(
 
     service = StoryGenerationService(
         session,
-        text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        text_transport=text_adapter(session, registry=_registry(handler)),
     )
     first = await service.generate_proposal(
         project=project,
@@ -579,7 +579,7 @@ async def test_malicious_or_invalid_story_output_fails_after_one_repair(
     with pytest.raises(ValidationAppError) as raised:
         await StoryGenerationService(
             session,
-            text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+            text_transport=text_adapter(session, registry=_registry(handler)),
         ).generate_proposal(
             project=project,
             actor=user,
@@ -613,7 +613,7 @@ async def test_unconfigured_script_model_records_failure_and_manual_path_remains
     with pytest.raises(ValidationAppError) as raised:
         await StoryGenerationService(
             session,
-            text_transport=DirectorTextRuntimeAdapter(
+            text_transport=text_adapter(
                 session, registry=_registry(must_not_call, configured=False)
             ),
         ).generate_proposal(
@@ -655,7 +655,7 @@ async def test_parser_failure_after_model_success_is_persisted(
     with pytest.raises(ValidationAppError) as raised:
         await StoryGenerationService(
             session,
-            text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+            text_transport=text_adapter(session, registry=_registry(handler)),
         ).generate_proposal(
             project=project,
             actor=user,
@@ -705,7 +705,7 @@ async def test_story_changed_in_another_transaction_marks_generation_stale(tmp_p
         with pytest.raises(ConflictError) as raised:
             await StoryGenerationService(
                 session,
-                text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+                text_transport=text_adapter(session, registry=_registry(handler)),
             ).generate_proposal(
                 project=project,
                 actor=user,
@@ -777,7 +777,7 @@ async def test_generate_route_reads_committed_items_in_the_authorized_project(
 
     service = StoryGenerationService(
         session,
-        text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        text_transport=text_adapter(session, registry=_registry(handler)),
     )
     monkeypatch.setattr(route, "StoryGenerationService", lambda _session: service)
 

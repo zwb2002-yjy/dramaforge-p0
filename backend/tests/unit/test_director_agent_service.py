@@ -219,11 +219,11 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
     """
     import httpx
     from app.config import Settings
-    from app.director.text_model import CapabilityTextModel
     from app.providers.contracts.text import text_request_hash
     from app.providers.litellm_adapter import LiteLLMModelAdapter
     from app.providers.litellm_gateway.model_catalog import litellm_logical_manifest
     from app.providers.registry import ModelRegistry
+    from app.providers.text_model import CapabilityTextModel
     from tests.unit.test_litellm_text_bridge import strict_text_budget
 
     world = agent_world
@@ -285,7 +285,7 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
     binding = text_transport.ResolvedAgentTextModel(
         model_id=manifest.id, resolution={
             "connection_revision_id": "r1", "text_context_budget": budget.model_dump(mode="json"),
-        }, text_model=CapabilityTextModel(registry), native_options={},
+        }, text_model=CapabilityTextModel(registry, model_id=manifest.id), native_options={},
     )
 
     async def resolve(_session, *, project):
@@ -371,11 +371,11 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
     import httpx
     from app.config import Settings
     from app.director.agent_harness import AgentHalt
-    from app.director.text_model import CapabilityTextModel
     from app.providers.contracts.text import text_request_hash
     from app.providers.litellm_adapter import LiteLLMModelAdapter
     from app.providers.litellm_gateway.model_catalog import litellm_logical_manifest
     from app.providers.registry import ModelRegistry
+    from app.providers.text_model import CapabilityTextModel
     from tests.unit.test_litellm_text_bridge import strict_text_budget
 
     world = agent_world
@@ -470,7 +470,7 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
     binding = text_transport.ResolvedAgentTextModel(
         model_id=manifest.id, resolution={
             "connection_revision_id": "r1", "text_context_budget": budget.model_dump(mode="json"),
-        }, text_model=CapabilityTextModel(registry), native_options={},
+        }, text_model=CapabilityTextModel(registry, model_id=manifest.id), native_options={},
     )
 
     async def resolve(_session, *, project):

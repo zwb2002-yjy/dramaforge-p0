@@ -16,8 +16,7 @@ from app.access.models import Project
 from app.contracts.agent import AgentMessage, AgentModelResponse
 from app.director.answer_stream import AnswerDeltaDecoder
 from app.director.text_evidence import _reported_cost, canonical_json, content_hash
-from app.director.text_model import CapabilityTextModel, TextModelPort
-from app.providers.capabilities import Capability
+from app.director.text_model import TextBindingResolver, TextModelPort
 from app.providers.contracts.common import (
     ExecutionContext,
     GenerationStatus,
@@ -265,13 +264,13 @@ async def resolve_agent_text_model(
     session: AsyncSession, *, project: Project,
 ) -> ResolvedAgentTextModel:
     """Require an explicitly selected tools contract, never infer from a model name."""
-    resolved, registry = await ModelBindingResolver(session).resolve_with_registry(
-        workspace_id=project.workspace_id, project_id=project.id,
-        slot=ModelSlot.PLANNING_SCRIPT, capability=Capability.TEXT_GENERATE,
+    resolver: TextBindingResolver = ModelBindingResolver(session)
+    binding, text_model = await resolver.resolve_text(
+        workspace_id=project.workspace_id, project_id=project.id, slot=ModelSlot.PLANNING_SCRIPT,
     )
-    registered = registry.get(resolved.model_id)
-    capabilities = registered.manifest.metadata.get("text_capabilities", {})
-    if (registered.adapter is None or not isinstance(capabilities, dict)
+    metadata = binding.metadata
+    capabilities = metadata.get("text_capabilities", {})
+    if (binding.provider_id is None or not isinstance(capabilities, dict)
             or capabilities.get("tool_calling") is not True
             or capabilities.get("tool_results") is not True):
         raise ValidationAppError(
@@ -279,21 +278,21 @@ async def resolve_agent_text_model(
             details={"code": "DIRECTOR_AGENT_TOOLS_UNAVAILABLE"},
         )
     resolution: dict[str, object] = {
-        "model_id": resolved.model_id, "slot": str(ModelSlot.PLANNING_SCRIPT),
-        "profile_id": str(resolved.profile_id) if resolved.profile_id else None,
-        "profile_version": resolved.profile_version,
-        "manifest_version": registered.manifest.manifest_version,
-        "gateway_reference": registered.manifest.metadata.get("gateway_reference", {}),
-        "connection_revision_id": registered.manifest.metadata.get("connection_revision_id"),
-        "credential_revision_id": registered.manifest.metadata.get("credential_revision_id"),
+        "model_id": binding.model_id, "slot": str(ModelSlot.PLANNING_SCRIPT),
+        "profile_id": str(binding.profile_id) if binding.profile_id else None,
+        "profile_version": binding.profile_version,
+        "manifest_version": binding.manifest_version,
+        "gateway_reference": metadata.get("gateway_reference", {}),
+        "connection_revision_id": metadata.get("connection_revision_id"),
+        "credential_revision_id": metadata.get("credential_revision_id"),
         "text_capabilities": dict(capabilities),
-        **({"text_context_budget": registered.manifest.metadata["text_context_budget"]}
-           if "text_context_budget" in registered.manifest.metadata else {}),
-        "native_options": dict(resolved.native_options),
+        **({"text_context_budget": metadata["text_context_budget"]}
+           if "text_context_budget" in metadata else {}),
+        "native_options": dict(binding.native_options),
     }
     return ResolvedAgentTextModel(
-        model_id=resolved.model_id, resolution=resolution,
-        text_model=CapabilityTextModel(registry), native_options=dict(resolved.native_options),
+        model_id=binding.model_id, resolution=resolution,
+        text_model=text_model, native_options=dict(binding.native_options),
     )
 
 

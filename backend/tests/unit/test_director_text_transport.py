@@ -18,7 +18,7 @@ from app.assets.models import Episode, Scene, Shot
 from app.config import Settings
 from app.director.invocation_models import DirectorInvocation
 from app.director.suggestion import ShotDirectorSuggestionRequest, ShotDirectorSuggestionService
-from app.director.text_model import CapabilityTextModel
+from app.director.text_admission import resolve_agent_text_model
 from app.director.text_transport import DirectorTextRuntimeAdapter
 from app.director.turn_models import DirectorTurn
 from app.execution.models import Artifact, NodeRun
@@ -27,12 +27,15 @@ from app.providers.contracts.text import TextGenerateRequest, TextMessage
 from app.providers.litellm_adapter import LiteLLMModelAdapter
 from app.providers.litellm_gateway.model_catalog import litellm_logical_manifest
 from app.providers.model_profiles.orm import ProductionModelProfile
+from app.providers.model_profiles.resolver import ModelBindingResolver
 from app.providers.model_profiles.slots import ModelSlot
 from app.providers.registry import ModelRegistry
+from app.providers.text_model import CapabilityTextModel
 from app.shared.base import Base
 from app.shared.errors import ConflictError, ValidationAppError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from tests.fixtures.director_text import text_adapter
 
 Handler = Callable[[httpx.Request], Awaitable[httpx.Response]]
 MODEL_ID = "litellm/controlled-storyboard"
@@ -48,7 +51,7 @@ async def test_text_model_port_runs_without_business_session_and_preserves_unkno
         assert json.loads(request.content)["model"] == "controlled-storyboard"
         raise httpx.ReadTimeout("Response lost after sending", request=request)
 
-    port = CapabilityTextModel(_registry(handler))
+    port = CapabilityTextModel(_registry(handler), model_id=MODEL_ID)
     result = await port.generate(
         request=TextGenerateRequest(
             messages=[TextMessage(role="user", content="Return a structured suggestion")]
@@ -60,6 +63,138 @@ async def test_text_model_port_runs_without_business_session_and_preserves_unkno
     )
     assert result.status == GenerationStatus.SUBMIT_UNKNOWN
     assert len(calls) == 1
+
+
+async def test_resolved_text_binding_carries_only_selected_facts_and_cannot_switch_models(
+    session: AsyncSession,
+) -> None:
+    _user, project, _scene, _shot, _second = await _seed(session)
+    calls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(request.content)["model"])
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "Bound output"}}],
+        })
+
+    registry = _registry(handler)
+    selected = registry.get(MODEL_ID)
+    connection, credential = str(uuid4()), str(uuid4())
+    selected.manifest.metadata.update(
+        connection_revision_id=connection, credential_revision_id=credential,
+        private_fixture="not-a-binding-fact",
+    )
+    sibling = litellm_logical_manifest("other-model")
+    registry.register(sibling, LiteLLMModelAdapter(
+        sibling, settings=Settings(
+            litellm_gateway_url="https://gateway.invalid", litellm_api_key="fixture",
+        ), transport=httpx.MockTransport(handler),
+    ))
+    facts, port = await ModelBindingResolver(session, registry=registry).resolve_text(
+        workspace_id=project.workspace_id, project_id=project.id,
+        slot=ModelSlot.PLANNING_STORYBOARD,
+    )
+    assert facts.model_id == MODEL_ID
+    assert facts.profile_id is not None and facts.profile_version == 7
+    assert facts.metadata["connection_revision_id"] == connection
+    assert facts.metadata["credential_revision_id"] == credential
+    assert "private_fixture" not in facts.metadata
+    request = TextGenerateRequest(messages=[TextMessage(role="user", content="Bound input")])
+    context = ExecutionContext(trace_id="t", operation_id="op", idempotency_key="op")
+
+    with pytest.raises(ValidationAppError) as refused:
+        await port.generate(request=request, model_id=sibling.id, context=context)
+    assert refused.value.details == {
+        "code": "DIRECTOR_AGENT_MODEL_STALE", "generation_submitted": False,
+    }
+    assert calls == []
+    result = await port.generate(request=request, model_id=facts.model_id, context=context)
+    assert result.status == GenerationStatus.SUCCEEDED
+    assert calls == ["controlled-storyboard"]
+
+
+async def test_agent_binding_uses_the_same_projection_and_requires_the_tools_contract(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _user, project, *_ = await _seed(session)
+    calls = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        raise AssertionError("Resolving an Agent model never dispatches")
+
+    registry = _registry(handler)
+    selected = registry.get(MODEL_ID)
+    ids = {"connection_revision_id": str(uuid4()), "credential_revision_id": str(uuid4())}
+    selected.manifest.metadata.update(
+        ids, text_capabilities={"tool_calling": True, "tool_results": True},
+    )
+    profile = await session.scalar(select(ProductionModelProfile).where(
+        ProductionModelProfile.project_id == project.id,
+    ))
+    assert profile is not None
+    profile.bindings = {
+        **profile.bindings,
+        str(ModelSlot.PLANNING_SCRIPT): profile.bindings[str(ModelSlot.PLANNING_STORYBOARD)],
+    }
+    await session.flush()
+
+    async def use_fixture(actual_session: AsyncSession, *, workspace_id, base_registry):
+        assert actual_session is session and workspace_id == project.workspace_id
+        return registry
+
+    monkeypatch.setattr(
+        "app.providers.litellm_gateway.workspace_registry.workspace_model_registry", use_fixture,
+    )
+    admitted = await resolve_agent_text_model(session, project=project)
+    assert admitted.model_id == MODEL_ID
+    assert admitted.resolution["profile_id"] == str(profile.id)
+    assert admitted.resolution["profile_version"] == 7
+    assert {key: admitted.resolution[key] for key in ids} == ids
+    assert admitted.resolution["text_capabilities"] == {"tool_calling": True, "tool_results": True}
+
+    selected.manifest.metadata["text_capabilities"]["tool_results"] = False
+    with pytest.raises(ValidationAppError) as refused:
+        await resolve_agent_text_model(session, project=project)
+    assert refused.value.details["code"] == "DIRECTOR_AGENT_TOOLS_UNAVAILABLE"
+    assert admitted.resolution["text_capabilities"]["tool_results"] is True
+    assert calls == []
+
+
+@pytest.mark.parametrize("changed", ["connection_revision_id", "credential_revision_id"])
+async def test_structured_send_rereads_binding_under_source_fence(
+    session: AsyncSession, changed: str,
+) -> None:
+    user, project, scene, shot, _second = await _seed(session)
+    calls: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        raise AssertionError("Changed source binding must not send any requests")
+
+    original, rotated = _registry(handler), _registry(handler)
+    identity = {"connection_revision_id": str(uuid4()), "credential_revision_id": str(uuid4())}
+    original.get(MODEL_ID).manifest.metadata.update(identity)
+    rotated.get(MODEL_ID).manifest.metadata.update({**identity, changed: str(uuid4())})
+    choices = iter([original, rotated])
+
+    def resolver_factory(actual_session: AsyncSession) -> ModelBindingResolver:
+        assert actual_session is session
+        return ModelBindingResolver(actual_session, registry=next(choices))
+
+    service = ShotDirectorSuggestionService(
+        session, text_transport=DirectorTextRuntimeAdapter(
+            session, model_resolver_factory=resolver_factory,
+        ),
+    )
+    with pytest.raises(ValidationAppError) as refused:
+        await service.suggest(
+            project_id=project.id,
+            actor=user, request=_request(scene, shot, key="shot-turn:changed-binding"),
+        )
+    assert refused.value.details["code"] == "SOURCE_USE_TEXT_BINDING_CHANGED"
+    assert calls == []
+    assert await session.scalar(select(func.count()).select_from(DirectorInvocation)) == 0
 
 
 async def _seed(
@@ -239,7 +374,7 @@ async def test_structured_window_preflight_counts_each_actual_request_before_sub
     registry = _registry(handler)
     registry.get(MODEL_ID).manifest.metadata["text_context_budget"] = budget.model_dump(mode="json")
     service = ShotDirectorSuggestionService(
-        session, text_transport=DirectorTextRuntimeAdapter(session, registry=registry),
+        session, text_transport=text_adapter(session, registry=registry),
     )
     request = _request(scene, shot, key="strict-structured")
     if failure_code:
@@ -309,7 +444,7 @@ async def test_missing_checkpoint_rejects_before_text_call_or_turn_write(
             200, json={"choices": [{"message": {"content": json.dumps(_valid_candidate(request))}}]}
         )
 
-    transport = DirectorTextRuntimeAdapter(session, registry=_registry(handler))
+    transport = text_adapter(session, registry=_registry(handler))
     with pytest.raises(ConflictError) as exc:
         await ShotDirectorSuggestionService(session, text_transport=transport).suggest(
             project_id=project.id,
@@ -356,7 +491,7 @@ async def test_same_model_uses_distinct_shot_context_and_persists_exact_evidence
             },
         )
 
-    text_transport = DirectorTextRuntimeAdapter(session, registry=_registry(handler))
+    text_transport = text_adapter(session, registry=_registry(handler))
     service = ShotDirectorSuggestionService(session, text_transport=text_transport)
     first = await service.suggest(
         project_id=project.id,
@@ -423,7 +558,7 @@ async def test_proxy_response_alias_is_not_reported_as_actual_model_when_header_
         })
 
     service = ShotDirectorSuggestionService(
-        session, text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        session, text_transport=text_adapter(session, registry=_registry(handler)),
     )
     request = _request(scene, shot, key="missing-upstream-header")
     first = await service.suggest(project_id=project.id, actor=user, request=request)
@@ -458,7 +593,7 @@ async def test_request_key_replays_stored_result_without_second_model_call(
 
     service = ShotDirectorSuggestionService(
         session,
-        text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        text_transport=text_adapter(session, registry=_registry(handler)),
     )
     request = _request(scene, shot, key="shot-turn:idempotent")
     first = await service.suggest(project_id=project.id, actor=user, request=request)
@@ -497,7 +632,7 @@ async def test_completed_invocation_recovers_interrupted_turn_without_second_mod
 
     service = ShotDirectorSuggestionService(
         session,
-        text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        text_transport=text_adapter(session, registry=_registry(handler)),
     )
     request = _request(scene, shot, key="shot-turn:journal-recovery")
     first = await service.suggest(project_id=project.id, actor=user, request=request)
@@ -557,7 +692,7 @@ async def test_schema_repair_is_same_model_and_bounded_to_one_attempt(
 
     result = await ShotDirectorSuggestionService(
         session,
-        text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        text_transport=text_adapter(session, registry=_registry(handler)),
     ).suggest(
         project_id=project.id,
         actor=user,
@@ -610,7 +745,7 @@ async def test_second_invalid_or_forbidden_output_fails_without_rule_fallback(
     with pytest.raises(ValidationAppError) as raised:
         await ShotDirectorSuggestionService(
             session,
-            text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+            text_transport=text_adapter(session, registry=_registry(handler)),
         ).suggest(
             project_id=project.id,
             actor=user,
@@ -640,7 +775,7 @@ async def test_unconfigured_model_fails_explicitly_and_records_failed_turn(
     with pytest.raises(ValidationAppError) as raised:
         await ShotDirectorSuggestionService(
             session,
-            text_transport=DirectorTextRuntimeAdapter(
+            text_transport=text_adapter(
                 session, registry=_registry(must_not_call, configured=False)
             ),
         ).suggest(
@@ -674,7 +809,7 @@ async def test_reusing_request_key_for_changed_context_fails_closed(
 
     service = ShotDirectorSuggestionService(
         session,
-        text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        text_transport=text_adapter(session, registry=_registry(handler)),
     )
     key = "shot-turn:reused"
     await service.suggest(
@@ -719,7 +854,7 @@ async def test_shot_changed_in_another_transaction_marks_late_result_stale(tmp_p
         with pytest.raises(ConflictError) as raised:
             await ShotDirectorSuggestionService(
                 session,
-                text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+                text_transport=text_adapter(session, registry=_registry(handler)),
             ).suggest(
                 project_id=project.id,
                 actor=user,
@@ -756,7 +891,7 @@ async def test_rejected_context_new_request_key_never_calls_text_provider(sessio
             },
         )
 
-    bridge = DirectorTextRuntimeAdapter(session, registry=_registry(handler))
+    bridge = text_adapter(session, registry=_registry(handler))
     service = ShotDirectorSuggestionService(session, text_transport=bridge)
     result = await service.suggest(
         project_id=project.id,
@@ -802,7 +937,7 @@ async def test_prepared_text_without_invocation_requires_explicit_rebuild(sessio
         )
 
     service = ShotDirectorSuggestionService(
-        session, text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler))
+        session, text_transport=text_adapter(session, registry=_registry(handler))
     )
     request = _request(scene, shot, key="prepared-historical-text")
     first = await service.suggest(project_id=project.id, actor=user, request=request)
@@ -841,7 +976,7 @@ async def test_transport_attempt_evidence_is_durable_and_separate_from_schema_re
         )
 
     service = ShotDirectorSuggestionService(
-        session, text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler))
+        session, text_transport=text_adapter(session, registry=_registry(handler))
     )
     request = _request(scene, shot, key="transport-evidence:" + outcome)
     if outcome == "success_after_retry":
@@ -894,7 +1029,7 @@ async def test_unknown_schema_repair_keeps_exact_invocation_and_never_replays(se
         raise httpx.ReadTimeout("synthetic repair response loss", request=request)
 
     service = ShotDirectorSuggestionService(
-        session, text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler))
+        session, text_transport=text_adapter(session, registry=_registry(handler))
     )
     request = _request(scene, shot, key="schema-repair:unknown")
     with pytest.raises(ValidationAppError) as unknown:
@@ -928,7 +1063,7 @@ async def test_cancelled_structured_network_call_keeps_durable_unknown_identity(
         raise asyncio.CancelledError
 
     service = ShotDirectorSuggestionService(
-        session, text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        session, text_transport=text_adapter(session, registry=_registry(handler)),
     )
     request = _request(scene, shot, key="structured-cancelled-network")
     with pytest.raises(asyncio.CancelledError):
@@ -981,7 +1116,7 @@ async def test_egress_policy_refusal_sends_zero_requests(session: AsyncSession, 
         allowed_purposes=["director_text"] if mode == "allowlisted" else [],
     )
     service = ShotDirectorSuggestionService(
-        session, text_transport=DirectorTextRuntimeAdapter(session, registry=_registry(handler)),
+        session, text_transport=text_adapter(session, registry=_registry(handler)),
     )
     with pytest.raises(ValidationAppError) as refused:
         await service.suggest(
