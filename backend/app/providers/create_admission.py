@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from uuid import UUID
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +18,7 @@ from app.providers.catalog_publication import (
     lock_catalog_publication,
 )
 from app.providers.execution_identity import ExecutionIdentitySnapshot
+from app.providers.model_resolution import ExecutionModelResolution
 from app.providers.models import (
     ProviderConnection,
     ProviderConnectionRevision,
@@ -30,25 +33,62 @@ async def require_frozen_create_admission(
     identity: ExecutionIdentitySnapshot,
 ) -> None:
     """This is a Create gate only. Historical resume must not call it."""
+    await _require_create_admission(
+        session, binding_id=identity.provider_model_binding_id,
+        connection_id=identity.connection_id,
+        connection_revision_id=identity.connection_revision_id,
+        credential_revision_id=identity.credential_revision_id,
+        catalog_entry_id=identity.catalog_entry_id,
+        manifest_hash=identity.manifest_hash, invoke_model_value=identity.invoke_model_value,
+        hold_for_submission=True,
+    )
+
+
+async def require_resolved_create_qualification(
+    session: AsyncSession, model: ExecutionModelResolution,
+) -> None:
+    """Read current Create facts for a preview; only a Worker can admit submission."""
+    if (
+        model.status != "RESOLVED"
+        or model.provider_model_binding_id is None or model.provider_connection_id is None
+        or model.provider_connection_revision_id is None or model.catalog_entry_id is None
+        or not model.manifest_hash or not model.invoke_model_value
+    ):
+        raise ValidationAppError(
+            "所选模型不能用于本次制作预览。",
+            details={"code": model.reason or "MODEL_BINDING_UNAVAILABLE"},
+        )
+    await _require_create_admission(
+        session, binding_id=model.provider_model_binding_id,
+        connection_id=model.provider_connection_id,
+        connection_revision_id=model.provider_connection_revision_id,
+        credential_revision_id=model.credential_revision_id,
+        catalog_entry_id=model.catalog_entry_id,
+        manifest_hash=model.manifest_hash, invoke_model_value=model.invoke_model_value,
+        hold_for_submission=False,
+    )
+
+
+async def _require_create_admission(
+    session: AsyncSession, *, binding_id: UUID, connection_id: UUID,
+    connection_revision_id: UUID, credential_revision_id: UUID | None, catalog_entry_id: UUID,
+    manifest_hash: str, invoke_model_value: str, hold_for_submission: bool,
+) -> None:
     require_new_work()
-    await lock_catalog_publication(session, shared=True)
+    if hold_for_submission:
+        await lock_catalog_publication(session, shared=True)
     # The compiler may already have loaded these rows. Reload and hold their
     # current permission through the durable submission marker commit.
-    connection = await session.scalar(
-        select(ProviderConnection)
-        .where(ProviderConnection.id == identity.connection_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    binding = await session.scalar(
-        select(ProviderModelBinding)
-        .where(ProviderModelBinding.id == identity.provider_model_binding_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    connection_query = select(ProviderConnection).where(ProviderConnection.id == connection_id)
+    binding_query = select(ProviderModelBinding).where(ProviderModelBinding.id == binding_id)
+    if hold_for_submission:
+        connection_query = connection_query.with_for_update()
+        binding_query = binding_query.with_for_update()
+    connection = await session.scalar(connection_query.execution_options(populate_existing=True))
+    binding = await session.scalar(binding_query.execution_options(populate_existing=True))
     entry = await session.scalar(
         select(ModelCatalogEntry)
-        .where(ModelCatalogEntry.id == identity.catalog_entry_id)
+        .where(ModelCatalogEntry.id == catalog_entry_id)
         .execution_options(populate_existing=True)
     )
     if connection is None or binding is None or entry is None:
@@ -84,9 +124,9 @@ async def require_frozen_create_admission(
         .limit(1)
     )
     if current_revision is None or (
-        current_revision.id != identity.connection_revision_id
-        or current_revision.credential_revision_id != identity.credential_revision_id
-        or connection.credential_id != identity.credential_revision_id
+        current_revision.id != connection_revision_id
+        or current_revision.credential_revision_id != credential_revision_id
+        or connection.credential_id != credential_revision_id
         or current_revision.provider_type != connection.provider_type
         or current_revision.protocol_profile != connection.protocol_profile
         or current_revision.base_url != connection.base_url
@@ -98,8 +138,8 @@ async def require_frozen_create_admission(
         binding.connection_id != connection.id
         or binding.workspace_id != connection.workspace_id
         or binding.catalog_entry_id != entry.id
-        or binding.invoke_model_value != identity.invoke_model_value
-        or entry.contract_manifest_hash != identity.manifest_hash
+        or binding.invoke_model_value != invoke_model_value
+        or entry.contract_manifest_hash != manifest_hash
         or not binding.documented
         or not binding.contract_tested
         or not binding.account_verified
@@ -110,9 +150,9 @@ async def require_frozen_create_admission(
     visible = await session.scalar(
         select(ProviderModelAvailability).where(
             ProviderModelAvailability.workspace_id == connection.workspace_id,
-            ProviderModelAvailability.connection_id == identity.connection_id,
-            ProviderModelAvailability.connection_revision_id == identity.connection_revision_id,
-            ProviderModelAvailability.credential_revision_id == identity.credential_revision_id,
+            ProviderModelAvailability.connection_id == connection_id,
+            ProviderModelAvailability.connection_revision_id == connection_revision_id,
+            ProviderModelAvailability.credential_revision_id == credential_revision_id,
             ProviderModelAvailability.remote_model_id == binding.model_id,
             ProviderModelAvailability.effective_status == "visible",
         )
@@ -124,9 +164,9 @@ async def require_frozen_create_admission(
     )
     if evidence is None or (
         evidence.workspace_id != connection.workspace_id
-        or evidence.connection_id != identity.connection_id
-        or evidence.connection_revision_id != identity.connection_revision_id
-        or evidence.credential_revision_id != identity.credential_revision_id
+        or evidence.connection_id != connection_id
+        or evidence.connection_revision_id != connection_revision_id
+        or evidence.credential_revision_id != credential_revision_id
         or evidence.remote_model_id != binding.model_id
         or evidence.status != "visible"
         or binding.model_id not in (evidence.listed_model_ids_json or [])

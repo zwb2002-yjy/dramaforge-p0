@@ -68,6 +68,12 @@ from app.director.delivered_film import (
 )
 from app.director.film_character_impact import FilmCharacterImpactReader
 from app.director.film_expressions import freeze_film_expressions, require_film_expression_sources
+from app.director.film_model_choice import (
+    FilmModelChoice,
+    film_model_revision,
+    require_only_selected_model_facts,
+    require_unstarted_model_choice,
+)
 from app.director.film_revision import (
     FilmRevisionBase,
     FilmRevisionDiff,
@@ -222,7 +228,7 @@ class MasterRunFilmCandidate:
         if revision is not None:
             base = await self._catalog.revision_film_base(turn, revision.base)
             return await self._revise_complete_film(
-                run, turn, base, revision, max_provider_calls=max_provider_calls,
+                run, turn.id, base, revision, max_provider_calls=max_provider_calls,
                 source_basis=source_basis,
             )
         assert film is not None
@@ -234,12 +240,13 @@ class MasterRunFilmCandidate:
     async def _revise_complete_film(
         self,
         run: DirectorMasterRun,
-        turn: DirectorTurn,
+        turn_id: UUID | None,
         base: DirectorMasterRunPlan,
         revision: FilmRevisionInput,
         *,
         max_provider_calls: int | None,
         source_basis: AgentSourceBasis,
+        model_choice_flow_key: str | None = None,
     ) -> tuple[DirectorMasterRunPlan, UUID]:
         delivered = (
             await self._catalog.delivered_origin(run) if revision.base.kind == "delivered" else None
@@ -257,6 +264,8 @@ class MasterRunFilmCandidate:
         ):
             original = original.model_copy(update={"story_updates": [], "story_additions": []})
         film, changes, affected, preserved = revise_film_plan(original, revision)
+        if model_choice_flow_key is not None:
+            await require_unstarted_model_choice(self._session, run=run, affected=affected)
         limit = cast(dict[str, int], base.plan_data["limits"])["max_provider_calls"]
         prior_new_calls = cast(int, base.plan_data["new_provider_calls"])
         character_impacts = (
@@ -268,6 +277,7 @@ class MasterRunFilmCandidate:
         )
         diff = FilmRevisionDiff(
             base=revision.base, changes=changes, affected_generation_keys=affected,
+            model_choice_flow_key=model_choice_flow_key,
             character_version_impacts=character_impacts,
             preserved_episode_numbers=preserved, provider_calls=FilmRevisionProviderCalls(
                 before_total=limit, before_new=prior_new_calls, after_total=0, after_new=0,
@@ -275,7 +285,8 @@ class MasterRunFilmCandidate:
         )
         total_cap = revision.max_total_provider_calls
         return await self._complete_film_candidate(
-            run, film, turn_id=turn.id, source_basis=source_basis, revision_diff=diff,
+            run, film, turn_id=turn_id, source_basis=source_basis, revision_diff=diff,
+            model_choice_base=base if model_choice_flow_key is not None else None,
             max_provider_calls=(
                 (0 if delivered is not None else prior_new_calls)
                 if max_provider_calls is None else max_provider_calls
@@ -289,6 +300,35 @@ class MasterRunFilmCandidate:
         self, *, run_id: UUID, expected_run_revision: int, film: CompleteFilmPlanInput,
         base: FilmRevisionBase | None = None,
     ) -> DirectorMasterRunPlan:
+        run, _ = await self._lock_manual_film_base(run_id, expected_run_revision, base)
+        plan, _ = await self._complete_film_candidate(
+            run, film, source_basis=await self._manual_film_origin(run),
+        )
+        return plan
+
+    async def propose_model_choice(
+        self, *, run_id: UUID, expected_run_revision: int, base: FilmRevisionBase,
+        model_choice: FilmModelChoice,
+    ) -> DirectorMasterRunPlan:
+        run, prior = await self._lock_manual_film_base(run_id, expected_run_revision, base)
+        if not can_revise_film_plan(run) or prior is None or run.archived_at is not None:
+            raise state_conflict("MASTER_RUN_STATE_CONFLICT", "只能在确认前或暂停制作后更换本次模型。")
+        if base.kind == "accepted":
+            await self.require_revisable_film_plan(prior)
+        if delivered_film_input(prior.plan_data) is not None:
+            raise ValidationAppError("已交付作品请使用版本改稿，不替换原生成模型。")
+        plan, _ = await self._revise_complete_film(
+            run, None, prior, film_model_revision(prior, base, model_choice),
+            max_provider_calls=None, source_basis=await self._manual_film_origin(run),
+            model_choice_flow_key=film_media_key(
+                model_choice.episode_number, model_choice.generation_key,
+            ),
+        )
+        return plan
+
+    async def _lock_manual_film_base(
+        self, run_id: UUID, expected_run_revision: int, base: FilmRevisionBase | None,
+    ) -> tuple[DirectorMasterRun, DirectorMasterRunPlan | None]:
         run = await lock_master_run(self._session, project_id=self._project.id, run_id=run_id)
         if run.actor_id != self._actor.id:
             raise ConflictError("仅当前目标的所有者可以提交制作计划")
@@ -308,10 +348,7 @@ class MasterRunFilmCandidate:
             matches = base == film_revision_ref(run, prior, kind) and film_plan_intact(prior)
         if not matches:
             raise state_conflict("MASTER_RUN_PLAN_STALE", "原成片方案已变化，请重新读取。")
-        plan, _ = await self._complete_film_candidate(
-            run, film, source_basis=await self._manual_film_origin(run),
-        )
-        return plan
+        return run, prior
 
     async def _manual_film_origin(self, run: DirectorMasterRun) -> AgentSourceBasis:
         origin = await self._session.scalar(select(DirectorTurn).where(
@@ -378,6 +415,7 @@ class MasterRunFilmCandidate:
         max_provider_calls: int | None = None,
         source_basis: AgentSourceBasis,
         revision_diff: FilmRevisionDiff | None = None,
+        model_choice_base: DirectorMasterRunPlan | None = None,
         max_total_provider_calls: int | None = None,
     ) -> tuple[DirectorMasterRunPlan, UUID]:
         if run.actor_id != self._actor.id:
@@ -608,12 +646,17 @@ class MasterRunFilmCandidate:
                 "本次修订超出原方案或本次声明的累计生成次数，请核对新增操作。",
                 details={"code": "FLOW_PRODUCTION_LIMIT", "required": total_calls},
             )
+        qualify_choice = revision_diff.model_choice_flow_key if revision_diff is not None else None
         timelines, generation_facts = await self._film_scope.freeze(
             run, film, carried, generation_facts, sources=sources, story_before=story_before,
             delivered_media={number: proof.bindings for number, proof in media_proofs.items()},
             retained_deliveries=retained_deliveries,
-            delivered=delivered,
+            delivered=delivered, qualify_model_choice=qualify_choice,
         )
+        if model_choice_base is not None and qualify_choice is not None:
+            require_only_selected_model_facts(
+                model_choice_base, selected=qualify_choice, after=generation_facts,
+            )
         render_sources = await self._film_scope.freeze_render_sources(run, film, carried, sources)
         flows, dependencies = complete_film_workflows(
             self._project.id, film, retained_episodes=frozenset(retained_deliveries),

@@ -21,6 +21,7 @@ from app.director.complete_film_plan import (
     CompleteFilmPreview,
     FilmStepKey,
 )
+from app.director.film_model_choice import FilmModelChoice
 from app.director.film_revision import FilmRevisionBase, FilmRevisionDiff
 from app.director.promo_review import PromoCultureReviewRead
 from app.director.workflows.workflow_read_models import (
@@ -107,6 +108,14 @@ class CompleteFilmPlanRequest(BaseModel):
     expected_run_revision: int = Field(strict=True, ge=1)
     film: CompleteFilmPlanInput
     base: FilmRevisionBase | None = None
+
+
+class CompleteFilmModelChoiceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_run_revision: int = Field(strict=True, ge=1)
+    base: FilmRevisionBase
+    model_choice: FilmModelChoice
 
 
 class CompleteFilmRetryRequest(CompleteFilmRetryTarget):

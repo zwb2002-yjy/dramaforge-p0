@@ -14,6 +14,7 @@ import {
 } from "./api";
 import { BusinessFlowPanel } from "./BusinessFlowPanel";
 import { CompleteFilmPlanCard } from "./CompleteFilmPlanCard";
+import { FilmModelChoices, FilmModelChoiceSummary } from "./FilmModelChoices";
 import { FilmPlanRevision, FilmRevisionImpact, OriginalFilmPlan } from "./FilmPlanRevision";
 import { filmStepNames, filmStepWaitReasons } from "./completeFilmLabels";
 import { agentErrorMessage } from "./agentPanelLabels";
@@ -401,7 +402,9 @@ function GoalDetail({
         queryKey: queryKeys.director.goals(projectId),
       }),
   });
-  const busy = unread || decide.isPending || control.isPending || retryStep.isPending;
+  const [modelChoicePending, setModelChoicePending] = useState(false);
+  const busy =
+    unread || decide.isPending || control.isPending || retryStep.isPending || modelChoicePending;
   const planStale =
     Boolean(plan?.complete_film?.input_stale_reasons?.length) ||
     Boolean(plan?.decision_status === "pending" && !planBasisMatches(plan, goal)) ||
@@ -571,6 +574,7 @@ function GoalDetail({
           无法读取计划 <Button onClick={() => void refreshPlan()}>重新读取</Button>
         </p>
       )}
+      {plan?.film_revision && <FilmModelChoiceSummary plan={plan} />}
       {plan?.film_revision && (
         <FilmPlanRevision
           key={plan.id}
@@ -606,6 +610,29 @@ function GoalDetail({
           }
         />
       )}
+      {plan?.complete_film &&
+        !plan.delivered_film_base &&
+        !goal.archived_at &&
+        !plans.isError &&
+        !planStale &&
+        plan.master_run_id === goal.id &&
+        goal.unresolved_external_count === 0 &&
+        ((goal.status === "planning" &&
+          !goal.current_plan_id &&
+          plan.decision_status === "pending") ||
+          (goal.status === "paused" &&
+            (plan.decision_status === "pending" ||
+              (plan.id === goal.current_plan_id && plan.decision_status === "accepted")))) && (
+          <FilmModelChoices
+            key={plan.id + ":" + goal.revision}
+            projectId={projectId}
+            goal={goal}
+            plan={plan}
+            disabled={busy}
+            onBusy={setModelChoicePending}
+            onPreview={() => refreshPlan({ cancelRefetch: false, throwOnError: true })}
+          />
+        )}
       {plan && canDecidePlan && (
         <div aria-label={replacement ? "计划变更" : "完整制作方案决定"}>
           {replacement && (
@@ -711,6 +738,7 @@ function GoalDetail({
               <p>
                 {filmPreview.title} · v{decision.plan.revision}
               </p>
+              <FilmModelChoiceSummary plan={decision.plan} />
               <FilmCharacterImpact
                 impacts={decision.plan.film_revision?.character_version_impacts ?? []}
               />

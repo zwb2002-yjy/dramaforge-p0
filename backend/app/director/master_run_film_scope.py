@@ -87,6 +87,7 @@ class MasterRunFilmScope:
         delivered_media: dict[int, dict[str, DeliveredMediaBinding]] | None = None,
         retained_deliveries: dict[int, DeliveredEpisodeEvidence] | None = None,
         delivered: DeliveredFilmEvidence | None = None,
+        qualify_model_choice: str | None = None,
     ) -> tuple[dict[str, object], dict[str, object]]:
         numbers = {episode.episode_number for episode in film.episodes}
         if self._project.work_type == "serial_comic":
@@ -220,6 +221,7 @@ class MasterRunFilmScope:
                         story_updates=tuple(film.story_updates),
                         story_additions=tuple(film.story_additions),
                         production=self._film_production,
+                        require_create_qualification=key == qualify_model_choice,
                     )
             for (identity, stage), command in identities.items():
                 frame = identities.get((identity, "image_keyframe"))
@@ -232,6 +234,8 @@ class MasterRunFilmScope:
                     or command.first_frame.generation_key != frame.key
                 ):
                     raise ValidationAppError("同镜头的两阶段生成须绑定到明确的首帧来源。")
+        if qualify_model_choice is not None and qualify_model_choice not in new_generations:
+            raise ValidationAppError("改选必须重新核对尚未制作的生成项。")
         # Freeze the actual media destinations before acquiring the source declaration locks.
         if new_generations and sources.has_sources:
             for facts in new_generations.values():

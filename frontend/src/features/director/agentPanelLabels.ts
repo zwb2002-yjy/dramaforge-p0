@@ -1,4 +1,5 @@
 import { ApiError } from "../../lib/api";
+import { executionModelBlockerLabel } from "../../lib/modelResolutionLabels";
 import { isDirectorTargetChanged } from "./api";
 
 const toolNames: Record<string, string> = {
@@ -104,6 +105,10 @@ const errors: Record<string, string> = {
   MASTER_RUN_PLAN_STALE: "制作依据已更新，请按最新内容调整方案。",
   COMPLETE_FILM_INPUT_CHANGED: "作品或素材已更新，请重新查看方案。",
   COMPLETE_FILM_GENERATION_SLOT_OCCUPIED: "这个镜头正在制作，请查看制作进度。",
+  FILM_MODEL_CHOICE_EXISTING_EXECUTION: "有相关制作步骤已经开始或结果待核实，请先查看原任务。",
+  MODEL_VISIBILITY_NOT_VERIFIED: executionModelBlockerLabel("MODEL_VISIBILITY_NOT_VERIFIED"),
+  MODEL_CREATE_NOT_ALLOWED: executionModelBlockerLabel("MODEL_CREATE_NOT_ALLOWED"),
+  MODEL_CREATE_REVISION_CHANGED: executionModelBlockerLabel("MODEL_CREATE_REVISION_CHANGED"),
   DELIVERY_OUTPUT_SLOT_UNAVAILABLE: "这一集已有交付任务，请查看制作进度。",
   PLAN_CONFIRMATION_UNAVAILABLE: "方案已更新，请查看最新版本。",
   PLAN_APPLY_CHOICE_CONFLICT: "这个方案已经处理，请查看最新状态。",

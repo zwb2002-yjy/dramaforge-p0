@@ -386,6 +386,7 @@ class FilmRevisionDiff(_Frozen):
     affected_generation_keys: dict[str, list[str]]
     preserved_episode_numbers: list[int]
     provider_calls: FilmRevisionProviderCalls
+    model_choice_flow_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
     episode_impacts: list[FilmRevisionEpisodeImpact] | None = None
     character_version_impacts: tuple[FilmCharacterVersionImpact, ...] | None = Field(
         default=None, exclude_if=lambda value: not value,
@@ -579,8 +580,12 @@ def _generation_content(generation: CompleteFilmGenerationInput) -> str:
     return _json(generation.model_dump(mode="json"))
 
 
+def film_generation_hash(generation: CompleteFilmGenerationInput) -> str:
+    return _digest(_generation_content(generation))
+
+
 def _generation_section_hash(generations: Sequence[CompleteFilmGenerationInput]) -> str:
-    return _digest(_json([_digest(_generation_content(command)) for command in generations]))
+    return _digest(_json([film_generation_hash(command) for command in generations]))
 
 
 def _story_slots_for_generation(

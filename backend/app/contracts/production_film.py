@@ -385,6 +385,7 @@ class ProductionFilmPort(Protocol):
         actor_id: UUID,
         generation: CompleteFilmGenerationInput,
         known_shot_id: UUID | None,
+        require_create_qualification: bool = False,
     ) -> CompleteFilmGenerationFacts: ...
 
     async def preview_narration(

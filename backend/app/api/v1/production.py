@@ -35,6 +35,7 @@ from app.api.schemas.production import (
     BusinessStepRead,
     CapabilityCatalogBody,
     CapabilityCatalogItem,
+    CompleteFilmModelChoiceRequest,
     CompleteFilmPlanRequest,
     CompleteFilmRetryRequest,
     CompleteFilmRetryTarget,
@@ -1052,17 +1053,23 @@ async def read_plan(
 )
 async def propose_complete_film_plan(
     run_id: UUID,
-    body: CompleteFilmPlanRequest,
+    body: CompleteFilmPlanRequest | CompleteFilmModelChoiceRequest,
     service: MasterRunDep,
     session: SessionDep,
     _: CsrfDep,
 ) -> PlanRead:
-    plan = await service.propose_complete_film_for_run(
-        run_id=run_id,
-        expected_run_revision=body.expected_run_revision,
-        film=body.film,
-        base=body.base,
-    )
+    if isinstance(body, CompleteFilmModelChoiceRequest):
+        plan = await service.propose_model_choice(
+            run_id=run_id, expected_run_revision=body.expected_run_revision,
+            base=body.base, model_choice=body.model_choice,
+        )
+    else:
+        plan = await service.propose_complete_film_for_run(
+            run_id=run_id,
+            expected_run_revision=body.expected_run_revision,
+            film=body.film,
+            base=body.base,
+        )
     result = await _plan_read(plan, session, service)
     await session.commit()
     return result
