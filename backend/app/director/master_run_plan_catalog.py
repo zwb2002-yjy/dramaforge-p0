@@ -27,6 +27,7 @@ from app.contracts.production_film import (
     CompleteFilmGenerationPreview,
     ProductionFilmPort,
 )
+from app.director.agent_facts import GoalExecutionRead
 from app.director.agent_sources import (
     AgentSourceBasis,
     require_plan_sources,
@@ -85,6 +86,7 @@ from app.director.film_revision import (
     FilmRevisionBase,
     read_film_plan_section,
 )
+from app.director.film_timing_advice import FilmTimingAdvice, draft_voice_timing_repair
 from app.director.master_run_models import (
     DirectorMasterRun,
     DirectorMasterRunPlan,
@@ -445,6 +447,14 @@ class MasterRunPlanCatalog:
             DirectorTurn.thread_id == run.source_thread_id,
         ))
         return delivered_film_input(origin.intent_snapshot) if origin is not None else None
+
+    async def draft_voice_timing(
+        self, turn: DirectorTurn, read: GoalExecutionRead,
+    ) -> FilmTimingAdvice | None:
+        return await draft_voice_timing_repair(
+            self._session, project=self._project, turn=turn, read=read,
+            production=self._film_production, flows=self._flows, catalog=self,
+        )
 
     async def revision_film_base(
         self, turn: DirectorTurn, base: FilmRevisionBase, *, lock: bool = True,

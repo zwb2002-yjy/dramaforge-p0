@@ -21,8 +21,9 @@ from app.access.guard import select_access_scope
 from app.access.projects import ProjectService
 from app.api.v1.director import router as director_router
 from app.api.v1.production import router as production_router
-from app.assets.models import Asset, Episode, Scene, ScriptDocument, Shot
+from app.assets.models import Asset, AssetVersionReference, Episode, Scene, ScriptDocument, Shot
 from app.assets.script_import import import_script
+from app.assets.source_use import SourceUseService
 from app.config import get_settings
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_contracts import AgentRequest
@@ -232,8 +233,10 @@ async def _confirm_in_director(
         assert replayed.status_code == 200 and replayed.json() == accepted.json()
 
 
-async def _preview_timing_repair(session, *, project, actor, thread, run, plan, retained) -> None:
-    """A normal revise request locates the clip only from its actual failure and frozen plan."""
+async def _preview_timing_repair(
+    session, *, project, actor, thread, run, plan, retained, expect_draft,
+) -> None:
+    """A normal revision consumes the composed draft from its real current failure."""
     factory = async_sessionmaker(session.bind, expire_on_commit=False)
     service = DirectorAgentService(
         factory, actor_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
@@ -275,34 +278,24 @@ async def _preview_timing_repair(session, *, project, actor, thread, run, plan, 
             assert target == {
                 "clip_ordinal": 0, "generation_key": TAKES[0].key, "audio_kind": "shot_voice",
             }
-            scope = {
-                "episode_number": attempt["episode_number"], "clip_ordinal": target["clip_ordinal"],
-            }
-            base = next(
-                item for message in messages if message.role == "system"
-                and message.content.startswith("{")
-                for item in json.loads(message.content).get("recorded_facts", {}).get(
-                    "film_revision_bases", [],
-                )
-                if item["plan_id"] == data["current_plan_id"]
-            )
-            if "project_film_plan_section_get" not in results:
-                return call("project_film_plan_section_get", {
-                    "base": base, "section": "clips", **scope,
-                })
-            section = results["project_film_plan_section_get"]
-            assert section["ok"], section
-            [item] = section["data"]["items"]
-            clip = json.loads(item["fragment"])
-            assert clip["audio_source"]["generation_key"] == target["generation_key"]
-            clip["duration_seconds"] = blocker["voice_duration_mismatch"]["voice_duration_seconds"]
-            return call("project_delivery_plan_propose", {
-                "revision": {"base": base, "changes": [{
-                    "kind": "replace_clip", "expected_hash": item["item_hash"],
-                    "clip": clip, **scope,
-                }]},
-                "max_provider_calls": 0,
-            })
+            if not expect_draft:
+                assert "voice_timing_draft" not in attempt
+                return AgentModelResponse(text="原片段依据失效，不能给出延长方案。")
+            draft = attempt["voice_timing_draft"]
+            assert draft["requires_user_confirmation"] and draft["method_product"]["skill_ids"] == [
+                "review-film-evidence-v1", "plan-cut-delivery-v1",
+            ]
+            assert draft["method_product"]["tools"] == []
+            fields = {item["field"]: item["value"] for item in draft["method_product"]["outputs"]}
+            assert "已有对白 3 秒" in fields["review_observations"]
+            assert "保留原字幕" in fields["subtitle_plan"]
+            args = draft["proposal_arguments"]
+            assert args["max_provider_calls"] == 0
+            assert args["revision"]["base"]["plan_id"] == data["current_plan_id"]
+            [change] = args["revision"]["changes"]
+            assert (change["episode_number"], change["clip_ordinal"]) == (1, 0)
+            assert change["clip"]["audio_source"]["generation_key"] == target["generation_key"]
+            return call(draft["proposal_tool"], args)
 
     await session.refresh(run)
     old_id, old_hash, run_id, expected_revision = plan.id, plan.plan_hash, run.id, run.revision
@@ -318,10 +311,17 @@ async def _preview_timing_repair(session, *, project, actor, thread, run, plan, 
     assert created
     result = await service.execute_queued(accepted.turn_id, model=model, checkpointer=MemorySaver())
     assert result.status == "completed", (result.stop_reason, failures)
-    assert result.plan_id is not None
-    assert len(model.calls) == 3
+    assert len(model.calls) == 2
 
     async with factory() as db:
+        assert set(await db.scalars(select(NodeRun.id))) == prior_nodes
+        assert set(await db.scalars(select(ProviderOperation.id))) == prior_operations
+        if not expect_draft:
+            assert result.plan_id is None and result.proposal_ids == []
+            original = await db.get(DirectorMasterRunPlan, old_id)
+            assert original is not None and original.plan_hash == old_hash
+            return
+        assert result.plan_id is not None
         current = await db.get(DirectorMasterRun, run_id)
         revised = await db.get(DirectorMasterRunPlan, result.plan_id)
         original = await db.get(DirectorMasterRunPlan, old_id)
@@ -349,8 +349,6 @@ async def _preview_timing_repair(session, *, project, actor, thread, run, plan, 
         assert after["generations"] == before["generations"]
         carried = revised.plan_data["carried_receipts"]
         assert carried[film_episode_key(2)]["save_edit"] == retained
-        assert set(await db.scalars(select(NodeRun.id))) == prior_nodes
-        assert set(await db.scalars(select(ProviderOperation.id))) == prior_operations
         for take in TAKES:
             assert "adopt_media" in carried[film_media_key(1, take.key)]
 
@@ -379,9 +377,14 @@ def _verify_mixed_export(mp4: Path, srt: Path) -> None:
     assert max(abs(value) for value in samples[round(1.70 * RATE):round(1.91 * RATE)]) < 550
 
 
-@pytest.mark.parametrize("overlong", [False, True])
+@pytest.mark.parametrize(
+    ("overlong", "withdraw_picture"),
+    [(False, False), (True, False), (True, True)],
+    ids=["deliver", "fit-existing-dialogue", "do-not-fit-withdrawn-picture"],
+)
 async def test_ordinary_film_keeps_two_dialogue_speakers_and_independent_narration(
-    session: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, overlong: bool,
+    session: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    overlong: bool, withdraw_picture: bool,
 ) -> None:
     store = minio_store.InMemoryObjectStore()
     monkeypatch.setattr(minio_store, "_MEMORY_SINGLETON", store)
@@ -688,9 +691,20 @@ async def test_ordinary_film_keeps_two_dialogue_speakers_and_independent_narrati
         await advance(key)
     if overlong:
         saved = await flows.complete_film_receipts(instances[film_episode_key(2)].id)
+        if withdraw_picture:
+            picture = await session.get(AssetVersionReference, UUID(
+                characters[0]["asset_version_reference_id"],
+            ))
+            assert picture is not None
+            await SourceUseService(session, actor=actor, project=project).declare(
+                artifact_id=picture.artifact_id, state="revoked", allowed_uses=[],
+                statement="Do not extend a still whose original source is now withdrawn.",
+                request_key="withdraw-original-timing-still",
+            )
+            await session.commit()
         await _preview_timing_repair(
             session, project=project, actor=actor, thread=thread, run=run, plan=plan,
-            retained=saved["save_edit"],
+            retained=saved["save_edit"], expect_draft=not withdraw_picture,
         )
     assert requests == [take.key for take in reversed(TAKES)]
     public_network.assert_not_called()

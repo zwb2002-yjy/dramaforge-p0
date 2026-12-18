@@ -227,6 +227,9 @@ GoalFilmPlanReader = Callable[
 ExecutionDiagnosticsReader = Callable[
     [AsyncSession, ToolContext, ExecutionDiagnosticsInput], Awaitable[ExecutionDiagnosticsRead]
 ]
+GoalExecutionAdvisor = Callable[
+    [AsyncSession, ToolContext, GoalExecutionRead, PageFits], Awaitable[GoalExecutionRead]
+]
 FormalStoryReader = Callable[
     [AsyncSession, ToolContext, Project, tuple[StorySourceReadRef, ...]], Awaitable[None]
 ]
@@ -893,6 +896,7 @@ class ToolExecutor:
         formal_story_reader: FormalStoryReader | None = None,
         execution_diagnostics_reader: ExecutionDiagnosticsReader | None = None,
         goal_film_plan_reader: GoalFilmPlanReader | None = None,
+        goal_execution_advisor: GoalExecutionAdvisor | None = None,
         library_reader: Callable[
             [AsyncSession, ToolContext, LibraryRequest, str, PageFits], Awaitable[LibraryRead],
         ] | None = None,
@@ -908,6 +912,7 @@ class ToolExecutor:
         self._formal_story_reader = formal_story_reader
         self._execution_diagnostics_reader = execution_diagnostics_reader
         self._goal_film_plan_reader = goal_film_plan_reader
+        self._goal_execution_advisor = goal_execution_advisor
         self._library_reader = library_reader
 
     async def execute(
@@ -1188,7 +1193,7 @@ class ToolExecutor:
                 )
                 return goal.model_copy(update={"confirmed_objective": None})
             if isinstance(inputs, GoalExecutionInput):
-                return await read_goal_execution(
+                execution = await read_goal_execution(
                     session,
                     project_id=project.id,
                     actor_id=context.actor_id,
@@ -1198,6 +1203,13 @@ class ToolExecutor:
                     limit=inputs.limit,
                     offset=inputs.offset,
                 )
+                if (
+                    self._goal_execution_advisor is not None and context.goal_revision
+                    and not inputs.delivery_only and inputs.offset == 0
+                    and "project_delivery_plan_propose" in self._allowed_tools
+                ):
+                    return await self._goal_execution_advisor(session, context, execution, fits)
+                return execution
             if isinstance(inputs, ExecutionDiagnosticsInput):
                 if self._execution_diagnostics_reader is None:
                     raise _failure("ToolPermissionDenied", "Execution diagnostics are unavailable.")

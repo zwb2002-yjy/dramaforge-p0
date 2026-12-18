@@ -19,6 +19,7 @@ from app.contracts.production_facts import ProductionRunPort
 from app.contracts.production_film import (
     ProductionFilmPort,
 )
+from app.director.agent_facts import GoalExecutionRead
 from app.director.agent_sources import (
     AgentSourceBasis,
 )
@@ -36,6 +37,7 @@ from app.director.film_revision import (
     FilmRevisionBase,
     FilmRevisionInput,
 )
+from app.director.film_timing_advice import FilmTimingAdvice
 from app.director.master_run_control import CONTROL_OPERATIONS, MasterRunControl
 from app.director.master_run_film_candidate import MasterRunFilmCandidate
 from app.director.master_run_film_scope import MasterRunFilmScope
@@ -211,6 +213,11 @@ class MasterRunService:
         tuple[DeliveredFirstFrameBinding, ...],
     ]:
         return await self._catalog.delivered_revision_content(evidence, plan)
+
+    async def draft_voice_timing(
+        self, turn: DirectorTurn, read: GoalExecutionRead,
+    ) -> FilmTimingAdvice | None:
+        return await self._catalog.draft_voice_timing(turn, read)
 
     async def revision_film_base(
         self, turn: DirectorTurn, base: FilmRevisionBase, *, lock: bool = True,

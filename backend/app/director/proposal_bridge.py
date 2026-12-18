@@ -28,6 +28,7 @@ from app.contracts.production_facts import (
 )
 from app.contracts.production_film import ProductionFilmPort
 from app.director.agent_audit import AgentToolAudit
+from app.director.agent_facts import GoalExecutionRead
 from app.director.agent_harness import (
     AgentHalt,
     AgentLimits,
@@ -516,6 +517,28 @@ class ProposalBridge:
             )
             return result.model_copy(update={"delivered_first_frames": first_frames})
 
+        async def advise_goal_execution(
+            session: AsyncSession, scope: ToolContext, execution: GoalExecutionRead, fits: PageFits,
+        ) -> GoalExecutionRead:
+            nonlocal read_sources
+            turn = await self._sessions.turn(session, scope.turn_id, lock=False)
+            if turn.master_run_id != execution.master_run_id:
+                return execution
+            project = await self._sessions.reader(session).project()
+            planner = await self._film.planner(session, project)
+            advice = await planner.draft_voice_timing(turn, execution)
+            if advice is None or not fits(advice.read):
+                return execution
+            try:
+                # The draft includes the original clip text and identities, just like
+                # an explicit frozen plan section read. Keep its existing source fence.
+                read_sources = await self._film.plan_sources(
+                    session, turn=turn, project=project, plan=advice.plan,
+                )
+            except AppError:
+                return execution
+            return advice.read
+
         async def read_history(
             session: AsyncSession,
             context: ToolContext,
@@ -646,6 +669,7 @@ class ProposalBridge:
             formal_story_reader=read_story,
             execution_diagnostics_reader=read_execution_diagnostics,
             goal_film_plan_reader=read_goal_film_plan,
+            goal_execution_advisor=advise_goal_execution,
             library_reader=library_reader,
             skill_snapshot=skill_snapshot,
             allowed_tools=frozenset(item.name for item in specs),
