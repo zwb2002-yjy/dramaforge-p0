@@ -121,19 +121,14 @@ test("mobile Review keeps the keyframe and normalized annotation surface inside 
     time_end: null,
     created_at: "2026-09-13T00:00:00Z",
   });
-  await page.route(`**/shots/${SHOT_ID}/workbench`, async (route) => {
-    await route.fulfill({
-      contentType: "application/json",
-      body: JSON.stringify({
-        shot: {
-          id: SHOT_ID,
-          formal_keyframe_artifact_id: state.formalKeyframeArtifactId,
-          formal_video_artifact_id: null,
-          duration_seconds: "5",
-        },
+  await page.route(
+    (url) => url.pathname.endsWith(`/artifacts/${state.formalKeyframeArtifactId}/content`),
+    (route) =>
+      route.fulfill({
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="736" height="1312"><rect width="736" height="1312" fill="#1d2530"/></svg>',
       }),
-    });
-  });
+  );
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/projects/${PROJECT_ID}?sceneId=${SCENE_ID}&shotId=${SHOT_ID}`);
   await page.getByRole("button", { name: "审片", exact: true }).click();
@@ -143,11 +138,6 @@ test("mobile Review keeps the keyframe and normalized annotation surface inside 
   const region = page.getByTestId("review-region");
   await expect(canvas).toBeVisible();
   await expect(region).toHaveCount(1);
-  await image.evaluate((element) => {
-    const svg =
-      '<svg xmlns="http://www.w3.org/2000/svg" width="736" height="1312"><rect width="736" height="1312" fill="#1d2530"/></svg>';
-    (element as HTMLImageElement).src = `data:image/svg+xml,${encodeURIComponent(svg)}`;
-  });
   await expect
     .poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalWidth))
     .toBe(736);

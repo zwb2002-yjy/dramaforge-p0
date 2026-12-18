@@ -19,20 +19,6 @@ async function openPortraitReview(page: Page) {
   });
   const state = await installProfessionalMock(page);
   state.formalKeyframeArtifactId = "sidebar-portrait";
-  await page.route(`**/shots/${SHOT_ID}/workbench`, (route) =>
-    route.fulfill({
-      json: {
-        shot: {
-          id: SHOT_ID,
-          version: state.shotVersion,
-          formal_keyframe_artifact_id: state.formalKeyframeArtifactId,
-          formal_video_artifact_id: null,
-          duration_seconds: "5",
-        },
-        candidates: [],
-      },
-    }),
-  );
   await page.route(
     (url) => url.pathname.endsWith(`/artifacts/${state.formalKeyframeArtifactId}/content`),
     (route) =>
@@ -74,7 +60,17 @@ for (const viewport of [
       content: el.scrollHeight,
     }));
     if (height.content > height.visible) {
-      await body.hover();
+      // At 320px the dock can be partially visible. Move to its visible
+      // intersection without Playwright first scrolling the whole body into view.
+      const pointer = await body.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2;
+        const y = (Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2;
+        return { x, y, hitsBody: el.contains(document.elementFromPoint(x, y)) };
+      });
+      expect(pointer.hitsBody).toBe(true);
+      await page.mouse.move(pointer.x, pointer.y);
+      expect(await page.evaluate(() => window.scrollY)).toBe(before);
       await page.mouse.wheel(0, height.content);
       await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
       await expect(close).toBeInViewport();

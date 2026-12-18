@@ -290,7 +290,11 @@ export async function installShotJourneyMock(page: Page) {
           decision_reason: null,
           applies: candidate?.review_allowed,
           blocked_reason: candidate?.review_allowed ? null : "REVIEW_AWAITING_HUMAN",
-          allowed_actions: ["approve", "reject"],
+          allowed_actions: [
+            ...(candidate?.review_decision !== "approved" ? ["approve"] : []),
+            ...(candidate?.review_decision !== "rejected" ? ["reject"] : []),
+            ...(candidate?.review_allowed ? ["set_formal"] : []),
+          ],
         });
       }
       if (action === "review-evidence" && method === "POST") {
