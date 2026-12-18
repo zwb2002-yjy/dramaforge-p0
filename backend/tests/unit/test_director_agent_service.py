@@ -64,6 +64,22 @@ class ScriptedModel:
         return response
 
 
+async def test_long_turn_usage_advisory_is_reported_without_halting(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    result = await submit(world, thread.id, AgentRequest(
+        content="长任务", request_key="usage-advisory",
+    ), model=ScriptedModel(AgentModelResponse(
+        text="完成。", usage={"prompt_tokens": 60_000, "completion_tokens": 50_000},
+    )))
+    assert result.status == "completed", (result.stop_reason, result.model_usage, result.halt_receipt)
+    assert result.usage_advisory is not None
+    assert result.usage_advisory.total_tokens == 110_000
+    assert result.usage_advisory.model_calls == 1
+    assert result.usage_advisory.token_limit == 100_000
+    assert "不会中断" in result.usage_advisory.message
+
+
 @pytest.mark.parametrize("outcome", ["limit", "success", "unknown", "drift"])
 async def test_strict_window_preflight_precedes_start_and_never_replays_unknown(
     agent_world, monkeypatch, outcome,

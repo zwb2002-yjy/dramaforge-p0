@@ -240,6 +240,12 @@ can restore those totals from the turn receipt. The conversation shows a monetar
 when every invocation has reported a cost. The provider's account remains authoritative
 for billing.
 
+Once a turn's cumulative provider-reported tokens reach 100,000 or its model calls reach 20,
+the turn receipt, live snapshot and `metrics` stream event carry a deterministic
+`usage_advisory`. It only informs the user that the turn is long and keeps running; it never
+halts, downgrades or changes the terminal state. Text submissions on one connection revision
+also share a per-process gate of four in-flight calls.
+
 While a turn runs, the conversation shows how many model steps and tool operations have
 happened, the newest four operations and their state, and the time since execution started.
 Once the turn reports its window it also shows how much of that window is used. The

@@ -1169,6 +1169,7 @@ function ProjectDiscussion({
       ? Math.round(usage.utilization * 100)
       : null;
   }, [turnSummary?.context_usage]);
+  const usageAdvisory = live?.usageAdvisory ?? turnSummary?.usage_advisory ?? null;
   const [confirmNewFor, setConfirmNewFor] = useState<string | null>(null);
   const indeterminate =
     !awaitingReply &&
@@ -2027,6 +2028,7 @@ function ProjectDiscussion({
                     startedAt={workStartedAt}
                     running={awaitingReply}
                     answerLength={live?.text.length ?? 0}
+                    usageAdvisory={usageAdvisory}
                   />
                 )}
                 {!live?.finished && contextUtilization !== null && (
@@ -2144,6 +2146,7 @@ function ProjectDiscussion({
             turnSummary={turnSummary}
             modelUsage={modelUsage}
             contextUtilization={contextUtilization}
+            usageAdvisory={usageAdvisory}
           />
         )}
         {turnSummary?.status === "completed" &&

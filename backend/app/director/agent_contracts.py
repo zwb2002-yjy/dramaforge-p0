@@ -34,6 +34,7 @@ from app.director.research_discussion import (
 )
 from app.director.submission_review import SubmissionCheck, submission_check
 from app.director.turn_models import DirectorTurn
+from app.director.usage_advisory import UsageAdvisory, usage_advisory
 from app.shared.errors import NotFoundError
 from app.shared.vision import (
     MAX_VISION_PARTS,
@@ -289,6 +290,7 @@ class AgentTurnResult(BaseModel):
     queue_wait_seconds: float | None = None
     halt_receipt: AgentHaltReceipt | None = None
     context_usage: AgentContextUsage | None = None
+    usage_advisory: UsageAdvisory | None = None
     memory_status: Literal["updated", "invalid", "missing"] | None = None
     memory_issue: Literal[
         "memory_budget_exceeded", "scope_unconfirmed", "exception_unconfirmed",
@@ -484,6 +486,7 @@ def turn_result(turn: DirectorTurn) -> AgentTurnResult:
             "model_calls": turn.response_summary.get("model_calls", 0),
             "tool_calls": turn.response_summary.get("tool_calls", 0),
             "context_usage": usage,
+            "usage_advisory": usage_advisory(turn),
             "memory_status": memory_status,
             "memory_issue": issue if issue in (
                 "memory_budget_exceeded", "scope_unconfirmed", "exception_unconfirmed",

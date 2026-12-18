@@ -64,6 +64,7 @@ from app.director.text_transport import (
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.providers.errors import ProviderErrorCode
+from app.providers.submission_gate import text_submission_gate
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
 from app.shared.vision import SourceMediaInput
 
@@ -658,16 +659,17 @@ class AgentModelCalls:
             if on_answer_delta is not None:
                 model_kwargs["on_answer_delta"] = receive
             started = monotonic_ns()
-            response = await model.generate(
-                messages=messages,
-                tools=tools,
-                project_id=self._sessions.project_id,
-                workspace_id=self._sessions.workspace_id,
-                actor_id=self._sessions.actor_id,
-                turn_id=turn_id,
-                invocation_id=invocation_id,
-                **model_kwargs,
-            )
+            async with text_submission_gate(model.resolution):
+                response = await model.generate(
+                    messages=messages,
+                    tools=tools,
+                    project_id=self._sessions.project_id,
+                    workspace_id=self._sessions.workspace_id,
+                    actor_id=self._sessions.actor_id,
+                    turn_id=turn_id,
+                    invocation_id=invocation_id,
+                    **model_kwargs,
+                )
             response = submission.output_contract.model_validate(response.model_dump())
         except (Exception, asyncio.CancelledError) as exc:
             code = exc.details.get("code") if isinstance(exc, ValidationAppError) else None

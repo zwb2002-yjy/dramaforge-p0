@@ -4588,6 +4588,7 @@ export interface components {
             queue_wait_seconds?: number | null;
             halt_receipt?: components["schemas"]["AgentHaltReceipt"] | null;
             context_usage?: components["schemas"]["AgentContextUsage"] | null;
+            usage_advisory?: components["schemas"]["UsageAdvisory"] | null;
             /** Memory Status */
             memory_status?: ("updated" | "invalid" | "missing") | null;
             /** Memory Issue */
@@ -15084,6 +15085,7 @@ export interface components {
             /** Citations */
             citations: components["schemas"]["LibraryCitation"][];
             model_usage?: components["schemas"]["DirectorUsageRead"] | null;
+            usage_advisory?: components["schemas"]["UsageAdvisory"] | null;
             /** Operations */
             operations?: components["schemas"]["TurnStreamOperation"][];
         };
@@ -15348,6 +15350,38 @@ export interface components {
             status: string;
             /** Result Artifact Id */
             result_artifact_id: string | null;
+        };
+        /** UsageAdvisory */
+        UsageAdvisory: {
+            /**
+             * Code
+             * @default long_turn_usage
+             * @constant
+             */
+            code: "long_turn_usage";
+            /** Message */
+            message: string;
+            /** Prompt Tokens */
+            prompt_tokens?: number | null;
+            /** Completion Tokens */
+            completion_tokens?: number | null;
+            /** Total Tokens */
+            total_tokens?: number | null;
+            /**
+             * Model Calls
+             * @default 0
+             */
+            model_calls: number;
+            /**
+             * Token Limit
+             * @default 100000
+             */
+            token_limit: number;
+            /**
+             * Model Call Limit
+             * @default 20
+             */
+            model_call_limit: number;
         };
         /** UserRead */
         UserRead: {
