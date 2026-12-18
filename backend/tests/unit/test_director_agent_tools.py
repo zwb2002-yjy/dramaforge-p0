@@ -455,14 +455,24 @@ async def test_material_continuations_stay_inside_the_frozen_goal_grant(world: W
     registry = world.executor.registry
     context = world.context.model_copy(update={"goal_planning": True})
     spec = next(item for item in registry.specs(context) if item.name == tool)
-    assert set(spec.input_schema["properties"]) == {"cursor", "limit"}
+    properties = spec.input_schema["properties"]
+    assert set(properties) == {"cursor", "limit", "outfits_for_asset_id"}
+    assert properties["outfits_for_asset_id"] == {"format": "uuid", "type": ["string", "null"]}
+    assert spec.input_schema["additionalProperties"] is False
     assert spec.risk == "READ" and spec.side_effect == "none"
     assert registry.frozen_specs(context, [spec.model_dump(mode="json")]) == (spec,)
+    obsolete_snapshot = spec.model_dump(mode="json")
+    obsolete_snapshot["input_schema"]["properties"].pop("outfits_for_asset_id")
+    with pytest.raises(ValueError, match="no longer matches"):
+        registry.frozen_specs(context, [obsolete_snapshot])
     for scope in (world.context, context.model_copy(update={"scope_type": "story"})):
         assert registry.resolve(tool, scope) is None
         with pytest.raises(ValueError, match="frozen|Frozen"):
             registry.frozen_specs(scope, [spec.model_dump(mode="json")])
-    for args in ({"offset": 1}, {"limit": True}, {"limit": 51}, {"cursor": "broken"}):
+    for args in (
+        {"offset": 1}, {"limit": True}, {"limit": 51}, {"cursor": "broken"},
+        {"outfits_for_asset_id": "not-a-uuid"}, {"outfits_for_asset_id": [str(uuid4())]},
+    ):
         result = await world.executor.execute(
             name=tool, context=context, call_id="invalid", arguments=args,
         )

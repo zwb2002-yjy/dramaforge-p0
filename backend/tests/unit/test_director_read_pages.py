@@ -656,29 +656,57 @@ async def test_outfit_filter_binds_cursor_and_rechecks_actual_mixed_read_receipt
         other_version = await session.get(AssetVersion, other.asset_version_id)
         chosen.reference_role = "outfit"
         chosen.label = "Travel coat"
-        session.add(AssetVersionReference(
-            id=UUID(int=3), project_id=ctx.project_id, asset_version_id=version.id,
-            artifact_id=other.artifact_id, reference_role="outfit", label="Ceremony coat",
-        ))
+        other.reference_role = "outfit"
+        other.label = "Other role coat"
+        session.add_all([
+            AssetVersionReference(
+                id=UUID(int=3), project_id=ctx.project_id, asset_version_id=version.id,
+                artifact_id=other.artifact_id, reference_role="outfit", label="Ceremony coat",
+            ),
+            AssetVersionReference(
+                id=UUID(int=4), project_id=ctx.project_id, asset_version_id=other_version.id,
+                artifact_id=chosen.artifact_id, reference_role="outfit", label="Other role jacket",
+            ),
+        ])
         selected_asset_id, other_asset_id = version.asset_id, other_version.asset_id
+        revoked_artifact_id = other.artifact_id
         await session.commit()
-    filtered = await _journal(w, {"limit": 1, "outfits_for_asset_id": str(selected_asset_id)}, 1)
+    selection = {"limit": 1, "outfits_for_asset_id": str(selected_asset_id)}
+    filtered = await _journal(w, selection, 1)
     default = await _journal(w, {"limit": 1}, 2)
     assert filtered["outfits_for_asset_id"] == str(selected_asset_id)
     assert filtered["next_cursor"]
     assert filtered["items"][0]["reference_role"] == "outfit"
     assert filtered["items"][0]["member_label"] == "Travel coat"
     assert "outfits_for_asset_id" not in default and "reference_role" not in default["items"][0]
-    denied = await _read(w, {
-        "limit": 1, "cursor": filtered["next_cursor"],
-        "outfits_for_asset_id": str(other_asset_id),
+
+    alternate_filter = {"limit": 1, "outfits_for_asset_id": str(other_asset_id)}
+    alternate = await _read(w, alternate_filter)
+    assert alternate.ok and alternate.data["total"] == 2
+    for args in (
+        {**alternate_filter, "cursor": filtered["next_cursor"]},
+        {"limit": 1, "cursor": filtered["next_cursor"]},
+        {**selection, "cursor": default["next_cursor"]},
+    ):
+        denied = await _read(w, args)
+        assert not denied.ok and denied.error.code == "ContextStale" and denied.data is None
+
+    continuation_args = {**selection, "cursor": filtered["next_cursor"]}
+    other_project = ctx.model_copy(update={
+        "project_id": w.other_project_id, "scope_entity_id": w.other_project_id,
+        "thread_id": uuid4(), "turn_id": uuid4(),
     })
+    foreign = await _read(w, selection, context=other_project)
+    assert foreign.ok and foreign.data["total"] == 0 and foreign.data["items"] == []
+    denied = await _read(w, continuation_args, context=other_project)
     assert not denied.ok and denied.error.code == "ContextStale" and denied.data is None
-    continued = await _read(w, {
-        "limit": 1, "cursor": filtered["next_cursor"],
-        "outfits_for_asset_id": str(selected_asset_id),
-    })
-    assert continued.ok and continued.data["items"][0]["member_label"] == "Ceremony coat"
+    continued = await _journal(w, continuation_args, 3)
+    assert continued["start"] == filtered["end"] == 1
+    assert continued["revision"] == filtered["revision"]
+    assert continued["items"][0]["member_label"] == "Ceremony coat"
+    assert continued["items"][0]["source"]["asset_id"] == str(selected_asset_id)
+    assert continued["items"][0]["source"]["asset_version_reference_id"] == str(UUID(int=3))
+    assert continued["end"] == continued["total"] == 2 and continued["next_cursor"] is None
     async with w.factory() as session:
         recorded = list(await session.scalars(select(DirectorToolCall).where(
             DirectorToolCall.turn_id == ctx.turn_id,
@@ -691,14 +719,52 @@ async def test_outfit_filter_binds_cursor_and_rechecks_actual_mixed_read_receipt
         pages = await require_material_reads(
             session, project=project, actor_id=ctx.actor_id, reads=reads, external=False,
         )
-        assert pages[0].outfits_for_asset_id == selected_asset_id
-        assert pages[1].outfits_for_asset_id is None
+        assert [page.model_dump(mode="json") for page in pages] == [filtered, default, continued]
+        other = await session.get(Project, w.other_project_id)
+        with pytest.raises(ValidationAppError) as foreign_receipt:
+            await require_material_reads(
+                session, project=other, actor_id=ctx.actor_id, reads=reads, external=False,
+            )
+        assert foreign_receipt.value.details["code"] == "CONTEXT_STALE"
+        await require_film_materials_page(
+            session, project=project, actor_id=ctx.actor_id, data=continued,
+        )
+        owner = await session.get(User, ctx.actor_id)
+        await SourceUseService(session, actor=owner, project=project).declare(
+            artifact_id=revoked_artifact_id, allowed_uses=["creation", "export"],
+            state="revoked", expected_version=2, statement="Outfit permission withdrawn",
+            request_key="revoke-ceremony-coat",
+        )
+        await session.commit()
+    stale_cursor = await _read(w, continuation_args)
+    assert stale_cursor.error.code == "ContextStale" and stale_cursor.data is None
+    refreshed = await _read(w, selection)
+    assert refreshed.ok and refreshed.data["total"] == 1
+    assert refreshed.data["items"] == filtered["items"]
+
+    async with w.factory() as session:
+        project = await session.get(Project, ctx.project_id)
+        # Previously delivered, still-permitted members remain readable; the revoked page doesn't.
+        [kept] = await require_material_reads(
+            session, project=project, actor_id=ctx.actor_id, reads=reads[:1], external=False,
+        )
+        assert kept.page_hash == filtered["page_hash"]
+        with pytest.raises(ValidationAppError) as stale:
+            await require_material_reads(
+                session, project=project, actor_id=ctx.actor_id, reads=reads, external=False,
+            )
+        assert stale.value.details["code"] == "CONTEXT_STALE"
+        with pytest.raises(ValidationAppError) as stale:
+            await require_film_materials_page(
+                session, project=project, actor_id=ctx.actor_id, data=continued,
+            )
+        assert stale.value.details["code"] == "CONTEXT_STALE"
         asset = await session.get(Asset, selected_asset_id)
         asset.allow_ai = False
         asset.ai_permission_revision += 1
         await session.flush()
         with pytest.raises(ValidationAppError) as stale:
             await require_material_reads(
-                session, project=project, actor_id=ctx.actor_id, reads=reads, external=False,
+                session, project=project, actor_id=ctx.actor_id, reads=reads[:1], external=False,
             )
         assert stale.value.details["code"] == "CONTEXT_STALE"
