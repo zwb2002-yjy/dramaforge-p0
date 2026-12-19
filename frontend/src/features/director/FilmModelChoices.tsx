@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
+import { EgressSummary } from "../../components/EgressSummary";
 import { Alert, Button, Disclosure, Field, Select } from "../../components/ui";
 import { listWorkspaceModelBindings } from "../model-controls/api";
 import { ApiError, apiSend, fetchCsrf } from "../../lib/api";
@@ -15,7 +16,13 @@ type Goal = components["schemas"]["RunRead"];
 const bindingLabel = (model: { model_id: string; connection_name?: string | null }) =>
   [model.model_id, model.connection_name].filter(Boolean).join(" · ");
 
-export function FilmModelChoiceSummary({ plan }: { plan: Plan }) {
+export function FilmModelChoiceSummary({
+  plan,
+  showEgress = false,
+}: {
+  plan: Plan;
+  showEgress?: boolean;
+}) {
   const revision = plan.film_revision;
   const change = revision?.changes[0];
   const flowKey = revision?.model_choice_flow_key;
@@ -41,12 +48,16 @@ export function FilmModelChoiceSummary({ plan }: { plan: Plan }) {
   if (!facts || !generation || !episode || !("draft_shot" in generation)) return null;
   const chosen = models.data?.find((item) => item.id === facts.binding_id);
   return (
-    <p>
-      第 {episode.episode_number} 集 · 第 {generation.draft_shot.scene_number} 场第{" "}
-      {generation.draft_shot.shot_number} 镜 · 更换为{" "}
-      {chosen ? bindingLabel(chosen) : facts.model_id}
-      {facts.model_revision && "（修订 " + facts.model_revision + "）"}。原参考素材和要求不变。
-    </p>
+    <>
+      <p>
+        第 {episode.episode_number} 集 · 第 {generation.draft_shot.scene_number} 场第{" "}
+        {generation.draft_shot.shot_number} 镜 · 更换为{" "}
+        {chosen ? bindingLabel(chosen) : facts.model_id}
+        {facts.model_revision && "（修订 " + facts.model_revision + "）"}
+        。原参考素材和输出规格不变。
+      </p>
+      {showEgress && <EgressSummary egress={facts.egress} />}
+    </>
   );
 }
 

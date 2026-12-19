@@ -738,7 +738,7 @@ function GoalDetail({
               <p>
                 {filmPreview.title} · v{decision.plan.revision}
               </p>
-              <FilmModelChoiceSummary plan={decision.plan} />
+              <FilmModelChoiceSummary plan={decision.plan} showEgress />
               <FilmVersionImpact
                 impacts={decision.plan.film_revision?.character_version_impacts ?? []}
               />
