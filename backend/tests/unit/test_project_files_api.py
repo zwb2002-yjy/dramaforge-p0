@@ -287,13 +287,24 @@ def test_storage_failure_is_per_file_retry_is_fenced_and_upload_is_bounded(api, 
     assert client.get(path + "/" + broken["id"]).json()["status"] == "parsed"
     assert client.get(path + "/" + broken["id"]).json()["attempt"] == 2
     monkeypatch.setattr(source_service, "source_upload_limit", lambda _filename: 2)
-    oversized = client.post(
-        path,
-        params={"filename": "large.txt", "request_key": "large"},
-        content=b"too large",
-        headers={CSRF_HEADER: _csrf(client)},
-    )
+    files_before_limit = client.get(path).json()
+    originals_before_limit = store.keys()
+    oversized_request = {"filename": "large.txt", "request_key": "large"}
+    headers = {CSRF_HEADER: _csrf(client)}
+    oversized = client.post(path, params=oversized_request, content=b"too large", headers=headers)
     assert oversized.status_code == 413
+    assert oversized.json()["code"] == "SOURCE_TOO_LARGE"
+    assert client.get(path).json() == files_before_limit
+    assert store.keys() == originals_before_limit
+    assert asyncio.run(process_project_files(factory, store=store)) == {"processed": 0, "failed": 0}
+    # A size refusal did not consume the upload key. Only the accepted original
+    # binds it, after which replay returns its exact revision.
+    accepted = client.post(path, params=oversized_request, content=b"ok", headers=headers)
+    assert accepted.status_code == 201
+    repeated = client.post(path, params=oversized_request, content=b"ok", headers=headers)
+    assert repeated.status_code == 201
+    assert repeated.json()["revision_id"] == accepted.json()["revision_id"]
+    assert len(client.get(path).json()) == len(files_before_limit) + 1
 
 
 def test_blocked_failure_receipt_does_not_starve_later_files(api, monkeypatch):

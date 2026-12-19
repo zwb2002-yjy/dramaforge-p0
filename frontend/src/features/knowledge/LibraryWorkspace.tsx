@@ -3,6 +3,7 @@ import { BookOpen, FileText, FolderOpen, Plus, Search, UploadCloud } from "lucid
 import { lazy, Suspense, useRef, useState, useSyncExternalStore } from "react";
 import { ActionLink, Button, PageHeader } from "../../components/ui";
 import { Drawer } from "../../components/ui/Drawer";
+import { ApiError } from "../../lib/api";
 import {
   getSelectedWorkspaceId,
   subscribeSelectedWorkspaceId,
@@ -90,6 +91,10 @@ function LibraryDesk({
   const [citation, setCitation] = useState<LibraryCitation | null>(null);
   const [permission, setPermission] = useState<LibraryPermission>("ai_reference");
   const [remaining, setRemaining] = useState<UploadJob[]>([]);
+  const [uploadOutcome, setUploadOutcome] = useState<{
+    saved: number;
+    oversized: { key: string; filename: string }[];
+  }>({ saved: 0, oversized: [] });
   const [notice, setNotice] = useState("");
   const base = ["library", workspaceId, scope, projectId] as const;
   const list = useQuery({
@@ -117,33 +122,53 @@ function LibraryDesk({
     mutationFn: async (jobs: UploadJob[]) => {
       let id: string | null = null;
       for (let i = 0; i < jobs.length; i++) {
-        if (getSelectedWorkspaceId() !== workspaceId) throw new Error("工作空间已切换。");
-        setRemaining(jobs.slice(i));
         const job = jobs[i];
-        id = await uploadLibraryFile(
-          job.file,
-          job.key,
-          scope,
-          projectId,
-          job.permission,
-          workspaceId,
-        );
+        setRemaining(jobs.slice(i));
+        if (getSelectedWorkspaceId() !== workspaceId) throw new Error("工作空间已切换。");
+        try {
+          id = await uploadLibraryFile(
+            job.file,
+            job.key,
+            scope,
+            projectId,
+            job.permission,
+            workspaceId,
+          );
+        } catch (error) {
+          // A backend size rejection or the gateway's bare 413 cannot accept this
+          // original. Anything else stops the queue with the same keys for explicit retry.
+          if (
+            !(error instanceof ApiError) ||
+            error.status !== 413 ||
+            !["SOURCE_TOO_LARGE", "HTTP_ERROR"].includes(error.code)
+          ) {
+            throw error;
+          }
+          setUploadOutcome((outcome) => ({
+            ...outcome,
+            oversized: [...outcome.oversized, { key: job.key, filename: job.file.name }],
+          }));
+          continue;
+        }
+        setUploadOutcome((outcome) => ({ ...outcome, saved: outcome.saved + 1 }));
       }
       return id;
     },
     onSuccess: (id) => {
       setRemaining([]);
-      setOffset(0);
-      setTerm("");
-      setSearch("");
-      setSelectedId(id);
-      setNotice("资料已保存。");
+      if (id) {
+        setOffset(0);
+        setTerm("");
+        setSearch("");
+        setSelectedId(id);
+      }
     },
     onSettled: refresh,
   });
   function accept(files: FileList | null) {
     if (!files?.length || upload.isPending) return;
     setNotice("");
+    setUploadOutcome({ saved: 0, oversized: [] });
     const jobs = Array.from(files, (file) => ({ file, key: requestKey(), permission }));
     setRemaining(jobs);
     upload.mutate(jobs);
@@ -198,9 +223,29 @@ function LibraryDesk({
             <option value="internal_only">仅内部存档</option>
           </select>
         </label>
-        {upload.isPending && <p role="status">正在上传 {remaining[0]?.file.name}…</p>}
+        {upload.isPending && remaining[0] && (
+          <p role="status">正在上传 {remaining[0].file.name}…</p>
+        )}
+        {!upload.isPending && uploadOutcome.saved > 0 && (
+          <p role="status">
+            {upload.isError || uploadOutcome.oversized.length
+              ? `已保存 ${uploadOutcome.saved} 份资料。`
+              : "资料已保存。"}
+          </p>
+        )}
+        {uploadOutcome.oversized.length > 0 && (
+          <div role="alert">
+            <p>以下文件超过上传大小限制，未保存：</p>
+            <ul>
+              {uploadOutcome.oversized.map(({ key, filename }) => (
+                <li key={key}>{filename}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         {upload.isError && (
           <p role="alert">
+            {remaining[0] && `从「${remaining[0].file.name}」起暂停上传。`}
             {upload.error.message}{" "}
             <Button disabled={!remaining.length} onClick={() => upload.mutate(remaining)}>
               重试剩余文件

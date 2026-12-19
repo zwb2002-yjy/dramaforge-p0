@@ -1,6 +1,112 @@
 import { expect, test } from "@playwright/test";
 import type { components } from "../../src/shared/api/generated";
-import { installProfessionalMock, PROJECT_ID } from "./professional-mocks";
+import { installProfessionalMock, PROJECT_ID, WORKSPACE_ID } from "./professional-mocks";
+
+test("the project file drawer saves allowed originals on both sides of size rejections", async ({
+  page,
+}) => {
+  await installProfessionalMock(page);
+  type Schema = components["schemas"];
+  const path = `/api/v1/projects/${PROJECT_ID}/files`;
+  const files = ["灯会记录.txt", "项目超限拒收.txt", "网关超限拒收.txt", "桥史补记.txt"].map(
+    (name, index) => ({
+      name,
+      mimeType: "text/plain",
+      buffer: Buffer.from(`合成测试资料 ${index}`, "utf8"),
+    }),
+  );
+  const attempts: { name: string; key: string }[] = [];
+  const accepted: Schema["LibraryItem"][] = [];
+  await page.route(
+    (url) => url.pathname === path,
+    (route) => {
+      const request = route.request();
+      if (request.method() !== "POST") return route.fallback();
+      const query = new URL(request.url()).searchParams;
+      const name = query.get("filename")!;
+      const key = query.get("request_key")!;
+      const index = files.findIndex((file) => file.name === name);
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(request.postDataBuffer()).toEqual(files[index].buffer);
+      expect(request.headers()["x-workspace-id"]).toBe(WORKSPACE_ID);
+      expect(request.headers()["x-csrf-token"]).toBe("csrf-e2e");
+      expect(query.get("allow_ai")).toBe("false");
+      expect(key).toMatch(/^[0-9a-f]{32}$/u);
+      attempts.push({ name, key });
+      if (index === 1) {
+        return route.fulfill({
+          status: 413,
+          json: { code: "SOURCE_TOO_LARGE", detail: "Source exceeds upload limit" },
+        });
+      }
+      if (index === 2) {
+        return route.fulfill({
+          status: 413,
+          contentType: "text/html",
+          body: "<h1>413 Request Entity Too Large</h1>",
+        });
+      }
+      const source = {
+        id: `saved-${index}`,
+        project_id: PROJECT_ID,
+        filename: name,
+        revision_id: `revision-${index}`,
+        revision_number: 1,
+        current_extraction_id: null,
+        content_hash: String(index).repeat(64),
+        content_version: 1,
+        version: 1,
+        attempt: 1,
+        byte_size: files[index].buffer.length,
+        status: "pending",
+        error_code: null,
+        source_available: true,
+        created_at: "2026-12-19T00:00:00Z",
+      } satisfies Schema["ProjectFileRead"];
+      accepted.push({
+        source_id: source.id,
+        revision_id: source.revision_id,
+        title: name,
+        scope: "project",
+        kind: "project_file",
+        permission: "internal_only",
+        permission_revision: 1,
+        status: source.status,
+        version: source.version,
+        tags: [],
+        has_original: true,
+        can_edit: true,
+      });
+      return route.fulfill({ status: 201, json: source });
+    },
+  );
+  await page.route("**/api/v1/library/items?**", (route) =>
+    route.fulfill({ json: { items: accepted, total: accepted.length, next_offset: null } }),
+  );
+  await page.route("**/api/v1/library/items/*/revisions/*/chunks?**", (route) =>
+    route.fulfill({ json: { items: [], total: 0, next_offset: null } }),
+  );
+  await page.goto(`/projects/${PROJECT_ID}?tool=materials`);
+  const desk = page.getByRole("region", { name: "项目资料", exact: true });
+  await desk.getByRole("combobox", { name: "新上传资料" }).selectOption("internal_only");
+  await desk.getByLabel("选择资料文件").setInputFiles(files);
+
+  await expect(desk.getByText("已保存 2 份资料。", { exact: true })).toBeVisible();
+  const rejection = desk.getByRole("alert").filter({ hasText: "超过上传大小限制，未保存" });
+  await expect(rejection.getByRole("listitem")).toHaveText([files[1].name, files[2].name]);
+  const catalogue = desk.getByRole("region", { name: "资料目录" });
+  for (const file of [files[0], files[3]]) {
+    await expect(catalogue.getByRole("button", { name: new RegExp(file.name) })).toContainText(
+      "仅内部存档",
+    );
+  }
+  for (const file of [files[1], files[2]]) {
+    await expect(catalogue.getByText(file.name, { exact: true })).toHaveCount(0);
+  }
+  await expect(desk.getByRole("button", { name: "重试剩余文件" })).toHaveCount(0);
+  expect(attempts.map(({ name }) => name)).toEqual(files.map(({ name }) => name));
+  expect(new Set(attempts.map(({ key }) => key)).size).toBe(files.length);
+});
 
 test("the file reader keeps each selected original and confirms unlinking its fixed version", async ({
   page,
