@@ -840,8 +840,11 @@ def _edit_episode(
         )
         if layout_change is None:
             layout_change = next(
-                i for i, change in enumerate(diffs)
-                if change.kind in {"replace_clip", "insert_generation"}
+                (i for i, change in enumerate(diffs) if change.kind == "replace_clip"), None,
+            )
+        if layout_change is None:
+            layout_change = next(
+                i for i, change in enumerate(diffs) if change.kind == "insert_generation"
             )
     if layout_change is not None:
         diffs[layout_change] = diffs[layout_change].model_copy(update={"clip_impact": (
