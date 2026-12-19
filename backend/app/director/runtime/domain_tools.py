@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from uuid import UUID
 
 from sqlalchemy import select
@@ -11,7 +12,7 @@ from app.access.guard import select_access_scope
 from app.access.models import User
 from app.contracts.director_runtime import ResumeSignal, RuntimeInput, RuntimeScope
 from app.contracts.production_commands import ExecutionReceipt
-from app.contracts.production_facts import ExecutionFact
+from app.contracts.production_facts import ExecutionFact, ExecutionTrackingReader
 from app.director.plan_retirement import is_retired_film_attempt, retired_film_plan
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime.control import DirectorRuntimeControlService, RuntimeLease
@@ -22,7 +23,6 @@ from app.director.runtime.versions import WORKFLOW_V2, engine_version
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
 from app.production.application.authorization import ProductionAuthorizations
-from app.production.application.facts import ProductionFacts
 from app.production.command_models import ProductionCommandAuthorization
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
@@ -36,10 +36,12 @@ class DirectorDomainRuntimeTools:
         *,
         scope: RuntimeScope,
         turn_id: UUID,
+        tracking_reader_factory: Callable[[AsyncSession], ExecutionTrackingReader],
     ) -> None:
         self._factory = factory
         self._scope = scope
         self._turn_id = turn_id
+        self._tracking_reader_factory = tracking_reader_factory
         self._lease: RuntimeLease | None = None
         self._heartbeat: LeaseHeartbeat | None = None
 
@@ -242,7 +244,8 @@ class DirectorDomainRuntimeTools:
             if not isinstance(notice, dict) or notice.get("kind") != "execution_changed":
                 raise NotFoundError("Production completion fact not found")
             run_id = UUID(str(notice.get("node_run_id")))
-            tracking = await ProductionFacts(session).tracking(
+            read_tracking = self._tracking_reader_factory(session)
+            tracking = await read_tracking(
                 project_id=self._scope.project_id,
                 run_id=run_id,
             )

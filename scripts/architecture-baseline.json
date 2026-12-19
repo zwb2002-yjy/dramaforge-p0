@@ -124,11 +124,6 @@
     },
     {
       "from": "app.director.runtime.domain_tools",
-      "to": "app.production.application.facts",
-      "reason": "ARCHITECTURE_MAPPING 搂4.12: Director runtime consumes production authorization, plans and receipts. Remove through injected typed ports preserving one-shot grants, same-lock plan revalidation, compiler consent and unknown-submission protection."
-    },
-    {
-      "from": "app.director.runtime.domain_tools",
       "to": "app.production.command_models",
       "reason": "ARCHITECTURE_MAPPING 搂4.12: Director runtime consumes production authorization, plans and receipts. Remove through injected typed ports preserving one-shot grants, same-lock plan revalidation, compiler consent and unknown-submission protection."
     },

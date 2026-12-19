@@ -128,6 +128,7 @@ async def execute_director_runtime_wakeup(ctx: dict[str, Any], wakeup_id: str) -
             factory,
             scope=scope,
             turn_id=wakeup.turn_id,
+            tracking_reader_factory=lambda scoped_session: ProductionFacts(scoped_session).tracking,
         )
         return DirectorRuntimeExecutor(
             session,
