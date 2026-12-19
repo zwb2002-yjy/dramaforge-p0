@@ -645,6 +645,9 @@ _DELIVERY_PLAN = _Definition(
     "the "
     "allowed new media requests, or zero. The approved flow needs no further model or tool calls. "
     "For revision, change selected content using exact hashes from project_film_plan_section_get. "
+    "To replace only a picture or video with existing material, use replace_clip and copy "
+    "the exact visual source from film_materials_list. Preserve other clips, audio and subtitles "
+    "unless explicitly changed; do not propose a generation for the replaced visual. "
     "For formal story edits, copy formal_story_member from episode_get, scene_get or shot_get "
     "into update_formal_story.before; change only intended after text. Use verified identities.",
     DeliveryPlanProposalInput,

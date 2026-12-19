@@ -10,7 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.assets.script_import import parse_script_markdown, script_scope_range
-from app.contracts.delivered_film import DeliveredFirstFrameChoice
+from app.contracts.delivered_film import DeliveredFirstFrameChoice, DeliveredMediaSource
 from app.contracts.film_character_impact import FilmAssetVersionImpact, FilmCharacterVersionImpact
 from app.contracts.film_story_additions import (
     FilmSceneAddition,
@@ -658,6 +658,7 @@ def _edit_episode(
     generation_section_hash: str | None = None
     inserted_generations: set[str] = set()
     edited_clips: set[int] = set()
+    reused_visuals: dict[str, int] = {}
     removed_clips: set[int] = set()
     additions: dict[int | None, list[CompleteFilmClip]] = {}
     order: ReorderClips | None = None
@@ -741,7 +742,12 @@ def _edit_episode(
             index = change.clip_ordinal
             if index >= len(clips) or index in edited_clips or index in removed_clips:
                 raise ValidationAppError("片段编号必须存在且只能替换一次。")
-            before, after = _clip_pair(episode.clips[index], change.clip)
+            previous_clip = episode.clips[index]
+            before, after = _clip_pair(previous_clip, change.clip)
+            if isinstance(previous_clip.source, GeneratedFilmSource) and not isinstance(
+                change.clip.source, GeneratedFilmSource | DeliveredMediaSource,
+            ):
+                reused_visuals.setdefault(previous_clip.source.generation_key, len(diffs))
             edited_clips.add(index)
             clips[index] = change.clip
             ordinal = index
@@ -802,16 +808,41 @@ def _edit_episode(
         clips, moved = _apply_clip_layout(clips, removed=removed_clips, additions=additions,
                                          order=order)
     removed_generations: list[str] = []
-    if layout_change is not None or inserted_generations:
-        generations, removed_generations = _retain_used_generations(generations, clips)
-        if inserted_generations.intersection(removed_generations):
+    if layout_change is not None or inserted_generations or reused_visuals:
+        proposed_generations = generations
+        generations, removed_generations = _retain_used_generations(proposed_generations, clips)
+        removed = set(removed_generations)
+        if inserted_generations & removed:
             raise ValidationAppError("新增生成必须供本集片段或明确的首帧引用使用。")
+        explicit_generations = edited_generations | inserted_generations
+        if edited_generations & removed or any(
+            command.key in explicit_generations and removed.intersection(command.after)
+            for command in proposed_generations
+        ):
+            raise ValidationAppError("不能同时编辑本次弃用的生成项或引用其作为前驱。")
+        if layout_change is None and not inserted_generations:
+            # Replacing a visual with a fixed member only retires its former generation
+            # and an unused first frame. It does not silently discard unrelated slots.
+            unused_visuals = set(reused_visuals)
+            for key in reused_visuals:
+                command = episode.generations[generation_indices[key]]
+                if (
+                    isinstance(command, CompleteFilmDraftGeneration)
+                    and command.first_frame is not None
+                    and command.first_frame.source == "approved_plan_formal_keyframe"
+                ):
+                    unused_visuals.add(command.first_frame.generation_key)
+            if removed - unused_visuals:
+                raise ValidationAppError("替换画面不能自动弃用其他生成项，请核对片段安排。")
     if layout_change is None and removed_generations:
-        layout_change = next((i for i, change in enumerate(diffs) if change.kind == "replace_clip"),
-                             None)
+        layout_change = next(
+            (index for key, index in reused_visuals.items() if key in removed_generations), None,
+        )
         if layout_change is None:
-            layout_change = next(i for i, change in enumerate(diffs)
-                                 if change.kind == "insert_generation")
+            layout_change = next(
+                i for i, change in enumerate(diffs)
+                if change.kind in {"replace_clip", "insert_generation"}
+            )
     if layout_change is not None:
         diffs[layout_change] = diffs[layout_change].model_copy(update={"clip_impact": (
             FilmRevisionClipImpact(
