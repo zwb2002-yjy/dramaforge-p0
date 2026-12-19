@@ -1254,7 +1254,9 @@ async def test_director_reuses_fixed_visual_in_second_episode_without_new_genera
     async with http_agent.factory() as db:
         actor, other = await _agent_scope(http_agent, db)
         assert other.id != world.agent.project_id
-        foreign = await _licensed_still(db, actor, other, MinioObjectStore(get_settings()))
+        foreign = await _licensed_still(
+            db, actor, other, minio_store.MinioObjectStore(get_settings()),
+        )
         await db.commit()
     original_first, original_second = old["complete_film"]["episodes"]
     existing = {
