@@ -825,13 +825,13 @@ def _edit_episode(
             # and an unused first frame. It does not silently discard unrelated slots.
             unused_visuals = set(reused_visuals)
             for key in reused_visuals:
-                command = episode.generations[generation_indices[key]]
+                original_command = episode.generations[generation_indices[key]]
                 if (
-                    isinstance(command, CompleteFilmDraftGeneration)
-                    and command.first_frame is not None
-                    and command.first_frame.source == "approved_plan_formal_keyframe"
+                    isinstance(original_command, CompleteFilmDraftGeneration)
+                    and original_command.first_frame is not None
+                    and original_command.first_frame.source == "approved_plan_formal_keyframe"
                 ):
-                    unused_visuals.add(command.first_frame.generation_key)
+                    unused_visuals.add(original_command.first_frame.generation_key)
             if removed - unused_visuals:
                 raise ValidationAppError("替换画面不能自动弃用其他生成项，请核对片段安排。")
     if layout_change is None and removed_generations:
