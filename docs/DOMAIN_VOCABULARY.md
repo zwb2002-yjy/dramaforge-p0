@@ -168,7 +168,7 @@ explicit user value > accepted proposal > project override > pack default
 |---|---|---|
 | **Dispatcher** | 常驻事务性 Outbox 分发进程 | `workers/dispatcher.py` |
 | **Worker** | Arq 执行进程：`worker-default` / `worker-director` / `worker-heavy` | `workers/default.py`、`director.py`、`heavy.py` |
-| **Canonical surface** | 已退役并被质量门硬禁止回归的表面 | `scripts/check_canonical_surface.py`、[ARCHITECTURE.md](ARCHITECTURE.md) 退役边界节 |
+| **Canonical surface** | 已退役并被质量门禁止回归的表面 | `scripts/check_canonical_surface.py`、[API 退役边界](API.md#机构版公开入口与退役边界) |
 
 ---
 

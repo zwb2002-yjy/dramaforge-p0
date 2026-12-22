@@ -124,7 +124,7 @@ RUN ffmpeg -version >/dev/null \
 
 # Release identity belongs after dependency layers so a new source commit does
 # not invalidate the expensive APT and locked Python dependency caches.
-ARG DRAMAFORGE_VERSION=0.1.0
+ARG DRAMAFORGE_VERSION=1.0.0
 ARG DRAMAFORGE_SOURCE_COMMIT=local
 
 LABEL org.opencontainers.image.title="DramaForge backend" \

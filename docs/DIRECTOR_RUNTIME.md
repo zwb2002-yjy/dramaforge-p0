@@ -1,6 +1,6 @@
 # Director Runtime
 
-The Director uses a checkpointed tool loop and typed proposals. Discussion and source reads do not adopt a proposal, save formal content, authorize production, or export a film. The current [architecture principles](ARCHITECTURE.md) govern those transitions.
+The Director uses a checkpointed tool loop and typed proposals. Discussion and source reads do not adopt a proposal, save formal content, authorize production, or export a film. The [architecture](CANONICAL_ARCHITECTURE.md) governs those transitions.
 
 <a id="director-agent-target"></a>
 ## Turn execution

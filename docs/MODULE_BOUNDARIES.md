@@ -171,54 +171,6 @@ Director 需要文本 LLM 才能工作，因此存在受限例外：
 
 ---
 
-## 五、物理布局参考（不构成迁移要求）
-
-```text
-backend/app/
-
-director/
-  runtime/
-  context/
-  application/
-
-creative/
-  contracts/
-  skills/
-  styles/
-  packs/
-  visual_bible/
-  shot_language/
-  resolver/
-  compiler/
-
-production/
-  runtime/
-  graph/
-  commands/
-
-providers/
-  adapters/
-  capabilities/
-
-domain/
-  project/
-  story/
-  scene/
-  shot/
-  asset/
-  editing/
-
-api/
-workers/
-```
-
-**执行纪律：** 依赖与职责规则约束当前实现；上图不要求创建每一个目录或空壳模块。
-只有具体任务证明迁移收益并明确调用方与验证范围时才调整布局，不授权新增
-facade / compatibility import；当前未发布策略要求直接更新调用方并删除被替换实现，
-不保留过渡别名。不要一次移动大量活跃文件。
-
----
-
 ## 六、边界如何被强制
 
 | 机制 | 位置 |
@@ -229,6 +181,7 @@ facade / compatibility import；当前未发布策略要求直接更新调用方
 | 浏览器统一传输入口 | `frontend/eslint.config.js`（由 lint 执行）、`apiTransportBoundary.test.ts` 与 SSE 行为回归；DTO 权威门不替代此检查 |
 | 容器质量门 | `docker-compose.quality.yml`、[DEVELOPMENT.md](DEVELOPMENT.md) |
 | 增量依赖方向门禁 | `scripts/arch_import_scan.py --check`，由 backend 完整容器门执行；定向测试不等同此门 |
+| 源码结构 | `scripts/check_source_structure.py` 检查新增前后端源码文件的 800 行上限、既有例外及后端模块加载循环 |
 
 ### 增量依赖门禁合同
 

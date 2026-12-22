@@ -2,8 +2,7 @@
 
 Status: current（入口见 [CURRENT.md](CURRENT.md)）
 
-机构版D7目标扩展见本文末尾。现有部署方式保持Owner N03指定的Windows/现有WSL2/Docker，
-目标合同不代表服务已升级；设计阶段不据本文命令启动业务环境，D8后依主合同/N11及对应准入实际执行。
+机构版目标机使用 Windows、WSL2 和 Docker。实际切换及验收见 [发布与签收](RELEASE.md)。
 
 ## Supported deployment shape
 
@@ -51,7 +50,7 @@ affected API from that page; a full-stack rollout must verify all application se
 Source tests or frontend hot reload alone do not establish that the running backend has the
 change. A source-only fix follows DEVELOPMENT's risk-based checks and makes no deployment claim.
 
-## Future packaged release start
+## Start from a release bundle
 
 Download and extract the complete online bundle from one GitHub Release. On
 Windows PowerShell run:

@@ -1,7 +1,6 @@
 # DATA_MODEL — 数据模型权威
 
-Status: current
-Date: 2026-12-03
+入口见 [CURRENT.md](CURRENT.md)。
 Alembic head: `0006_director_memory_promotions`。现行安装链从 `0001_initial_schema` 的空库快照起步，依次增加历史全文检索、对话插话、个人创作技能、任务根引用和记忆提升。旧日期编号迁移链留在 Git 历史，不支持原地跨链升级。
 
 `0001_initial_schema` 在线执行前检查 `public`、`app` 和 `director_runtime_checkpoints`：
@@ -12,17 +11,12 @@ Alembic head: `0006_director_memory_promotions`。现行安装链从 `0001_initi
 `director_turns.task_root_message_id` 可空引用当前任务起始的用户原文；它不复制消息，不改写历史 Turn，删除来源消息后置空。转向判定为确定性规则，不调用模型。
 `director_threads.memory_promotions` 保存项目线程上按 actor 隔离的显式提升条目；条目仍是原话引文并引用原线程的 Turn/Invocation，不是正式制作事实，不新增平行记忆表。
 
-迁移及依赖链由 backend/alembic/versions 维护，不在本页复制历史阶段或过时数量。现用实例的已核版本见 EXECUTION_STATUS。
-（入口见 [CURRENT.md](CURRENT.md)）
+迁移及依赖链由 [Alembic 源码](../backend/alembic/versions) 维护。现用实例版本按实际迁移头核对。
 
 ### 单次导演委派与历史档位
 
-0134 保留创作档案中的历史档位原值，迁移后新档案没有档位默认值。授权仍由
-`production_command_authorizations` 保存。新受理的明确委派设置
-`explicit_director_delegation`，历史项目级档位授权留存原命令、状态与回执；
-待受理的历史委派失效。成片尾链沿用自己的确认和授权命令。
-存在待受理的导演委派时禁止降级，避免旧 Worker 恢复消费权限。允许降级时，迁移后的新项目按旧版的
-限制档位填充，原有档位原值恢复。
+单次明确委派以 `explicit_director_delegation` 写入 `production_command_authorizations`。
+成片尾链沿用自己的确认和授权命令。历史项目档位授权保留原命令、状态和回执，待受理的历史委派失效。
 
 ### 项目资料原件与提取
 
@@ -37,13 +31,12 @@ Alembic head: `0006_director_memory_promotions`。现行安装链从 `0001_initi
 研究实体承载，不得用原文提取冒充分析。上传与提取请求 Outbox 同事务；重试身份保存在
 对应修订的 extraction_requested 事件中，处理再次失败后的网络重发也不新增任务。
 HTTP 上传、资料界面和 dispatcher 处理循环沿同一修订身份接线，语义研究通过自己的分析清单与调用回执关联。
-旧迁移 0099 增加了 attempt 与 pending 扫描索引。当前重试递增 attempt，迟到结果不能覆盖新尝试。
+重试递增 attempt，迟到结果不能覆盖新尝试；扫描使用 pending 索引。
 [资料 Worker](../backend/app/workers/project_files.py) 按当前有效 Project → Workspace → Owner 有界扫描 pending 修订，
 逐项重做应用授权后处理。待处理状态在 PostgreSQL，进程重启后扫描恢复，Outbox 保持事务性通知职责。
 单文件处理、失败回执与扫描分别有界；失败回执不可写时保持 pending。
 
-0098 降级在存在资料关联时明确阻断，须先另行确定归档/恢复方案；空表可降级。回滚代码
-不删除对象存储原件。事务回滚留下的内容寻址对象不得即时补偿删除，因为可能被其它
+事务回滚留下的内容寻址对象不得即时补偿删除，因为可能被其它
 已提交关联引用；后续回收须核对引用与当前用途。
 
 ### 调度索引与历史保留
@@ -145,78 +138,6 @@ Turn/Invocation/工具回执不能串项目，外发策略头不能指向另一�
 ORM/迁移一致性与隔离是两类证据：分别用 `test_alembic_metadata_pg.py`、
 `test_director_agent_http_pg.py`（真实鉴权/工作区负例）及 `test_director_checkpoint_scope_pg.py`
 （实际 PostgreSQL checkpoint 范围）等既有用例核对，不把静态检查称为所有入口均已通过。
-
-## Removed tables and columns
-
-Migration 20260902_0051 removes:
-
-- Creation tables: creative_briefs, creative_brief_revisions, creation_plans,
-  planning_authorizations, agent_runs, materialization_operations;
-- controlled Director tables: director_workflow_runs,
-  creative_artifact_versions, budget_authorizations, approval_records,
-  change_proposals, impact_reports, workflow_step_runs, director_issues,
-  production_batches, production_batch_shots, budget_reservations;
-- identity tables: characters and character_references;
-- NodeRun production_batch_id and budget_reservation_id;
-- ProviderOperation agent_run_id;
-- user_project_preferences experience_mode and last_guided_step;
-- their retired PostgreSQL enum types and constraints.
-
-## Additions after the hard removal
-
-| Revision | Addition |
-|---|---|
-| 20260903_0052 | `project_creative_profiles` (start_type / template identity / director_autonomy / creative defaults / asset slot requirements / frozen strategy snapshot / optimistic version) — project facts only, never Runtime. |
-| 20260903_0053 | Project-scoped Final Film assembly graph scope. |
-| 20260903_0054 | Explicit idempotency key on exports. |
-| 20260903_0055 | Persisted credential revision identity on ProviderOperation. |
-| 20260907_0056 | Bounded Director turns and text invocation evidence. |
-| 20260908_0057–0060 | Recovery functions/grants for recoverable Director turns, fact reconciliation, Formal checkpoints and cancellation-requested Provider work. |
-| 20260909_0061 | `production_command_authorizations`: exact user-approved commands persisted before Director submission. |
-| 20260909_0062 | `director_inbox`, `director_wakeups`: atomic receipt/wakeup retention across process loss. |
-| 20260910_0063 | `app.emit_workbench_terminal_notice()` trigger on every `node_runs.status` write. |
-| 20260910_0064 | `director_invocations`: individual Director text invocation identity and validated output. |
-| 20260910_0065 | Director turn engine binding (`engine_version`, `state_schema_version`, `runtime_execution_id`, `runtime_revision`) and `director_runtime_controls`, `director_runtime_wakeups`, `director_runtime_signal_claims`. |
-| 20260910_0066 | Private `director_runtime_checkpoints` schema and its role. |
-| 20260916_0070 | Canonical Asset/AssetVersion lifecycle constraints, current Formal pointers, and one-time migration of legacy `metadata.tags` into `asset_tags` / `asset_tag_links`. |
-| 20260917_0071 | Remove the retired `face_review` node type and unused `export_format` / `export_status` PostgreSQL enum types; `project_stage` now reuses the shared ORM enum definition. |
-| 20260917_0072 | Add a SECURITY DEFINER outbox metrics query for process-wide pending count and oldest pending age. |
-| 20260919_0073 | Add bounded persisted Provider recovery discovery. |
-| 20260921_0074 | Persist the model IDs returned by immutable account catalog probe evidence. |
-| 20260921_0075 | Bind `provider_capability_evidence` to immutable `provider_connection_revisions` identity. |
-| 20260921_0076 | Seed protocol-level OpenAI-compatible image/video capability contracts (contracts, not concrete supplier models). |
-| 20260922_0077 | `human_review_decisions.decision` adds `demo_confirmed`; it records walkthrough confirmation but does not admit Formal media. |
-| 20260929_0074–0077 | Model-system branch: Global/Connection targets and availability; immutable product-policy, model-history, protocol and handler revisions. The unused parallel schema is removed by the current cleanup head. |
-| 20260929_0078–20260930_0082 | Local-media branch: SGLang H3 contracts, MiniMax H3 v2 text/video contract, and separate bindings per contract revision. |
-| 20261007_0084 | One-way cleanup of unused cutover/experiment storage and obsolete fields; one model authority, multiple independent connections, explicit new contract revisions. |
-| 20261007_0085 | `projects.deleted_at` and uniqueness of names among active projects. Deleted projects leave the workbench; production/provider evidence and media remain under their original IDs. |
-| 20261008_0086 | Remove the retired `audio.tts` key from `production_model_profiles.bindings`; voice execution remains owned by frozen `voice_execution` facts. |
-| 20261008_0087 | Remove workspace-entered Binding pricing and the constant `fallback_policy`; catalog pricing is informational only and historical ProviderOperation receipts are preserved. |
-| 20261024_0088 | Add partial indexes for unpublished outbox events, pending Director wakeups and queued NodeRuns; no execution identity or historical rows are rewritten. |
-| 20261027_0089 | Add nullable non-secret `gateway_ref` JSON to existing connections and immutable revisions. Submitted/unknown management writes reconcile by fixed ID. Downgrade refuses any written reference; restore a verified snapshot with retained secrets instead of dropping history. |
-| 20261027_0090 | Explicit media `auth_mode` on connections/revisions; bearer still requires its original credential, supported no-auth profiles require NULL. Availability uses NULLS NOT DISTINCT identity. Downgrade refuses retained no-auth revisions/evidence; no history is deleted or assigned a synthetic credential. |
-| 20261028_0091 | Add a bounded ownership-only scanner for journaled Final Film uploads; reclamation keeps Artifact references and runs object IO outside database transactions. |
-| 20261028_0092 | Add nullable `node_runs.next_attempt_at` and due-time filtering to the existing ownership-only queued resolver. Pending remote tasks release their lease and write the next Outbox event atomically. Frozen execution input, remote IDs and historical rows are unchanged. |
-| 20261030_0093 | Extend the existing ownership-only Provider recovery resolver to discover committed synchronous image receipts without inventing remote task IDs. Receipt identity and stored-object hash are checked by the execution path; unknown submissions remain fail-stop. |
-| 20261030_0094 | Add a partial expression index serving the `node_run.enqueue` Outbox dedupe lookup, so enqueue no longer scans a project's whole enqueue history. No table or data rewrite. |
-| 20261030_0095 | Add the missing `shot_human_locks.shot_id` and `exports.episode_id` foreign keys (orphan rows are cleaned first), require workspace ownership in the two Provider availability RLS policies, verify both sides of `asset_tag_links`, drop the retired 2-argument recovery resolver, revoke UPDATE/DELETE on the rotation-audit and bootstrap-singleton tables, and add the NULL-project workspace-profile name index. |
-| 20261007_0083 | Merge the model-system and local-media migration histories into one head without rewriting either branch. |
-| 20261103_0096 | Normalize legacy tag keys with Python casefold, merge equivalent vocabulary rows within each project while preserving every asset link, and remove the derived key's display-length cap. Downgrade refuses keys that would be truncated. |
-| 20261111_0097 | Link Agent Turns and messages to scoped threads; add Agent control fields and project-isolated tool-call receipts; exclude Agent Turns from Workflow recovery scans. |
-| 20261113_0098 | Project-private source associations, immutable original revision identity, scoped extraction receipts and RLS; populated-source downgrade is blocked. |
-| 20261113_0099 | Bounded pending-source discovery for the existing dispatcher, partial index and attempt fencing for late extraction results. |
-| 20261117_0100 | I1 worktree: explicit project work type/goal/audience/duration/episode plan and ownership candidate keys; legacy type stays NULL, downgrade refuses populated intent. Upgrade/constraints/refused downgrade and empty-field rollback verified on isolated quality databases (I1-01); local runtime remains 0099 until an explicit rollout. |
-| 20261117_0101 | Immutable source_extractions/source_fragments with schema-2 zero-based locators, processor evidence and extraction_schema_version; revisions gain the forward-only current_extraction_id and lose the legacy inline excerpts after a fail-closed conversion. Verified on isolated quality databases (I1-02): legacy conversion, blocked unknown locations, append-only grants, refused populated downgrade. |
-| 20261117_0102 | Continuous-goal MasterRun, immutable accepted plans and control receipts (M02), plus the Turn master_run/plan_revision binding and the ProposalItem decision candidate key. Verified on isolated quality databases (I2a-01): project RLS, append-only plan/receipt grants, deferred origin FK refusing workflow turns, terminal/archive invariants, refused populated downgrade, alembic check clean. |
-| 20261117_0103 | Trusted provider destinations and project egress policy with one mutable head (M03 part 1). Verified on isolated quality databases (I3-01): workspace-scoped destination RLS, project-scoped policy RLS, append-only revision grants, head-only UPDATE, head composite FK refusing another project's revision, refused populated downgrade, alembic check clean. Admission enforcement at real egress points remains I3-02. |
-| 20261117_0104 | Source-use subjects, immutable declarations/revocations and artifact provenance (M03 part 2). Verified on isolated quality databases (I3-02): project RLS on all three tables, append-only declaration/provenance grants, subject pointer advancing while history stays readable, refused populated downgrade, alembic check clean. Admission enforcement itself lives in the access egress_admission port, not in this schema row. |
-| 20261117_0105 | `artifact_reference_tokens.egress_admission` (nullable JSONB): new reference grants freeze the admission decision that allowed them; existing grants stay NULL and are never rewritten. Verified through the reference-issuance refusal tests and alembic check (I3-02). |
-| 20261203_0144 | Replace `idx_node_runs_queued_order` in place with the existing dispatcher eligibility predicate: queued or cancellation requested before start, ordered by `(created_at, id)`. Due time remains a query filter; no function, RLS, role, row or execution identity changes. Downgrade restores the former queued-only predicate. |
-| 20261203_0145 | Add `idx_node_runs_shot_created` on `node_runs (project_id, (input_snapshot->>'shot_id'), created_at DESC, id DESC)`: the Director diagnostic page filters one Shot through the JSON snapshot and orders newest-first, which previously scanned the project's whole run history. Plain transactional index build, no row or execution-identity rewrite; downgrade drops it. |
-
-No canonical Project, Shot, Artifact, ProviderOperation, or EditSession is
-deleted by these revisions. Revision 0070 backfills legacy Asset lifecycle and
-tag data before enforcing the canonical constraints.
 
 ## Schema invariants
 
@@ -1067,24 +988,6 @@ NodeRun与Attempt图示表达引用：一个attempt至多关联一个NodeRun；�
 所有GRANT后再执行精确REVOKE，并在真实运行login/成员关系下验证；owner和超级用户不作为RLS通过样本。
 本节没有启动数据库；上述是待实施与待测试合同。
 
-### 迁移依赖与回退设计
-
-先核验当前唯一head、实例catalog/roles/在途任务与完整受保护数据，再在隔离库验证。只追加新revision，
-不改103份历史迁移。版本号按实施时真实head分配，本设计不预先创建空迁移占号。
-
-1. 增加已有表候选键，先查重/查跨项目错配；有异常阻断，输出ID及数量的安全摘要，不自动删/合并。
-2. 新解析/研究/来源限制表先建根和不可变修订，再加循环current FK；导入既有excerpts只保留实际能证明的内容。
-3. 目标/Plan/Receipt按Run暂不current→Plan→Turn关联→循环FK，随后Flow三表/attempt与Turn互引。
-4. 知识/公共发布及项目链接依赖源身份和限制；按N05同owner跨Workspace冻结组合键及RLS。
-5. 外发目的地→策略revision/head→原调用证据/令牌扩展；旧操作不补造已发送准入。
-6. 分集会话/Export绑定，旧记录保持真实NULL；全新写入口必须新合同；统一应用注册器、权限、索引和扫描入口。
-7. 完整upgrade/check/RLS/并发/历史行与hash对比通过后才考虑切换写入；旧lease排空与删除另按O6。
-
-空新表可按反向依赖验证downgrade；存在来源/研究/公开引用/目标/回执时拒绝破坏性downgrade。
-代码回退先停止新接纳，保留读取/已有操作恢复与所有数据，不能把strict策略退成current。
-需要不可逆列删改或真实库恢复时给出备份验证、影响对象与动作，按主合同审批；隔离数据库实验允许自主。
-运行与恢复结论须绑定实际实例、候选和恢复证据。
-
 ### 数据行为验收边界
 
 | Case | 必须观察的结果 |
@@ -1491,62 +1394,8 @@ EditSession.timeline schema2新增API定义的Clip.source/audio_source判别引�
 最终render NodeRun.input_snapshot同时冻结这些来源与资格，Export仍只绑定同一不可变渲染快照，不复制源媒体所有权。
 现有Shot-only时间线保留schema1解释，用户显式Save新版本后转schema2，历史导出不重算hash。
 
-### D7迁移、切换与回退合同（设计，未执行）
+### 基线升级与恢复
 
-基线源码103个revision、head 20261113_0099；实施时重新核对，以下M编号是依赖批次而非占用Alembic revision。
-历史迁移不改写，不stamp跳过，当前head以前存在单向清理，验证只对新增批次选择合法downgrade边界。
-必须先辨认实际数据库/角色/镜像/活动任务；C10未知时不能把空质量库迁移成功冒充现有实例可升级。
+从独立空库验证当前 Alembic 链和应用角色，核对权限、约束及当前 ORM 一致性。现用实例的迁移头和恢复范围须单独核实，部署、升级和恢复使用同一提交的 API 与 Worker，见 [部署](DEPLOYMENT.md) 与 [发布](RELEASE.md)。
 
-| 批次 | 变更及依赖 | 准入/回退边界 |
-|---|---|---|
-| M01身份与约束 | 既有projects/workspaces/assets/versions/references/artifacts/episodes候选键、跨项目组合约束；所有新增列先按历史真实性允许NULL | 查重/错配/孤儿清单为0才建约束；异常不自动删/合并；原身份与正式指针hash不变 |
-| M02执行控制 | Run/Plan/Receipt、Flow/Step/Attempt、Turn关联、RuntimeControl checkpoint引用/epoch及SignalClaim结果 | 创建父表→子表→延迟循环FK→索引/权限；旧Agent只保留原读/停止路径，不迁移checkpoint冒充v2 |
-| M03用途与外发 | SourceUse三表、目的地/策略三表、Invocation/Operation/token准入字段及事件显式scope | 先窄函数/角色，再新准入；旧NULL事件标legacy不可广播；旧操作不补造准入 |
-| M04资料与研究 | Extraction/Fragment、ResearchResult/Revision/Citation、Analysis三表及文件current指针；依M01/M02/M03 | 既有提取确定转换，语义分析不在migration调用模型；启用新研究前控制/安全门必须实际通过 |
-| M05知识与公共资产 | Knowledge三表+项目引用、Publication/Item/项目链接、变体/令牌双scope、两类采用/创建回执 | 私有SELECT继续拒绝，owner与项目RLS分别验证；不自动把历史formal发布公共库 |
-| M06项目模型与语音 | Profile三个Binding/voice选项/迁移核对版本，voice能力/冻结Spec及引用消费者 | E04旧配置冲突清单，人工明确选择后ready；切换到新唯一写面，Edge新操作关闭，旧调用不重发 |
-| M07分集与交付 | work_type/目标、EditSession分集/范围确认/创建键、Export四列绑定与复合RESTRICT | 旧作品类型/会话范围保留未确认，旧导出不伪造NodeRun/Timeline绑定；新导出必须新合同 |
-| M08检索与切换核验 | 固定函数版本search_text/pg_trgm索引、事件writers/窄发现函数/完整权限、旧消费者清退 | 先验证数据及新读/写/恢复；有数据的新不可变表或旧列清理不得破坏性降级 |
-
-M04与M05允许先建空结构，但不在M02/M03验收前接入真实机构资料或启用自动模型研究。
-M07项目类型等基础列可在I1先增加；表中依赖用于约束引用/功能启用，不要求把所有SQL硬塞进一次大事务。
-索引默认普通事务建索引并安排维护窗口；需要在线并发索引时另列独立迁移/失败清理，不能将CONCURRENTLY塞入默认事务。
-不承诺滚动混跑旧应用：新增约束/事件scope/DTO切换后API、dispatcher和workers使用同一候选镜像，
-先停止新接纳再排空/封锁旧执行，不能让旧writer继续写缺scope或缺准入的新数据。
-
-#### native-text-v1确定转换
-
-已实际读取source_parser：TXT存line；CSV/TSV存row/column/line_start/line_end；DOCX存part/paragraph或table/row/column/paragraph，均1-based。
-转换逐个SourceExcerpt保留原text和原location，ordinal按旧数组顺序从0分配，绝不按非空项重新推算源行/段号。
-char_start/end按原文本Unicode code point计数，不是UTF-8字节或JavaScript UTF-16单元；浏览器定位需显式转换，
-含emoji/组合字符fixture验证，不为方便定位归一化或改写原文本/hash。
-
-| 旧location | 新schema2 locator | 必须保存的依据 |
-|---|---|---|
-| TXT line=n | paragraph_start=n-1,end=n,char_start=0,char_end=len(text)，container_key=text-lines | original_location及转换合同版本；这是源行定位，不冒称语义段落 |
-| CSV/TSV row=r,column=c | table_cells，sheet为固定CSV/TSV数据表名，row=[r-1,r)、column=[c-1,c) | 原物理line_start/line_end留evidence_meta，不把含换行单元格拆成多行事实 |
-| DOCX part,paragraph=p | paragraph=[p-1,p)、char=[0,len(text))，part_path原part、container_key=body | 原包内part只作标识，不能传给文件系统路径解析 |
-| DOCX table=t,row=r,column=c,paragraph=p | table_cells对应单元格；part_path原part，container_key包含table:t-1及cell-paragraph:p-1 | 同格多段保留各自ordinal与段身份，不压成一条伪引用 |
-
-仅对真实parsed且原location类型/数值/原parser合同已知的行转换；空/未知/损坏位置返回安全ID清单并阻断该转换，
-保留原值，不造页码/bbox/时间戳。processor_evidence记实际执行的迁移转换器版本/hash及原parser_version，
-不伪造旧时OCR/ASR或模型证据。旧记录无法证明的完整覆盖标unknown/location限制，不能满足新research_ready谓词。
-新Analysis不存在的旧项目仍是未研究；重新解析/研究是后续显式业务动作，不在migration内执行。
-新快照文本/原定位/原件hash逐行比对通过，再切换唯一读取/写入；旧excerpts列的删除另有保留证据与审批边界，
-不能在转换失败后以空数组代替原结果使Alembic继续。
-
-#### 迁移验证与回退
-
-隔离测试至少覆盖：空库到候选head、0099带合成代表数据到候选head、重复upgrade无额外变化、
-中途失败事务回滚、NULL/重复/错项目样本明确阻断、alembic check无漂移、所有新触发器/索引/GRANT/FORCE RLS真实存在。
-运行角色必须测试非owner、非superuser、NOBYPASSRLS、无继承owner；只检查ORM模型不能证明权限。
-比对保护集：原件/媒体hash、旧Operation/Invocation模型身份/远端ID、正式指针、旧Thread/Turn/checkpoint、
-已保存Timeline及导出绑定；不因本轮增加字段就改变这些既有事实。
-同样核验新只读修订UPDATE/DELETE/TRUNCATE拒绝、跨owner/Project组合FK、部分NULL逃逸、同版本并发只有一次成功。
-
-降级只在新增数据为空且没有新字段被业务使用的隔离库演练；检测到研究/公开引用/控制回执/新配置或新导出数据，
-必须拒绝破坏性downgrade并报告依赖数，不能先删数据。代码回退不能重新启用旧Edge、新调用fallback或绕过strict策略。
-已有新格式执行时保持同候选恢复能力，回退旧API之前要有只读/恢复兼容证明；没有证明选择修复前进。
-备份恢复是隔离验证路径，不是“恢复备份即安全回滚”：真实恢复可能丢掉备份之后的已计费/已受理事实，
-必须核对原操作差异并单独批准，不能恢复后自动跑旧队列。
-清理旧列/旧业务数据、不可逆迁移、真实恢复仍在主合同人工硬门；N11统一工程不自动豁免这些动作。
+恢复时核对原件和媒体哈希、正式指针、原 Provider 操作的执行身份与远端 ID、已保存时间线和导出绑定。现用实例的不可逆迁移或恢复须经 Owner 批准，恢复后按原身份对账在途任务。

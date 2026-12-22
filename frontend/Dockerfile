@@ -14,7 +14,7 @@ RUN npm run build
 
 FROM nginxinc/nginx-unprivileged:1.31.5-alpine
 
-ARG DRAMAFORGE_VERSION=0.1.0
+ARG DRAMAFORGE_VERSION=1.0.0
 ARG DRAMAFORGE_SOURCE_COMMIT=local
 
 LABEL org.opencontainers.image.title="DramaForge frontend" \

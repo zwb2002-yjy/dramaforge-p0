@@ -5,10 +5,10 @@
 # This is a local reproduction for development verification. It does not replace the
 # Release workflow run, the published artifacts or the GitHub required checks.
 #
-#   pwsh -File scripts/verify_offline_install.ps1 -Version 0.1.0 -KeepArtifacts
+#   pwsh -File scripts/verify_offline_install.ps1 -KeepArtifacts
 param(
     [int]$Port,
-    [string]$Version = "0.1.0",
+    [string]$Version = "1.0.0",
     [string]$WorkDir = "",
     [switch]$SkipBuild,
     [switch]$KeepArtifacts

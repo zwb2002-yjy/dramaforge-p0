@@ -3,16 +3,15 @@
 Status: current（入口见 [CURRENT.md](CURRENT.md)）
 迁移状态统一见 [DATA_MODEL.md](DATA_MODEL.md)。
 
-本文件定义 DramaForge **以后所有模块必须服从的架构世界观**。它是"宪法"，只回答
-"这个系统到底是什么、一个新模块应该归属哪里"。
+本文件定义 DramaForge 的系统结构与长期模块约束。
 
 与其他文档的分工（不要互相重复）：
 
 | 文档 | 只回答 |
 |---|---|
 | [CURRENT.md](CURRENT.md) | 当前哪些文档是权威的（索引） |
-| **本文件** | DramaForge 整体到底是什么（宪法 / 目标世界观） |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | 当前实际系统结构和组件实现（组织结构图） |
+| **本文件** | 系统主链、运行时和事实归属 |
+| [DIRECTOR_RUNTIME.md](DIRECTOR_RUNTIME.md) | 导演对话、历史检索与记忆结算 |
 | [PRODUCTION_RUNTIME.md](PRODUCTION_RUNTIME.md) | Production Runtime 怎么跑 |
 | [PRODUCTION_GRAPH.md](PRODUCTION_GRAPH.md) | Graph / Node / NodeRun 怎么定义与组织执行计划 |
 | [DOMAIN_VOCABULARY.md](DOMAIN_VOCABULARY.md) | 项目里的词只能是什么意思 |
@@ -28,20 +27,20 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 <a id="institution-scope"></a>
 ## 机构版适用范围与合同裁决
 
-当前机构版交付范围由 PRODUCT、CREATION_FLOW 与 Owner 确认的 N13 连续制作、N14 旧方案退役与 N15 机构版全面适用决定共同确定。单一 Director 与 Production Runtime、真实用户授权、权限隔离及唯一生产事实链继续适用。历史设计冻结与已替代的执行计划通过 Git 历史追溯。现行能力按下表落实业务职责。
+DramaForge 按单机构部署。工作空间、项目、成员角色和恢复模式共同约束访问与写入。产品范围由 [PRODUCT](PRODUCT.md) 和 [CREATION_FLOW](CREATION_FLOW.md) 说明。
 
 | 业务问题 | 现行规则 | 约束与领域权威 |
 |---|---|---|
 | 谁使用、交付什么 | 地方文化研究机构；动画宣传片、单集漫剧、多集连续漫剧分别验收 | 当前产品范围；[产品](PRODUCT.md#institution-product) |
-| 从哪里开始创作 | 可从资料或想法开始，也可独立研究、维护知识。用户在项目工作台操作当前作品，导演跟随当前项目和对象 | N02/N08/N10/N13；[用户旅程](CREATION_FLOW.md)、[工作台](FRONTEND_WORKBENCH.md)、[信息架构](INFORMATION_ARCHITECTURE.md) |
-| 导演在什么时候行动 | 普通对话使用有界 Turn。用户明确建立持续目标后由 MasterRun 关联已确认的计划，BusinessFlow 按步骤推进。暂停、取消、恢复分别作用于相应任务 | O1、O2、O3、O5、O6；[导演](DIRECTOR_RUNTIME.md) |
-| 谁能改变正式内容 | Director 提出有类型的制作方案。用户确认具体范围后由受控流程执行 Apply、Save、规则选用和 Export；直接用户编辑沿原领域入口执行，决定与回执各自真实记录 | N13；[创作主链](CREATION_FLOW.md)、[产品](PRODUCT.md) |
+| 从哪里开始创作 | 可从资料或想法开始，也可独立研究、维护知识。用户在项目工作台操作当前作品，导演跟随当前项目和对象 | [用户旅程](CREATION_FLOW.md)、[工作台](FRONTEND_WORKBENCH.md)、[信息架构](INFORMATION_ARCHITECTURE.md) |
+| 导演在什么时候行动 | 普通对话使用有界 Turn。用户明确建立持续目标后由 MasterRun 关联已确认的计划，BusinessFlow 按步骤推进。暂停、取消、恢复分别作用于相应任务 | [导演](DIRECTOR_RUNTIME.md) |
+| 谁能改变正式内容 | Director 提出有类型的制作方案。用户确认具体范围后由受控流程执行 Apply、Save、规则选用和 Export；直接用户编辑沿原领域入口执行，决定与回执各自真实记录 | [创作主链](CREATION_FLOW.md)、[产品](PRODUCT.md) |
 | 谁能产生媒体副作用 | Production Runtime 按实际目标、预览、模型身份、许可及具体授权接受命令。ProductionGraph、NodeRun、ProviderOperation、Artifact 各自记录唯一事实，未知提交只核对原身份 | 本宪法 §2、§4–§6；[生产](PRODUCTION_RUNTIME.md)、[执行图](PRODUCTION_GRAPH.md) |
-| 如何使用研究资料和资产 | 私有资料、固定来源、已发布知识、已采用公共资产各有边界；新写入、外发及实际取材分别复核用途。不得借共享读取私有原件 | 项目资料与共享授权；[数据](DATA_MODEL.md)、[接口](API.md) |
-| 如何选模型 | 平台配置受支持连接与 Binding，项目选定默认值，本次任务可明确覆盖；实际执行身份冻结，模型缺失或来源不合格时明确提示 | N06/N08；[模型](MODEL_PROVIDER.md) |
+| 如何使用研究资料和资产 | 来源限制沿原文、引用、场镜及复制、拆分和派生内容传递。文本上下文、媒体提示词和参考素材实际发送前均复核用途与目的地，权限或目的地未知时阻止发送 | [数据](DATA_MODEL.md)、[模型与外发](MODEL_PROVIDER.md#调用授权) |
+| 如何选模型 | 平台配置受支持连接与 Binding，项目选定默认值，本次任务可明确覆盖；实际执行身份冻结，模型缺失或来源不合格时明确提示 | [模型](MODEL_PROVIDER.md) |
 | 如何上线 | 同一候选通过 Full、Windows/WSL2、三类作品及恢复验收；真实费用、真实资料外发、现用实例变更和发布遵守 Owner 硬门 | 当前操作授权与交付条件；[验收](DEVELOPMENT.md)、[部署](DEPLOYMENT.md)、[发布](RELEASE.md) |
 
-退役范围包括专业版的项目级导演参与档、对应切换接口、模板自动／自由手动双路径的发布指标，以及与机构版媒体配置重复的旧写入入口。独立实验室和 2D／粗 3D 导演板退出机构版 HTTP 与默认工作台，原分支关系、运行身份、导演板数据及已发生的回执保留。旧 Workflow 的生产读投影按 O2 使用 production-workflow 命名；固定运行流程、BusinessFlow 与生产图各有独立语义。分镜精修、候选比较与回执查询仍按其业务职责使用。历史决定、历史运行快照及冻结哈希按原版本追溯，不成为新请求的默认授权。
+公开接口以 FastAPI 生成的 OpenAPI 为准，表结构以 Alembic 迁移为准。候选比较和采用走当前镜头工作台；生产事实通过 `production-workflow` 读取，业务步骤由 BusinessFlow 编排。历史分支关系、运行身份和回执按原身份读取，退役入口见 [API](API.md)。
 
 ## 一、媒体生产的唯一事实链
 

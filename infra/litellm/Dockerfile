@@ -6,7 +6,7 @@ RUN apk add --no-cache iptables \
     && ln -sf /usr/sbin/ip6tables-nft /usr/sbin/ip6tables
 COPY network_guard.py bootstrap_keys.py start.py /opt/dramaforge/
 ARG DRAMAFORGE_SOURCE_COMMIT=local
-ARG DRAMAFORGE_VERSION=0.1.0
+ARG DRAMAFORGE_VERSION=1.0.0
 LABEL org.opencontainers.image.revision=$DRAMAFORGE_SOURCE_COMMIT \
       org.opencontainers.image.version=$DRAMAFORGE_VERSION
 ENTRYPOINT ["python", "/opt/dramaforge/network_guard.py"]

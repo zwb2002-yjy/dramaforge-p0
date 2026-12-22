@@ -5,7 +5,7 @@ Thank you for helping make AI-assisted short-drama creation more reliable.
 ## Before opening a change
 
 - Use the [documentation index](docs/CURRENT.md) to find the relevant domain
-  rules and read the [architecture principles](docs/ARCHITECTURE.md).
+  rules and read the [architecture principles](docs/CANONICAL_ARCHITECTURE.md).
 - Agree the scope of large product, schema, workflow, security, or Provider changes
   in the existing issue or current Owner-authorized task; do not duplicate an
   accepted task contract merely to create another tracking artifact.

@@ -1,8 +1,3 @@
-
-
-
-
-
 # CURRENT — DramaForge 唯一文档入口
 
 本文件是仓库当前文档入口。代码、迁移、测试和运行结果是“现在实际是什么”的最终事实；
@@ -13,7 +8,7 @@ Golden/验收流水和一次性执行记录不留在当前树中，只通过 Git
 基线。文档中的当前实现不表示功能分支已合并、运行实例已更新、模型账号已验证或版本已发布。迁移头唯一记录在
 [DATA_MODEL.md](DATA_MODEL.md)，发布与签收条件见 [RELEASE.md](RELEASE.md)。
 
-## 未发布阶段的统一规则
+## 当前实现约束
 
 当前能力只保留一套实现：LangGraph 是唯一可执行 Director 引擎；媒体必须通过
 已确认的冻结模型计划 → NodeRun → ProviderOperation → Artifact 生产链。模型合同来自
@@ -42,7 +37,7 @@ DramaForge 的目标用户是地方文化研究机构工作人员，当前实现
 
 Director Runtime 负责提案和编排；Production Runtime 负责真实生产执行。
 用户通过显式 Apply / Save / Formal / Export 门决定哪些内容进入正式生产事实。
-Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动作的具体范围，并由同一持续目标受控执行。普通对话与历史计划不因此获得额外权限。
+用户可在完整制作计划中一次明确批准这些动作的具体范围，并由同一持续目标受控执行。
 
 机构版按当前 [PRODUCT](PRODUCT.md) 和[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)推进。产品与旅程合同分别回填
 [PRODUCT](PRODUCT.md) 和 [CREATION_FLOW](CREATION_FLOW.md)，不另建机构版架构宪法。
@@ -51,8 +46,7 @@ Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动
 
 | 领域 | 文档 |
 |---|---|
-| 架构宪法 | [CANONICAL_ARCHITECTURE.md](CANONICAL_ARCHITECTURE.md) |
-| 当前架构 | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 架构 | [CANONICAL_ARCHITECTURE.md](CANONICAL_ARCHITECTURE.md) |
 | 术语 | [DOMAIN_VOCABULARY.md](DOMAIN_VOCABULARY.md) |
 | 模块边界 | [MODULE_BOUNDARIES.md](MODULE_BOUNDARIES.md) |
 | 产品 | [PRODUCT.md](PRODUCT.md) |
@@ -83,7 +77,7 @@ Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动
 | 共享领域术语 | DOMAIN_VOCABULARY | 类型/公共合同与 Review；不检查普通变量或逐字文案 |
 | 路由、导航、用户门位置与界面术语 | [INFORMATION_ARCHITECTURE](INFORMATION_ARCHITECTURE.md) | 路由树、生产路由检查与组件行为测试；术语一致性由受影响测试和 Review 核对，不新增独立字符串扫描 |
 | 用户门、应用授权与归属、执行身份、幂等、恢复 | 对应领域权威；隔离见 [DATA_MODEL](DATA_MODEL.md#当前应用授权与后台归属) | 现有 Unit、PG Integration、关键 E2E；数据库约束和静态 import 门不能替代实际读写授权验证 |
-| 退役表面、目录与敏感文件、Provider 权威 | ARCHITECTURE 退役边界、目录策略、MODEL_PROVIDER | `check_canonical_surface.py` 检查代码标识符及精确合同字符串，忽略普通说明；目录与凭据由 `repo_guardrails.py` 检查，Provider 由 `check_provider_authority.py` 检查。静态引用检查不替代动态注册与实际行为验证 |
+| 退役表面、目录与敏感文件、Provider 权威 | [API](API.md)、目录策略、[MODEL_PROVIDER](MODEL_PROVIDER.md) | `check_canonical_surface.py` 检查代码标识符及精确合同字符串，忽略普通说明；目录与凭据由 `repo_guardrails.py` 检查，Provider 由 `check_provider_authority.py` 检查。静态引用检查不替代动态注册与实际行为验证 |
 | Agent 范围、授权与报告 | [AGENTS.md](../AGENTS.md#git-and-ownership) | 按当前任务中的明确授权和目标分支判断。已启用的本地 pre-push 拒绝直推 main。`repo_guardrails.py` 检查 Git 索引中的目录和凭据，不判断任务授权或审批 |
 | 验证选择、测试资产、产物生命周期 | DEVELOPMENT | 共享质量脚本及 `test_run_quality_script.py` / Compose 合同；批次与保留判断由任务审查落实 |
 | CI、集成与发布保护 | RELEASE | 本地测试验证工作流合同，GitHub Rulesets 限制分支与标签，发布工作流核对来源。远端配置、实际运行结果和 Owner 签收分别核验 |

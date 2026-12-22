@@ -8,7 +8,7 @@ Migration authority: [DATA_MODEL.md](DATA_MODEL.md)
 
 ## Contract rules
 
-N13 expands the existing project Director surfaces. `AgentRequest.intent` supports durable `supplement` linked to a predecessor and explicit `revise_goal` bound to the current goal revision. `continue_goal` with `purpose=discussion` permits scoped discussion while paused without resuming execution. Acceptance and result reads retain predecessor, goal, retry origin, proposal-item identifiers and bounded context/usage evidence.
+`AgentRequest.intent` supports durable `supplement` linked to a predecessor and explicit `revise_goal` bound to the current goal revision. `continue_goal` with `purpose=discussion` permits scoped discussion while paused without resuming execution. Acceptance and result reads retain predecessor, goal, retry origin, proposal-item identifiers and bounded context/usage evidence.
 
 `POST /projects/{project_id}/director/agent/turns/{turn_id}/retry` requires `expected_revision` and a new `request_key`; the original submitted intent is read server-side and already-effectful calls are not replayed. A turn that stopped on a pre-submission context change (`stale`) has sent nothing to the provider, so it is retryable under the same rule. A turn whose transport is `unknown_submission` or still `submission_started` is indeterminate: retrying it requires `confirm_unknown_submission=true`, which accepts a separate request built from the recorded intent; the original turn keeps its recorded transport status and is not resubmitted; without the flag it is refused with 409 `DIRECTOR_AGENT_RETRY_CONFIRMATION_REQUIRED`. `GET /projects/{project_id}/director/turns/{turn_id}/skill-product` reads an owned successful method result by `call_id`.
 
@@ -1749,7 +1749,7 @@ API-F04：导出重放先于当前版本检查、原timeline绑定、MP4/SRT字�
 
 原先的外部保留说明未记录必须维持的接入方或期限。按本次机构版裁决，独立 2D／粗 3D 导演板读写退出机构 HTTP 和 OpenAPI；原有状态、项目归属、外键及版本仍在持久化与备份中。此决定与创作镜头的 framing、场景设计和历史产物读取分别处理。
 
-## O2 生产工作流与业务步骤
+## 生产工作流与业务步骤
 
 | 只读 HTTP 合同 | 投影 |
 |---|---|
