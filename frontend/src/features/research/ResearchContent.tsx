@@ -82,10 +82,21 @@ export function RevisionDetails({
   projectId: string;
   revision: ResearchRevisionRead;
 }) {
-  const { time_review: privateReview, ...content } = revision.body;
+  const {
+    time_review: privateReview,
+    identity_review: identity,
+    event_stage_review: stageReview,
+    ...content
+  } = revision.body;
   const review =
     typeof privateReview === "object" && privateReview !== null
       ? (privateReview as { stage?: string; choice?: string; year?: string })
+      : null;
+  const decision =
+    identity && typeof identity === "object" && "decision" in identity ? identity.decision : null;
+  const separation =
+    stageReview && typeof stageReview === "object" && "decision" in stageReview
+      ? stageReview.decision
       : null;
   const phase = { first_build: "初建", rebuild: "复建", other: "其他明确事件" }[
     review?.stage as "first_build" | "rebuild" | "other"
@@ -104,38 +115,69 @@ export function RevisionDetails({
           {review.choice === "unknown" ? "人工判断：年份未知" : `人工选择：${review.year} 年`}
         </p>
       )}
+      {decision === "different" && <p>人工对照：不同身份，两个条目分别保留。</p>}
+      {decision === "unknown" && <p>人工对照：身份待确认，不合并条目。</p>}
       <ContentFields value={content} />
-      {revision.citations.length ? (
-        <ul aria-label="引用来源">
-          {revision.citations.map((citation) => (
-            <li key={citation.id}>
-              <q>{citation.quoted_text || "引用整段"}</q>
-              <span>
-                {" "}
-                · {citation.extraction_method}
-                {citation.source_available ? "" : " · 来源已不可用"}
-              </span>
-              <p>
-                {citation.filename} · 文件版本 {citation.file_version} ·{" "}
-                {locatorText(
-                  { ...citation.locator, ...citation.locator_override },
-                  citation.extraction_schema_version,
-                )}
-              </p>
-              {citation.source_available && (
-                <a download href={sourceOriginalUrl(projectId, citation.file_revision_id)}>
-                  下载引用版本的原件
-                </a>
-              )}
-              {citation.limitations?.length ? (
-                <p>{citation.limitations.map((code) => sourceLimits[code] ?? code).join("、")}</p>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p>此版本未附引文。</p>
-      )}
+      {separation === "different" || separation === "unknown" ? (
+        <section aria-label="事件阶段对照记录">
+          <p>
+            {separation === "different" ? "人工对照：不同事件阶段。" : "人工对照：事件阶段待确认。"}
+          </p>
+          <p>两条说法分别保留，不替换既有年代判断。</p>
+          <CitationList
+            projectId={projectId}
+            label="阶段对照依据"
+            citations={revision.citations.filter(({ claim_key }) => claim_key === "event_stage")}
+          />
+        </section>
+      ) : null}
+      <CitationList
+        projectId={projectId}
+        label="引用来源"
+        citations={revision.citations.filter(({ claim_key }) => claim_key !== "event_stage")}
+      />
     </>
+  );
+}
+
+function CitationList({
+  projectId,
+  label,
+  citations,
+}: {
+  projectId: string;
+  label: string;
+  citations: ResearchRevisionRead["citations"];
+}) {
+  if (!citations.length) return <p>此版本未附引文。</p>;
+  return (
+    <ul aria-label={label}>
+      {citations.map((citation) => (
+        <li key={citation.id}>
+          <q>{!citation.source_available ? "原文已不可用" : citation.quoted_text || "引用整段"}</q>
+          <span>
+            {" "}
+            · {citation.extraction_method}
+            {citation.claim_key === "identity" ? " · 同名对照依据" : ""}
+            {citation.source_available ? "" : " · 来源已不可用"}
+          </span>
+          <p>
+            {citation.filename} · 文件版本 {citation.file_version} ·{" "}
+            {locatorText(
+              { ...citation.locator, ...citation.locator_override },
+              citation.extraction_schema_version,
+            )}
+          </p>
+          {citation.source_available && (
+            <a download href={sourceOriginalUrl(projectId, citation.file_revision_id)}>
+              下载引用版本的原件
+            </a>
+          )}
+          {citation.limitations?.length ? (
+            <p>{citation.limitations.map((code) => sourceLimits[code] ?? code).join("、")}</p>
+          ) : null}
+        </li>
+      ))}
+    </ul>
   );
 }

@@ -30,7 +30,10 @@ from app.director.agent_tools import (
     openai_tools_from_specs,
 )
 from app.director.assistant_models import DirectorThread
-from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.director.business_flow_models import (
+    DirectorBusinessFlowStep,
+    DirectorBusinessFlowStepAttempt,
+)
 from app.director.creative_capabilities.agent_skills import build_agent_skill_context
 from app.director.film_revision import FilmRevisionBase
 from app.director.master_run_models import DirectorMasterRun
@@ -455,14 +458,24 @@ async def test_material_continuations_stay_inside_the_frozen_goal_grant(world: W
     registry = world.executor.registry
     context = world.context.model_copy(update={"goal_planning": True})
     spec = next(item for item in registry.specs(context) if item.name == tool)
-    assert set(spec.input_schema["properties"]) == {"cursor", "limit"}
+    properties = spec.input_schema["properties"]
+    assert set(properties) == {"cursor", "limit", "outfits_for_asset_id"}
+    assert properties["outfits_for_asset_id"] == {"format": "uuid", "type": ["string", "null"]}
+    assert spec.input_schema["additionalProperties"] is False
     assert spec.risk == "READ" and spec.side_effect == "none"
     assert registry.frozen_specs(context, [spec.model_dump(mode="json")]) == (spec,)
+    obsolete_snapshot = spec.model_dump(mode="json")
+    obsolete_snapshot["input_schema"]["properties"].pop("outfits_for_asset_id")
+    with pytest.raises(ValueError, match="no longer matches"):
+        registry.frozen_specs(context, [obsolete_snapshot])
     for scope in (world.context, context.model_copy(update={"scope_type": "story"})):
         assert registry.resolve(tool, scope) is None
         with pytest.raises(ValueError, match="frozen|Frozen"):
             registry.frozen_specs(scope, [spec.model_dump(mode="json")])
-    for args in ({"offset": 1}, {"limit": True}, {"limit": 51}, {"cursor": "broken"}):
+    for args in (
+        {"offset": 1}, {"limit": True}, {"limit": 51}, {"cursor": "broken"},
+        {"outfits_for_asset_id": "not-a-uuid"}, {"outfits_for_asset_id": [str(uuid4())]},
+    ):
         result = await world.executor.execute(
             name=tool, context=context, call_id="invalid", arguments=args,
         )
@@ -599,6 +612,80 @@ async def test_goal_execution_reads_original_scoped_receipts_without_side_effect
     assert not inaccessible.ok and inaccessible.data is None
     too_large = await observe(limit=11)
     assert too_large.error is not None and too_large.error.code == "ToolInputInvalid"
+
+
+async def test_goal_execution_prioritizes_current_unknown(world: World):
+    ctx = world.context
+    run_id, head, old, latest_id, prior_id, stale_plan_id, node_id = (uuid4() for _ in range(7))
+    now = datetime.now(UTC)
+    async with world.factory() as session:
+        await _thread(world, session)
+        session.add(DirectorMasterRun(
+            id=run_id, project_id=ctx.project_id, workspace_id=ctx.workspace_id,
+            actor_id=ctx.actor_id, source_thread_id=ctx.thread_id, origin_turn_id=ctx.turn_id,
+            goal="Review the current plan", current_plan_id=head,
+            status="paused", desired_state="pause", wait_reason="user_pause", control_epoch=2,
+        ))
+        for plan_id, revision, status, reason in (
+            (head, 2, "waiting_execution", "unknown_submission"),
+            (old, 1, "waiting_user", "PROVIDER_MEDIA_DOWNLOAD_FAILED"),
+        ):
+            step = DirectorBusinessFlowStep(
+                id=uuid4(), instance_id=uuid4(), supervisor_run_id=run_id,
+                plan_id=plan_id, plan_revision=revision, project_id=ctx.project_id,
+                scope_type="project", scope_entity_id=ctx.project_id,
+                step_key="adopt_media", status=status, wait_reason=reason,
+            )
+            session.add(step)
+            if plan_id == head:
+                kinds = [
+                    (prior_id, "failed", {"code": "PRIOR_FAILURE"}, 4),
+                    (latest_id, "unknown_submission", {
+                        "code": "PROVIDER_SUBMISSION_UNKNOWN", "node_run_id": str(node_id),
+                        "retryable": True, "untrusted_secret": "never project this",
+                    }, 1),
+                ]
+            else:
+                kinds = [(stale_plan_id, "waiting_user", {
+                    "code": "PROVIDER_MEDIA_DOWNLOAD_FAILED",
+                    "download_recovery": {"node_run_id": str(uuid4()), "private_link": "hidden"},
+                }, 9)]
+            for attempt_no, (attempt_id, attempt_status, receipt, elapsed) in enumerate(kinds, 1):
+                session.add(DirectorBusinessFlowStepAttempt(
+                    id=attempt_id, project_id=ctx.project_id, supervisor_run_id=run_id,
+                    plan_id=plan_id, plan_revision=revision, scope_type="project",
+                    scope_entity_id=ctx.project_id, step_id=step.id, instance_id=step.instance_id,
+                    attempt_no=attempt_no, input_hash="a" * 64, payload_hash="b" * 64,
+                    input_snapshot={"episode_number": 2, "generation_key": "closing-video"},
+                    action_kind="apply", action_key="complete_film.adopt_media",
+                    command_key=f"outcome-test:{attempt_id}", status=attempt_status,
+                    unresolved_external=attempt_status == "unknown_submission", receipt_ref=receipt,
+                    updated_at=now + timedelta(seconds=elapsed),
+                ))
+        await session.commit()
+
+    world.statements.clear()
+    row = await world.executor.execute(
+        name="goal_execution_get", arguments={"master_run_id": str(run_id), "limit": 3},
+        call_id="outcome", context=ctx,
+    )
+    assert row.ok and row.data is not None
+    current, historical, superseded = row.data["items"]
+    assert current["attempt_id"] == str(latest_id) and current["current_plan"]
+    assert current["episode_number"] == 2 and current["generation_key"] == "closing-video"
+    assert current["current_blocker"] == {
+        "step_key": "adopt_media", "status": "waiting_execution",
+        "wait_reason": "unknown_submission", "code": "PROVIDER_SUBMISSION_UNKNOWN",
+        "next_step": "check_original_submission_do_not_resubmit",
+        "original_node_run_id": str(node_id),
+    }
+    assert historical["attempt_id"] == str(stale_plan_id) and not historical["current_plan"]
+    assert superseded["attempt_id"] == str(prior_id) and superseded["current_plan"]
+    assert all("current_blocker" not in item for item in (historical, superseded))
+    assert "untrusted_secret" not in str(row.data) and "private_link" not in str(row.data)
+    assert not any(
+        sql.lstrip().startswith(("UPDATE", "INSERT", "DELETE")) for sql in world.statements
+    )
 
 
 async def test_execution_diagnostics_reuse_production_port_and_enforce_scope(world: World):

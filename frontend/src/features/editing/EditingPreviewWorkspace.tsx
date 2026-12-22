@@ -3,6 +3,8 @@ import { ChevronLeft, ChevronRight, Play, Pause } from "lucide-react";
 import { Button, Select, Tabs } from "../../components/ui";
 import { EditingSourcePreview } from "./EditingSourcePreview";
 import { EditingTimeline } from "./EditingTimeline";
+import { EditingVoiceFit } from "./EditingVoiceFit";
+import { EditingRepeatedRanges } from "./EditingRepeatedRanges";
 import { EditingCompositionPlayer } from "./EditingCompositionPlayer";
 import { previewEditTimeline, type TimelinePreviewRead } from "./api";
 import type { EditableTimeline } from "./useTimelineDraft";
@@ -46,6 +48,11 @@ export function EditingPreviewWorkspace({
   const [playRequest, setPlayRequest] = useState({ playing: false, revision: 0 });
   const playIntent = useRef(0);
   const [error, setError] = useState<string | null>(null);
+  const [voiceFitError, setVoiceFitError] = useState<{
+    signature: string;
+    clipId: string;
+    message: string;
+  } | null>(null);
   const [playhead, setPlayhead] = useState(
     () => timelineGeometry(draft.clips).items[selectedIndex]?.startMs ?? 0,
   );
@@ -63,6 +70,9 @@ export function EditingPreviewWorkspace({
   }, []);
   current.current = signature;
   const plan = loaded?.signature === signature ? loaded.plan : null;
+  const selectedClip = draft.clips[selectedIndex];
+  const selectedClipId = typeof selectedClip?.id === "string" ? selectedClip.id : undefined;
+  const voiceFit = plan?.voice_fit?.clip_id === selectedClipId ? plan?.voice_fit : undefined;
   const geometry = timelineGeometry(draft.clips, plan);
   const sourceSeek = useMemo(() => {
     const item = timelineGeometry(draft.clips, plan).items[selectedIndex];
@@ -94,16 +104,28 @@ export function EditingPreviewWorkspace({
     onSelectClip(index);
     seek(geometry.items[index]?.startMs ?? 0);
   };
-  async function updatePreview(startPlaying = false) {
+  async function updatePreview(startPlaying = false, voiceFitClipId?: string) {
     if (pending) return;
     pause();
     setPending(true);
     setError(null);
+    setVoiceFitError(null);
+    if (voiceFitClipId) setLoaded(null);
     const captured = signature;
     const capturedIntent = playIntent.current;
     try {
-      const compiled = await previewEditTimeline(projectId, sessionId, draft, baselineVersion);
+      const compiled = voiceFitClipId
+        ? await previewEditTimeline(projectId, sessionId, draft, baselineVersion, voiceFitClipId)
+        : await previewEditTimeline(projectId, sessionId, draft, baselineVersion);
       if (mounted.current && current.current === captured) {
+        if (
+          voiceFitClipId &&
+          (compiled.voice_fit?.clip_id !== voiceFitClipId ||
+            compiled.edit_session_id !== sessionId ||
+            compiled.baseline_version !== baselineVersion)
+        ) {
+          throw new Error("未取得本段的核对结果。请刷新后重试；不会改动草稿。");
+        }
         setLoaded({ signature: captured, plan: compiled });
         // A late compilation may update the plan, but cannot undo a later pause.
         const resume = startPlaying && playIntent.current === capturedIntent;
@@ -115,14 +137,19 @@ export function EditingPreviewWorkspace({
         }));
       }
     } catch (failure) {
-      if (mounted.current && current.current === captured)
-        setError(
+      if (mounted.current && current.current === captured) {
+        const message =
           failure instanceof ApiError && failure.status === 404
             ? copy.previewUnavailable
             : failure instanceof Error
               ? failure.message
-              : String(failure),
-        );
+              : String(failure);
+        if (voiceFitClipId) {
+          setVoiceFitError({ signature: captured, clipId: voiceFitClipId, message });
+        } else {
+          setError(message);
+        }
+      }
     } finally {
       if (mounted.current) setPending(false);
     }
@@ -272,6 +299,54 @@ export function EditingPreviewWorkspace({
             <ChevronRight size={18} aria-hidden="true" />
           </Button>
         </nav>
+        {plan &&
+          !pending &&
+          !error &&
+          plan.edit_session_id === sessionId &&
+          plan.baseline_version === baselineVersion && (
+            <EditingRepeatedRanges
+              plan={plan}
+              draftClips={draft.clips}
+              onLocate={({ clipId, timelineMs }) => {
+                if (current.current !== signature) return;
+                const index = draft.clips.findIndex((clip) => clip.id === clipId);
+                if (index < 0) return;
+                onSelectClip(index);
+                setMode("source");
+                seek(timelineMs);
+              }}
+            />
+          )}
+        {selectedClip && selectedClipId && onUpdateClip && (
+          <EditingVoiceFit
+            result={voiceFit}
+            error={
+              voiceFitError?.signature === signature && voiceFitError.clipId === selectedClipId
+                ? voiceFitError.message
+                : undefined
+            }
+            pending={pending}
+            onCheck={() => void updatePreview(false, selectedClipId)}
+            onApply={() => {
+              if (
+                pending ||
+                voiceFit?.status !== "extend" ||
+                voiceFit.voice_duration_ms == null ||
+                !Number.isSafeInteger(voiceFit.voice_duration_ms) ||
+                voiceFit.voice_duration_ms <= voiceFit.current_duration_ms ||
+                current.current !== signature
+              )
+                return;
+              pause();
+              const seconds = voiceFit.voice_duration_ms / 1000;
+              onUpdateClip(selectedIndex, {
+                ...selectedClip,
+                duration_seconds: seconds,
+                ...(voiceFit.visual_media_kind === "video" && { source_out_seconds: seconds }),
+              });
+            }}
+          />
+        )}
       </section>
       <EditingTimeline
         projectId={projectId}

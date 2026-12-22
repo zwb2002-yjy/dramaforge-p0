@@ -25,6 +25,7 @@ from app.director.complete_film_plan import (
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import MasterRunService
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
+from app.director.story_media_sources import recheck_workbench_story_media_sources
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
@@ -1888,10 +1889,14 @@ async def test_first_send_fences_queued_legacy_binding_and_accepts_current_film(
 
         async def isolated_first_send(
             db, *, node_run_id, already_claimed, before_planned_dispatch,
+            check_workbench_story_sources,
         ):
             run = await db.get(NodeRun, node_run_id)
             assert already_claimed and run is not None and run.status == "running"
             assert before_planned_dispatch is not None
+            assert check_workbench_story_sources is (
+                None if entrypoint == "unconfigured" else recheck_workbench_story_media_sources
+            )
             try:
                 await before_planned_dispatch(db, run)
             except (ConflictError, ValidationAppError) as error:
@@ -1926,7 +1931,10 @@ async def test_first_send_fences_queued_legacy_binding_and_accepts_current_film(
                 )
             assert tick.status_code == 200 and tick.json()["processed"] >= 1
         elif entrypoint == "process_one":
-            runtime = WorkerRuntime(session, before_planned_dispatch=require_node_run_dispatch)
+            runtime = WorkerRuntime(
+                session, check_workbench_story_sources=recheck_workbench_story_media_sources,
+                before_planned_dispatch=require_node_run_dispatch,
+            )
             assert await runtime.process_one(current_run_id)
             with pytest.raises(ConflictError):
                 await runtime.process_one(historical_run_id)

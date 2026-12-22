@@ -26,6 +26,7 @@ from app.director.wakeup import apply_director_wakeup
 from app.events.models import EventLog
 from app.execution.models import Artifact, GraphNode, NodeRun
 from app.production.application.events import append_production_notice
+from app.production.application.facts import ProductionFacts
 from app.production.command_models import ProductionCommandAuthorization
 from app.production.workbench_execution import WorkbenchExecutionService
 from app.shared.errors import ValidationAppError
@@ -345,7 +346,9 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
                 project_id=project.id,
                 event_id=decision_event.event_id,
             )
-            assert await apply_director_wakeup(session, inbox_id=inbox_id)
+            assert await apply_director_wakeup(
+                session, inbox_id=inbox_id, production_read_factory=ProductionFacts,
+            )
             runtime_wakeup = await session.scalar(
                 select(DirectorRuntimeWakeup).where(
                     DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
@@ -477,8 +480,11 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "formal_first", [True, False], ids=["formal-first-reconcile", "formal-after-execution"],
+)
 async def test_runtime_submits_only_the_persisted_production_authorization(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, formal_first: bool,
 ):
     dbname = f"dramaforge_d5_command_{uuid4().hex[:8]}"
     await _create_database(dbname)
@@ -703,76 +709,55 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             )
             await session.commit()
 
-        # Deliver Formal first. It stays canonical but must not enter a graph
-        # that is still interrupted on the production-fact checkpoint.
-        async with factory() as session:
-            await select_access_scope(
-                session,
-                user_id=actor.id,
-                workspace_id=project.workspace_id,
-                project_id=project.id,
-            )
-            formal_inbox_id = await receive_production_event(
-                session,
-                project_id=project.id,
-                event_id=formal_event_id,
-            )
-            await session.commit()
-        async with factory() as session:
-            await select_access_scope(
-                session,
-                user_id=actor.id,
-                workspace_id=project.workspace_id,
-                project_id=project.id,
-            )
-            assert await apply_director_wakeup(session, inbox_id=formal_inbox_id)
-            assert (
-                await session.scalar(
-                    select(func.count())
-                    .select_from(DirectorRuntimeWakeup)
-                    .where(
-                        DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
-                        DirectorRuntimeWakeup.kind == "resume",
+        async def deliver_event(event_id: UUID) -> UUID:
+            async with factory() as session:
+                await select_access_scope(
+                    session,
+                    user_id=actor.id,
+                    workspace_id=project.workspace_id,
+                    project_id=project.id,
+                )
+                inbox_id = await receive_production_event(
+                    session, project_id=project.id, event_id=event_id,
+                )
+                await session.commit()
+            assert await director.execute_director_wakeup({}, str(inbox_id))
+            return inbox_id
+
+        async def pending_resume() -> tuple[UUID, ResumeSignal] | None:
+            async with factory() as session:
+                await select_access_scope(
+                    session,
+                    user_id=actor.id,
+                    workspace_id=project.workspace_id,
+                    project_id=project.id,
+                )
+                wakeup = (
+                    await session.scalars(
+                        select(DirectorRuntimeWakeup).where(
+                            DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
+                            DirectorRuntimeWakeup.kind == "resume",
+                            DirectorRuntimeWakeup.completed_at.is_(None),
+                            DirectorRuntimeWakeup.dead_letter_at.is_(None),
+                        )
                     )
+                ).one_or_none()
+                return (
+                    (wakeup.id, ResumeSignal.model_validate(wakeup.payload))
+                    if wakeup is not None else None
                 )
-                == 0
-            )
-            await session.commit()
 
-        async with factory() as session:
-            await select_access_scope(
-                session,
-                user_id=actor.id,
-                workspace_id=project.workspace_id,
-                project_id=project.id,
-            )
-            inbox_id = await receive_production_event(
-                session,
-                project_id=project.id,
-                event_id=terminal_event_id,
-            )
-            await session.commit()
-        async with factory() as session:
-            await select_access_scope(
-                session,
-                user_id=actor.id,
-                workspace_id=project.workspace_id,
-                project_id=project.id,
-            )
-            assert await apply_director_wakeup(session, inbox_id=inbox_id)
-            terminal_wakeup = await session.scalar(
-                select(DirectorRuntimeWakeup).where(
-                    DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
-                    DirectorRuntimeWakeup.kind == "resume",
-                )
-            )
-            assert terminal_wakeup is not None
-            await session.commit()
-
-        assert await director.execute_director_runtime_wakeup(
-            {},
-            str(terminal_wakeup.id),
-        )
+        if formal_first:
+            # Early Formal stays canonical, but cannot resume the runtime while
+            # it is interrupted on the production-fact checkpoint.
+            await deliver_event(formal_event_id)
+            assert await pending_resume() is None
+        await deliver_event(terminal_event_id)
+        terminal_resume = await pending_resume()
+        assert terminal_resume is not None
+        assert terminal_resume[1].reference_id == terminal_event_id
+        assert terminal_resume[1].reason == "production_fact"
+        assert await director.execute_director_runtime_wakeup({}, str(terminal_resume[0]))
         async with factory() as session:
             await select_access_scope(
                 session,
@@ -808,31 +793,50 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             assert seeded_review.result_artifact_id is not None
             assert seeded_review.input_snapshot["upstream_artifact_id"] == str(_keyframe.id)
 
-        # Reconciliation now observes the already committed Formal fact and
-        # schedules the next signal without replaying production.
-        from app.workers import jobs
+        if formal_first:
+            # Reconciliation recovers the Formal fact whose inbox event arrived early.
+            from app.workers import jobs
 
-        monkeypatch.setattr(jobs, "get_session_factory", lambda: factory)
-        reconciliation = await jobs.reconcile_waiting_director_turns({})
-        assert reconciliation["reconciled"] >= 1
-        async with factory() as session:
-            await select_access_scope(
-                session,
-                user_id=actor.id,
-                workspace_id=project.workspace_id,
-                project_id=project.id,
-            )
-            formal_wakeup = await session.scalar(
-                select(DirectorRuntimeWakeup).where(
-                    DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
-                    DirectorRuntimeWakeup.kind == "resume",
-                    DirectorRuntimeWakeup.completed_at.is_(None),
-                    DirectorRuntimeWakeup.dead_letter_at.is_(None),
+            monkeypatch.setattr(jobs, "get_session_factory", lambda: factory)
+            reconciliation = await jobs.reconcile_waiting_director_turns({})
+            assert reconciliation["reconciled"] >= 1
+        else:
+            # The turn is now waiting for the exact production artifact and stage.
+            # Other persisted notices on the same shot are not decisions for it.
+            async with factory() as session:
+                await select_access_scope(
+                    session,
+                    user_id=actor.id,
+                    workspace_id=project.workspace_id,
+                    project_id=project.id,
                 )
-            )
-            assert formal_wakeup is not None
-            await session.commit()
-        assert await director.execute_director_runtime_wakeup({}, str(formal_wakeup.id))
+                wrong_stage = await append_production_notice(
+                    session, project_id=project.id, actor_id=actor.id,
+                    notice=FormalSelected(
+                        shot_id=shot.id, shot_version=current_shot.version,
+                        artifact_id=artifact.id, stage="image_keyframe",
+                    ),
+                )
+                wrong_artifact = await append_production_notice(
+                    session, project_id=project.id, actor_id=actor.id,
+                    notice=FormalSelected(
+                        shot_id=shot.id, shot_version=current_shot.version,
+                        artifact_id=_keyframe.id, stage="video",
+                    ),
+                )
+                await session.commit()
+            await deliver_event(wrong_stage)
+            assert await pending_resume() is None
+            await deliver_event(wrong_artifact)
+            assert await pending_resume() is None
+            formal_inbox_id = await deliver_event(formal_event_id)
+            assert not await director.execute_director_wakeup({}, str(formal_inbox_id))
+
+        formal_resume = await pending_resume()
+        assert formal_resume is not None
+        assert formal_resume[1].reference_id == formal_event_id
+        assert formal_resume[1].reason == "user_decision"
+        assert await director.execute_director_runtime_wakeup({}, str(formal_resume[0]))
         async with factory() as session:
             await select_access_scope(
                 session,

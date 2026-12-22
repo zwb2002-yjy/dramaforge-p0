@@ -24,9 +24,7 @@ from app.providers.contracts.common import (
     GenerationStatus,
 )
 from app.providers.contracts.text import (
-    TEXT_CONTEXT_BUDGET_ERRORS,
     TEXT_STRICT_WIRE_KEYS,
-    TextContextContract,
     TextGenerateRequest,
     TextMessage,
     text_request_hash,
@@ -37,6 +35,11 @@ from app.providers.model_profiles.slots import ModelSlot
 from app.providers.registry import ModelRegistry
 from app.providers.router import CapabilityRouter
 from app.shared.errors import ValidationAppError
+from app.shared.text_binding import (
+    TEXT_CONTEXT_BUDGET_ERRORS,
+    TextContextBudgetReceipt,
+    TextContextContract,
+)
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -129,6 +132,43 @@ def test_context_contract_keeps_unknown_models_unknown_and_validates_output_rese
     ):
         with pytest.raises(ValidationError):
             strict_text_budget(**fields)
+
+
+def test_frozen_context_contract_fingerprint_and_receipt_exclusions_stay_compatible() -> None:
+    contract = strict_text_budget()
+    fingerprint = "26553b190c60c7321cfe7ce3375e0fcd9f32dae147af903f71f03577f1a1d18f"
+    assert contract.fingerprint() == fingerprint
+    assert TextContextContract.model_validate(contract.model_dump(mode="json")).fingerprint() == (
+        fingerprint
+    )
+    receipt = TextContextBudgetReceipt(
+        counting_mode="exact",
+        contract_hash=fingerprint,
+        request_hash="b" * 64,
+        input_tokens=100,
+        reserved_output_tokens=4096,
+        context_window_tokens=16384,
+        counter_version=contract.counter_version,
+        proof="transient-proxy-proof",
+    )
+    assert receipt.model_dump(mode="json") == {
+        "counting_mode": "exact",
+        "contract_hash": fingerprint,
+        "request_hash": "b" * 64,
+        "input_tokens": 100,
+        "reserved_output_tokens": 4096,
+        "context_window_tokens": 16384,
+        "counter_version": contract.counter_version,
+    }
+    request = TextGenerateRequest(
+        messages=[TextMessage(role="user", content="回读")],
+        max_tokens=4096,
+        context_budget_receipt=receipt,
+    )
+    assert request.context_budget_receipt is receipt
+    assert request.model_dump(mode="json") == TextGenerateRequest(
+        messages=request.messages, max_tokens=4096,
+    ).model_dump(mode="json")
 
 
 async def test_strict_context_counts_complete_wire_and_consumes_only_its_matching_proof(

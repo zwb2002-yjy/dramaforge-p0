@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
+from datetime import UTC, datetime
 from time import perf_counter
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -28,12 +29,13 @@ from app.contracts.production_facts import (
 )
 from app.contracts.production_film import ProductionFilmPort
 from app.director.agent_audit import AgentToolAudit
+from app.director.agent_facts import GoalExecutionRead, read_goal_execution
 from app.director.agent_harness import (
     AgentHalt,
     AgentLimits,
 )
 from app.director.agent_history import AgentHistory, HistorySearchInput, HistorySearchRead
-from app.director.agent_leases import AgentLease
+from app.director.agent_leases import AgentLease, utc
 from app.director.agent_memory import include_memory_hits
 from app.director.agent_paging import PageFits
 from app.director.agent_sessions import AgentSessions
@@ -63,6 +65,7 @@ from app.director.delivered_film import (
     delivered_film_input,
     delivered_film_stale,
 )
+from app.director.dialogue_casting import SHOT_SPEAKER_TOOL
 from app.director.director_telemetry import observe_director_tool_denial
 from app.director.film_materials import require_film_materials_page
 from app.director.film_revision import (
@@ -71,6 +74,7 @@ from app.director.film_revision import (
     FilmRevisionBase,
     read_film_plan_section,
 )
+from app.director.film_timing_advice import timing_drafts
 from app.director.library_citations import select_citations
 from app.director.library_tools import (
     KnowledgeSearchInput,
@@ -83,6 +87,7 @@ from app.director.master_run_models import DirectorMasterRunPlan
 from app.director.master_runs import (
     MasterRunService,
 )
+from app.director.story_cast_setup import STORY_CAST_TOOL
 from app.director.text_admission import director_egress_decision
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
@@ -134,6 +139,33 @@ class FilmPlanBridge:
             session, plan=plan, project=project, actor_id=self._sessions.actor_id,
             thread_id=turn.thread_id, model_resolution=dict(turn.model_resolution),
         )
+
+    async def require_timing_advice(
+        self, session: AsyncSession, *, turn: DirectorTurn, project: Project, data: object,
+    ) -> None:
+        def stale() -> ValidationAppError:
+            return ValidationAppError(
+                "原配音时长或素材依据已变化，请重新读取。",
+                details={"code": "CONTEXT_STALE"},
+            )
+
+        saved = GoalExecutionRead.model_validate(data)
+        if (
+            turn.thread_id is None or turn.master_run_id != saved.master_run_id
+            or not 1 <= len(saved.items) <= 10
+            or turn.deadline is not None and utc(turn.deadline) <= datetime.now(UTC)
+        ):
+            raise stale()
+        live = await read_goal_execution(
+            session, project_id=project.id, actor_id=turn.actor_id, thread_id=turn.thread_id,
+            run_id=saved.master_run_id, delivery_only=False, limit=len(saved.items), offset=0,
+        )
+        planner = await self.planner(session, project)
+        advice = await planner.draft_voice_timing(turn, live)
+        if advice is None or timing_drafts(advice.read.model_dump(mode="json")) != timing_drafts(
+            data,
+        ):
+            raise stale()
 
     async def inline_draft(
         self, session: AsyncSession, *, turn: DirectorTurn, project: Project,
@@ -290,16 +322,21 @@ class ProposalBridge:
                 ))
             if spec is not None and call.name in {
                 "shot_prompt_propose", "project_delivery_plan_propose", SHOT_BATCH_TOOL,
+                SHOT_SPEAKER_TOOL,
+                STORY_CAST_TOOL,
             }:
                 from app.director.agent_proposals import (
                     AgentProposalRead,
                     DeliveryPlanProposalInput,
                     DeliveryPlanProposalRead,
+                    StoryCastProposalRead,
                     create_agent_shot_proposal,
+                    create_agent_speaker_proposal,
+                    create_agent_story_cast_proposal,
                 )
 
                 try:
-                    proposal: AgentProposalRead | DeliveryPlanProposalRead
+                    proposal: AgentProposalRead | DeliveryPlanProposalRead | StoryCastProposalRead
                     sources = read_source_basis(turn.response_summary.get("source_basis"))
                     project = await self._sessions.reader(session).project()
                     await self._sources.check_turn_sources(
@@ -307,6 +344,9 @@ class ProposalBridge:
                     )
                     if call.name == "project_delivery_plan_propose":
                         plan_input = DeliveryPlanProposalInput.model_validate(call.arguments)
+                        await self._sources.check_timing_before_proposal(
+                            session, project=project, turn=turn,
+                        )
                         if turn.master_run_id is None:
                             raise ValidationAppError("当前轮次没有已绑定的成片目标")
                         planner = await self._film.planner(session, project)
@@ -358,6 +398,17 @@ class ProposalBridge:
                             plan_id=plan.id,
                             observed_versions=dict(context.expected_versions),
                         )
+                    elif call.name == STORY_CAST_TOOL:
+                        async with session.begin_nested():
+                            proposal = await create_agent_story_cast_proposal(
+                                session, turn=turn, context=context, arguments=dict(call.arguments),
+                                call_id=call.call_id, sources=sources,
+                            )
+                    elif call.name == SHOT_SPEAKER_TOOL:
+                        async with session.begin_nested():
+                            proposal = await create_agent_speaker_proposal(
+                                session, turn=turn, context=context, arguments=dict(call.arguments),
+                            )
                     else:
                         proposal = await create_agent_shot_proposal(
                             session,
@@ -376,7 +427,11 @@ class ProposalBridge:
                     diagnostics: list[dict[str, str]] = []
                     if detail == "PROPOSAL_TARGET_CHANGED":
                         code = "ProposalTargetChanged"
-                    elif isinstance(exc, ConflictError) or detail == "SOURCE_USE_CONTEXT_CHANGED":
+                    elif isinstance(exc, ConflictError) or detail in (
+                        "CONTEXT_STALE", "ContextStale", "SOURCE_USE_CONTEXT_CHANGED",
+                    ):
+                        # A lost source proof must stop the turn instead of being
+                        # passed back to the model as a generic proposal failure.
                         code = "ContextStale"
                     elif isinstance(exc, NotFoundError) or (
                         isinstance(detail, str)
@@ -493,6 +548,28 @@ class ProposalBridge:
                 film, request=request, content_bytes=min(4096, limit // 8),
             )
             return result.model_copy(update={"delivered_first_frames": first_frames})
+
+        async def advise_goal_execution(
+            session: AsyncSession, scope: ToolContext, execution: GoalExecutionRead, fits: PageFits,
+        ) -> GoalExecutionRead:
+            nonlocal read_sources
+            turn = await self._sessions.turn(session, scope.turn_id, lock=False)
+            if turn.master_run_id != execution.master_run_id:
+                return execution
+            project = await self._sessions.reader(session).project()
+            planner = await self._film.planner(session, project)
+            advice = await planner.draft_voice_timing(turn, execution)
+            if advice is None or not fits(advice.read):
+                return execution
+            try:
+                # The draft includes the original clip text and identities, just like
+                # an explicit frozen plan section read. Keep its existing source fence.
+                read_sources = await self._film.plan_sources(
+                    session, turn=turn, project=project, plan=advice.plan,
+                )
+            except AppError:
+                return execution
+            return advice.read
 
         async def read_history(
             session: AsyncSession,
@@ -624,6 +701,7 @@ class ProposalBridge:
             formal_story_reader=read_story,
             execution_diagnostics_reader=read_execution_diagnostics,
             goal_film_plan_reader=read_goal_film_plan,
+            goal_execution_advisor=advise_goal_execution,
             library_reader=library_reader,
             skill_snapshot=skill_snapshot,
             allowed_tools=frozenset(item.name for item in specs),

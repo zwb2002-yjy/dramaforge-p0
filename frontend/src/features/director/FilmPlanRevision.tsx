@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { FilmCharacterImpact } from "../../components/FilmCharacterImpact";
+import { FilmVersionImpact } from "../../components/FilmVersionImpact";
 import { Alert, Button, Disclosure } from "../../components/ui";
 import { apiGet } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
@@ -89,7 +89,8 @@ export function FilmPlanRevision({
         {revision.base.kind === "delivered" ? "以已交付版本" : "依据原方案"} v
         {revision.base.plan_revision} 修改；确认后才会使用新方案。
       </p>
-      <FilmCharacterImpact impacts={revision.character_version_impacts ?? []} />
+      <FilmVersionImpact impacts={revision.character_version_impacts ?? []} />
+      <FilmVersionImpact impacts={revision.scene_version_impacts ?? []} kind="scene" />
       {revision.episode_impacts?.length ? (
         <FilmRevisionImpact impacts={revision.episode_impacts} />
       ) : null}

@@ -9,7 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.contracts.film_character_impact import FilmCharacterVersionImpact
+from app.contracts.film_character_impact import FilmAssetVersionImpact, FilmCharacterVersionImpact
 from app.director.story_expression_read import AppliedStoryExpressionRead
 from app.director.text_transport import DirectorInvocationEvidence
 from app.production.asset_commands import (
@@ -398,6 +398,9 @@ class AssetAdoptionEligibilityRead(BaseModel):
     generated_members: list[GeneratedAdoptionMemberRead]
     eligibility_fingerprint: str
     character_version_impact: FilmCharacterVersionImpact | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    scene_version_impact: FilmAssetVersionImpact | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
 

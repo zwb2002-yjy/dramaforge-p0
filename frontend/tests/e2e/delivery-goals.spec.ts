@@ -651,7 +651,7 @@ async function confirmPlan(page: Page, subject: ReturnType<Page["getByRole"]>, l
   await expect(dialog).toBeHidden();
 }
 
-test("a newly created project expands from the centered Director to production when a plan arrives", async ({
+test("a newly created project opens central production when a plan arrives without replacing the right Director input", async ({
   page,
 }) => {
   const title = "馆藏灯影的首次制作";
@@ -684,23 +684,41 @@ test("a newly created project expands from the centered Director to production w
 
   const workspace = page.getByTestId("project-workspace");
   const director = composer(page);
-  const screening = page.getByRole("region", { name: "作品放映台" });
+  const input = director.getByRole("textbox", { name: "给导演的想法" });
+  const tools = workspace.getByRole("navigation", { name: "项目工具" });
+  const templates = workspace.getByRole("group", { name: "创作模板" });
+  const screening = workspace.getByRole("region", { name: "作品放映台" });
   await expect(workspace).toHaveAttribute("data-layout", "initial");
   await expect(screening).toBeHidden();
-  await expect(workspace.getByRole("button", { name: "单集漫剧", exact: true })).toBeVisible();
-  const initialBounds = (await director.boundingBox())!;
-  expect(Math.abs(initialBounds.x + initialBounds.width / 2 - 720)).toBeLessThan(30);
+  await expect(templates.getByRole("button", { name: "单集漫剧", exact: true })).toBeVisible();
+  await input.evaluate((element) => element.setAttribute("data-initial-composer", "true"));
+  const [left, initialCenter, right] = await Promise.all([
+    tools.boundingBox(),
+    templates.boundingBox(),
+    director.boundingBox(),
+  ]);
+  expect(left!.x + left!.width).toBeLessThanOrEqual(initialCenter!.x + 1);
+  expect(initialCenter!.x + initialCenter!.width).toBeLessThanOrEqual(right!.x + 1);
 
   await startFilm(page, title);
   await expect(workspace).toHaveAttribute("data-layout", "expanded");
+  await expect(templates).toHaveCount(0);
   await expect(screening).toBeVisible();
+  await expect(input).toHaveAttribute("data-initial-composer", "true");
+  await expect(page.locator("#project-director-message")).toHaveCount(1);
   await expect
     .poll(async () => {
-      const left = (await director.boundingBox())!;
-      const right = (await screening.boundingBox())!;
-      return left.x + left.width <= right.x + 1 && left.width < right.width;
+      const left = (await tools.boundingBox())!;
+      const center = (await screening.boundingBox())!;
+      const right = (await director.boundingBox())!;
+      return (
+        left.x + left.width <= center.x + 1 &&
+        center.x + center.width <= right.x + 1 &&
+        center.width > right.width
+      );
     })
     .toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(state.writes).toEqual(["create_goal"]);
   expect(state.confirmations).toEqual([]);
   expect(state.productionWrites).toEqual([]);
@@ -1129,6 +1147,10 @@ for (const continueAfterApply of [false, true]) {
     await goalsList.getByRole("button", { name: "继续讨论这个目标" }).click();
     const goals = panel.getByRole("region", { name: "本次制作方案与进度" });
     await draft.fill("核对第二集字幕的文化用语");
+    await page.reload();
+    await expect(draft).toHaveValue("核对第二集字幕的文化用语");
+    await expect(panel.getByText("继续讨论 · 两集水巷灯会")).toBeVisible();
+    expect(state.writes).toEqual(["pause"]);
     await panel.getByTestId("director-agent-send").click();
     await expect(draft).toHaveValue("");
     expect(state.messages[0]).toMatchObject({
@@ -1210,10 +1232,17 @@ for (const continueAfterApply of [false, true]) {
       "accepted",
       ...(!continueAfterApply ? ["resume"] : []),
     ]);
+    await draft.fill("这份尚未发出的目标草稿");
     await goals.getByRole("button", { name: "取消目标" }).click();
     await cancel.getByRole("button", { name: "确认取消目标" }).click();
     await expect(goals.getByText("已取消", { exact: true })).toBeVisible();
-    await expect(panel.getByText("这项持续目标已结束，可以继续项目对话。")).toBeVisible();
+    await expect(
+      panel.getByText("这项制作目标已结束。草稿已保留，退出目标讨论后可以继续。"),
+    ).toBeVisible();
+    await expect(panel.getByTestId("director-agent-send")).toBeDisabled();
+    await expect(draft).toHaveValue("这份尚未发出的目标草稿");
+    await panel.getByRole("button", { name: "退出目标讨论", exact: true }).click();
+    await expect(draft).toHaveValue("这份尚未发出的目标草稿");
     await draft.fill("另讨论展览导语");
     await panel.getByTestId("director-agent-send").click();
     await expect.poll(() => state.messages.length).toBe(4);

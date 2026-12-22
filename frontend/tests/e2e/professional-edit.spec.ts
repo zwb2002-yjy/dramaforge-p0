@@ -82,8 +82,17 @@ test("export voices are previewed and confirmed per operation after selecting a 
   await page.goto(`/projects/${PROJECT_ID}?tool=editing`);
   await page.getByTestId("create-edit-session").click();
   await page.getByText("本次导出配音", { exact: true }).click();
-  await page.getByRole("combobox", { name: "本次语音模型" }).click();
-  await page.getByRole("option", { name: "narrator · 工作室语音" }).click();
+  const model = page.getByRole("combobox", { name: "本次语音模型" });
+  // The input is rendered while the disclosure still clips and scrolls its contents.
+  // Choose the model after that motion settles, not at an intermediate click position.
+  await expect(
+    page
+      .locator('.ant-collapse-panel-active:not([class*="ant-motion-collapse"])')
+      .filter({ has: model }),
+  ).toBeVisible();
+  await model.click();
+  await expect(model).toHaveAttribute("aria-expanded", "true");
+  await page.getByRole("option", { name: "narrator · 工作室语音", exact: true }).click();
   const voice = page.getByRole("combobox", { name: "本次音色" });
   await voice.click();
   await page.getByRole("option", { name: "soft", exact: true }).click();

@@ -67,6 +67,7 @@ from app.director.effect_metrics import runtime_effect_verdict
 from app.director.frame_review import frame_review_answer
 from app.director.interjections import consume_interjections
 from app.director.library_citations import select_citations, visible_citations
+from app.director.research_discussion import is_excerpt_discussion
 from app.director.runtime.checkpoint_refs import CheckpointRef, epoch_key
 from app.director.runtime.control import DirectorRuntimeControlService, database_time
 from app.director.runtime.heartbeat import LeaseHeartbeat
@@ -511,6 +512,8 @@ class TurnLifecycle:
         the answer and records ``invalid`` with a bounded reason.
         """
         assert turn.thread_id is not None
+        if is_excerpt_discussion(turn.intent_snapshot):
+            return MemoryUpdateResult(None, {"status": "missing"}), reason
         try:
             project = await self._sessions.reader(session).project()
         except AppError:

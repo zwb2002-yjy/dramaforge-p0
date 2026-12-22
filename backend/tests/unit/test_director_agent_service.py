@@ -86,7 +86,7 @@ async def test_long_turn_usage_advisory_is_reported_without_halting(agent_world)
 async def test_strict_window_preflight_precedes_start_and_never_replays_unknown(
     agent_world, monkeypatch, outcome,
 ):
-    from app.providers.contracts.text import TextContextBudgetReceipt
+    from app.shared.text_binding import TextContextBudgetReceipt
     from tests.unit.test_litellm_text_bridge import strict_text_budget
 
     world = agent_world
@@ -161,7 +161,7 @@ async def test_strict_window_retry_loops_inside_one_model_step(agent_world, monk
     The retry must drop exactly one more complete history group per count and must
     submit the request that was actually counted last.
     """
-    from app.providers.contracts.text import TextContextBudgetReceipt
+    from app.shared.text_binding import TextContextBudgetReceipt
     from tests.unit.test_litellm_text_bridge import strict_text_budget
 
     world = agent_world
@@ -2418,6 +2418,99 @@ async def test_scope_denial_skips_reads_or_halts_proposals_and_preserves_receipt
         assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
 
 
+@pytest.mark.parametrize("revoke", [False, True])
+async def test_saved_speaker_rechecks_asset_permission_before_next_model_call(
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch, revoke: bool,
+) -> None:
+    from app.access.guard import select_access_scope
+    from app.assets.models import Asset
+    from app.director.proposal_bridge import ProposalBridge
+    from app.director.workflows.character_participation import (
+        DialogueRole,
+        ShotCharacterParticipation,
+        ShotParticipationPlan,
+        participation_director_state,
+    )
+    from app.production.application.run_facts import ProductionRunFacts
+    from app.storage.minio_store import InMemoryObjectStore
+    from tests.fixtures.film_narration import seed_narration_still
+
+    world = agent_world
+    original = world.service
+    world = replace(world, service=DirectorAgentService(
+        world.factory, actor_id=original.actor_id, workspace_id=original.workspace_id,
+        project_id=original.project_id, run_production_factory=ProductionRunFacts,
+    ))
+    marker = "仅用于声源撤权测试的角色名"
+    async with world.factory.begin() as session:
+        project = await session.get(Project, world.service.project_id)
+        actor = await session.get(User, world.service.actor_id)
+        shot = await session.get(Shot, world.shot_id)
+        assert project is not None and actor is not None and shot is not None
+        await select_access_scope(
+            session, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+        )
+        source = await seed_narration_still(
+            session, project, actor, InMemoryObjectStore(),
+            key="protected-speaker", name=marker, kind="character",
+        )
+        asset_id = UUID(source["asset_id"])
+        shot.dialogue = "夜里的石桥很安静。"
+        shot.director_state = participation_director_state(ShotParticipationPlan(participations=[
+            ShotCharacterParticipation(
+                asset_id=asset_id, asset_version_id=UUID(source["asset_version_id"]),
+                dialogue_role=DialogueRole.SPEAKING,
+            ),
+        ]))
+
+    original_step = ProposalBridge.tool_step
+
+    async def revoke_after_durable_read(self, context, lease, call, step):
+        receipt = await original_step(self, context, lease, call, step)
+        if call.call_id == "protected-speaker":
+            assert receipt["ok"] and receipt["data"]["saved_dialogue_speaker"] == {
+                "asset_id": str(asset_id), "asset_version_id": source["asset_version_id"],
+                "display_name": marker, "version_number": 1,
+            }
+            if revoke:
+                async with world.factory.begin() as session:
+                    asset = await session.get(Asset, asset_id)
+                    assert asset is not None
+                    asset.allow_ai = False
+                    asset.ai_permission_revision += 1
+        return receipt
+
+    monkeypatch.setattr(ProposalBridge, "tool_step", revoke_after_durable_read)
+    thread = await world.service.open_thread(AgentThreadCreate())
+    model = ScriptedModel(
+        read_shot(world.shot_id, call_id="protected-speaker"),
+        AgentModelResponse(text="已核对当前对白。"),
+    )
+    result = await submit(world, thread.id, AgentRequest(
+        content="读取当前镜头的台词和说话人", request_key="saved-speaker-source",
+    ), model=model)
+    async with world.factory() as session:
+        calls = list(await session.scalars(select(DirectorInvocation).where(
+            DirectorInvocation.turn_id == result.turn_id,
+        )))
+        turn = await session.get(DirectorTurn, result.turn_id)
+        assert turn is not None
+        [read] = turn.response_summary["tool_source_bases"][
+            "protected-speaker"
+        ]["source_basis"]["asset_reads"]
+        assert read["asset_id"] == str(asset_id)
+        assert len(calls) == (1 if revoke else 2)
+        assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+    if revoke:
+        assert result.stop_reason == "context_stale" and len(model.calls) == 1
+        assert marker not in str(model.calls)
+        assert source["asset_version_id"] not in str(model.calls)
+    else:
+        assert result.status == "completed" and len(model.calls) == 2
+        assert marker in str(model.calls[1]["messages"])
+        assert source["asset_version_id"] in str(model.calls[1]["messages"])
+
+
 async def test_director_metrics_count_checkpoint_evidence_once(agent_world: AgentWorld) -> None:
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
@@ -2454,6 +2547,225 @@ async def test_director_metrics_count_checkpoint_evidence_once(agent_world: Agen
         _metric_value(sample) - value for sample, value in zip(samples, before, strict=True)
     ]
     assert observed == [7, 1]
+
+
+@pytest.mark.parametrize("case", [
+    "normal", "plain-discussion", "discussion-purpose", "no-participation", "cross-project",
+    "role-hidden", "model-invents-target", "shot-stale", "role-revoked",
+])
+async def test_explicit_speaker_choice_uses_the_ordinary_durable_apply(
+    agent_world, case, configured_director_runtime, monkeypatch,
+) -> None:
+    import httpx
+    from app.access.guard import select_access_scope
+    from app.api.v1.director import router as director_router
+    from app.assets.models import Asset
+    from app.config import get_settings
+    from app.director import context_assembler
+    from app.director.agent_contracts import AgentUIContext, SelectedReference
+    from app.director.dialogue_casting import SHOT_SPEAKER_TOOL, SPEAKER_REQUEST
+    from app.director.workflows.character_participation import (
+        DialogueRole,
+        ShotCharacterParticipation,
+        ShotParticipationPlan,
+        participation_director_state,
+    )
+    from app.shared.db import get_session
+    from app.shared.security import (
+        CSRF_COOKIE,
+        CSRF_HEADER,
+        SESSION_COOKIE,
+        issue_csrf_token,
+        issue_session_token,
+    )
+    from app.storage.minio_store import InMemoryObjectStore
+    from fastapi import FastAPI
+    from tests.fixtures.film_narration import seed_narration_still
+
+    world = agent_world
+    async with world.factory.begin() as session:
+        project = await session.get(Project, world.service.project_id)
+        actor = await session.get(User, world.service.actor_id)
+        shot = await session.get(Shot, world.shot_id)
+        assert project is not None and actor is not None and shot is not None
+        await select_access_scope(
+            session, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+        )
+        store = InMemoryObjectStore()
+        original = await seed_narration_still(
+            session, project, actor, store, key="old-speaker", name="小舟", kind="character",
+        )
+        requested = await seed_narration_still(
+            session, project, actor, store, key="new-speaker", name="阿岚", kind="character",
+            color=(75, 120, 150),
+        )
+        chosen = requested
+        shot.dialogue = "灯已经挂好了。"
+        roles = [
+            ShotCharacterParticipation(
+                asset_id=UUID(role["asset_id"]), asset_version_id=UUID(role["asset_version_id"]),
+                identity_reference_ids=[UUID(role["asset_version_reference_id"])],
+                dialogue_role=DialogueRole.SPEAKING if index == 0 else DialogueRole.LISTENING,
+                action="指向石桥" if index == 0 else "看着河水",
+            )
+            for index, role in enumerate((original, requested))
+            if case != "no-participation" or index == 0
+        ]
+        shot.director_state = participation_director_state(
+            ShotParticipationPlan(participations=roles),
+        )
+        original_version = shot.version
+        original_state = shot.director_state
+        if case == "role-hidden":
+            hidden = await session.get(Asset, UUID(requested["asset_id"]))
+            assert hidden is not None
+            hidden.allow_ai = False
+        if case == "cross-project":
+            other = await session.get(Project, world.other_project_id)
+            assert other is not None
+            await select_access_scope(
+                session, user_id=actor.id, workspace_id=other.workspace_id, project_id=other.id,
+            )
+            chosen = await seed_narration_still(
+                session, other, actor, store, key="outside-cast", name="别的项目", kind="character",
+            )
+
+    thread = await world.service.open_thread(AgentThreadCreate())
+    model = ScriptedModel(AgentModelResponse(tool_calls=[AgentToolCall(
+        call_id="choose-speaker", name=SHOT_SPEAKER_TOOL,
+        arguments={"asset_id": original["asset_id"]} if case == "model-invents-target" else {},
+    )]), AgentModelResponse(text="不能保存不在当前镜头中的角色。"))
+    goal_id, revision = None, None
+    if case == "discussion-purpose":
+        from app.director.master_run_models import DirectorMasterRun
+
+        goal = await submit(
+            world, thread.id,
+            AgentRequest(content="继续完善灯会故事", request_key="speaker-review-goal",
+                         intent="create_goal"),
+            model=ScriptedModel(AgentModelResponse(text="已记录故事目标。")),
+        )
+        async with world.factory() as session:
+            run = await session.get(DirectorMasterRun, goal.master_run_id)
+            assert run is not None
+            goal_id, revision = run.id, run.revision
+    request = AgentRequest(
+        content="谁说这句话？" if case == "plain-discussion" else SPEAKER_REQUEST,
+        request_key=f"speaker-{case}",
+        intent="continue_goal" if goal_id else "conversation",
+        master_run_id=goal_id,
+        expected_run_revision=revision,
+        purpose="discussion" if goal_id else None,
+        ui_context=AgentUIContext(selected_refs=[
+            SelectedReference(kind="shot", id=world.shot_id),
+            SelectedReference(kind="asset", id=UUID(chosen["asset_id"])),
+        ]),
+        expected_versions={f"shot:{world.shot_id}": original_version},
+    )
+    if case in {"cross-project", "role-hidden"}:
+        with pytest.raises(NotFoundError):
+            await accept_turn(world, thread.id, request, model=model)
+        assert not model.calls
+        async with world.factory() as session:
+            assert await session.scalar(select(func.count(DirectorProposal.id))) == 0
+            assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+        return
+    app = FastAPI()
+    app.include_router(director_router, prefix="/api/v1")
+
+    async def request_session():
+        async with world.factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = request_session
+    secret = get_settings().session_secret
+    csrf = issue_csrf_token(secret=secret)
+
+    def client_for_project():
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://local-director.fixture",
+            headers={"X-Workspace-Id": str(world.service.workspace_id), CSRF_HEADER: csrf},
+            cookies={
+                SESSION_COOKIE: issue_session_token(user_id=world.service.actor_id, secret=secret),
+                CSRF_COOKIE: csrf,
+            },
+        )
+
+    if case == "normal":
+        async def resolve_fixture_model(*args, **kwargs):
+            return model
+
+        monkeypatch.setattr(context_assembler, "resolve_agent_text_model", resolve_fixture_model)
+        async with client_for_project() as client:
+            path = (
+                f"/api/v1/projects/{world.service.project_id}/director/threads/{thread.id}/messages"
+            )
+            payload = request.model_dump(mode="json")
+            accepted = await client.post(path, json=payload)
+            assert accepted.status_code == 202, accepted.text
+            replayed = await client.post(path, json=payload)
+            assert replayed.status_code == 200 and replayed.json() == accepted.json()
+            assert not model.calls
+        outcome = await execute(world, AgentAcceptance.model_validate(accepted.json()), model=model)
+    else:
+        outcome = await submit(world, thread.id, request, model=model)
+    async with world.factory.begin() as session:
+        current = await session.get(Shot, world.shot_id)
+        assert current is not None and current.director_state == original_state
+        assert current.version == original_version
+        assert await session.scalar(select(func.count(NodeRun.id))) == 0
+        assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+        if case in {
+            "plain-discussion", "discussion-purpose", "no-participation", "model-invents-target",
+        }:
+            assert not outcome.proposal_ids
+            assert await session.scalar(select(func.count(DirectorProposal.id))) == 0
+            return
+        assert len(model.calls) == 1
+        [proposal_id] = outcome.proposal_ids
+        if case == "shot-stale":
+            current.version += 1
+        if case == "role-revoked":
+            role = await session.get(Asset, UUID(requested["asset_id"]))
+            assert role is not None
+            role.allow_ai = False
+
+    async with client_for_project() as client:
+        url = f"/api/v1/projects/{world.service.project_id}/director/proposals/{proposal_id}"
+        visible = await client.get(url)
+        assert visible.status_code == 200, visible.text
+        [item] = visible.json()["items"]
+        assert item["status"] == "pending" and item["expected_target_version"] == original_version
+        change = item["payload"]["dialogue_speaker_change"]
+        assert change["before"][0]["asset_version_id"] == original["asset_version_id"]
+        assert change["after"]["asset_version_id"] == requested["asset_version_id"]
+        assert change["after"]["display_name"] == "阿岚" and change["dialogue"] == shot.dialogue
+        body = {"decisions": [{"item_id": item["id"], "decision": "accepted"}]}
+        applied = await client.post(url + "/apply", json=body)
+        assert applied.status_code == 200, applied.text
+        if case == "normal":
+            assert applied.json()["accepted"] == [item["id"]]
+            replayed = await client.post(url + "/apply", json=body)
+            assert replayed.status_code == 200 and replayed.json() == applied.json()
+        else:
+            assert not applied.json()["accepted"]
+            assert applied.json()["failed"][0]["code"] == "PROPOSAL_STALE"
+    async with world.factory() as session:
+        current = await session.get(Shot, world.shot_id)
+        assert current is not None
+        if case == "normal":
+            assert current.version == original_version + 1
+            for before, after, role in zip(
+                original_state["production_participations"],
+                current.director_state["production_participations"],
+                ("none", "speaking"),
+                strict=True,
+            ):
+                assert after == {**before, "dialogue_role": role}
+        else:
+            assert current.director_state == original_state
+        assert await session.scalar(select(func.count(NodeRun.id))) == 0
+        assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
 
 
 async def test_model_receives_only_safe_proposal_field_diagnostics(agent_world: AgentWorld) -> None:
@@ -3481,6 +3793,349 @@ async def test_composed_work_methods_persist_output_without_selected_styles(agen
     }
     assert saved.product.observed_versions[f"project:{world.service.project_id}"] == 1
     assert len(saved.result_hash) == 64 and len(saved.product.output_hash) == 64
+
+
+@pytest.mark.parametrize("typed_project", [False, True], ids=["unconfirmed-type", "single-comic"])
+async def test_empty_project_story_cast_confirms_then_delivers_two_speakers_and_narration(
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch, tmp_path, typed_project: bool,
+) -> None:
+    from hashlib import sha256
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from app.access.guard import select_access_scope
+    from app.access.projects import ProjectService
+    from app.assets.models import Asset, AssetVersion, ScriptDocument
+    from app.config import get_settings
+    from app.director.business_flow_worker import _advance_complete_film
+    from app.director.complete_film_plan import STORY_FLOW_KEY, film_episode_key, film_media_key
+    from app.director.master_run_models import DirectorMasterRunPlan
+    from app.director.master_runs import MasterRunService
+    from app.director.story_cast_setup import STORY_CAST_EVENT, STORY_CAST_TOOL
+    from app.events.models import EventLog
+    from app.execution.models import Artifact
+    from app.execution.product_path import execute_media_node_run
+    from app.main import create_app
+    from app.production import timeline_renderer
+    from app.production.application.run_facts import ProductionRunFacts
+    from app.production.film_port import FilmProduction
+    from app.providers.speech_runtime import build_voice_model_adapter
+    from app.shared.db import get_session
+    from app.shared.errors import AppError
+    from app.shared.security import (
+        CSRF_COOKIE,
+        CSRF_HEADER,
+        SESSION_COOKIE,
+        issue_csrf_token,
+        issue_session_token,
+    )
+    from app.storage import minio_store
+    from app.workers.complete_film import execute_complete_film_step
+    from app.workers.planned_dispatch import require_planned_node_run
+    from tests.fixtures.film_narration import (
+        SPEECH_ORIGIN,
+        seed_local_narrator,
+        seed_narration_still,
+    )
+    from tests.unit.test_director_film_mixed_speech import (
+        STORY,
+        TAKES,
+        _confirm_in_director,
+        _draft,
+        _tone,
+        _verify_mixed_export,
+    )
+
+    original = agent_world
+    project_id = original.other_project_id
+    async with original.factory.begin() as session:
+        owner = await session.get(User, original.service.actor_id)
+        blank = await session.get(Project, project_id)
+        assert owner is not None and blank is not None
+        # Keep the existing isolated text-fixture policy. Choose the actual
+        # work type through ordinary project metadata, with no production calls.
+        if typed_project:
+            await ProjectService(session).update_project(
+                project_id=project_id, actor=owner, expected_version=blank.version,
+                updates={"work_type": "single_comic"},
+            )
+    world = replace(original, service=DirectorAgentService(
+        original.factory, actor_id=original.service.actor_id,
+        workspace_id=original.service.workspace_id, project_id=project_id,
+        film_production_factory=FilmProduction, run_production_factory=ProductionRunFacts,
+    ))
+    thread = await world.service.open_thread(AgentThreadCreate())
+    cast = {
+        "roles": [
+            {"kind": "new", "key": "zhou", "name": "小舟", "description": "看守古桥水闸。"},
+            {"kind": "new", "key": "lan", "name": "阿岚", "description": "举灯照亮夜里的桥。"},
+        ],
+        "lines": [
+            {
+                "episode_number": 1, "scene_number": 1, "shot_number": take.shot_number,
+                "role_key": take.key, "dialogue": take.text, "screen_role": "primary",
+            }
+            for take in TAKES if take.shot_number is not None
+        ],
+    }
+    model = ScriptedModel(
+        AgentModelResponse(tool_calls=[AgentToolCall(
+            call_id="cast-and-story", name=STORY_CAST_TOOL,
+            arguments={"story_markdown": STORY, "cast": cast},
+        )]),
+        AgentModelResponse(text="请先选择作品类型。"),
+    )
+    outcome = await submit(world, thread.id, AgentRequest(
+        content="从空项目创作灯会故事，安排两位虚构人物分别说话，穿插无角色旁白。",
+        request_key="empty-story-cast", intent="create_goal",
+    ), model=model)
+    async def counts() -> tuple[int, ...]:
+        async with world.factory() as session:
+            return tuple([
+                int((await session.scalar(select(func.count()).select_from(entity).where(
+                    entity.project_id == project_id,
+                ))) or 0)
+                for entity in (Asset, AssetVersion, ScriptDocument, Episode, Shot, NodeRun)
+            ] + [int((await session.scalar(select(func.count(ProviderOperation.id)))) or 0)])
+
+    assert await counts() == (0, 0, 0, 0, 0, 0, 0)
+    if not typed_project:
+        assert not outcome.proposal_ids
+        async with world.factory() as session:
+            assert not await session.scalar(select(DirectorProposal.id).where(
+                DirectorProposal.project_id == project_id,
+            ))
+        return
+    assert len(model.calls) == 1 and outcome.master_run_id is not None, (
+        outcome.status, outcome.stop_reason, outcome.halt_receipt,
+    )
+    [proposal_id] = outcome.proposal_ids
+    app = create_app()
+
+    async def request_session():
+        async with world.factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = request_session
+    secret = get_settings().session_secret
+    csrf = issue_csrf_token(secret=secret)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://local-director.fixture",
+        headers={"X-Workspace-Id": str(world.service.workspace_id), CSRF_HEADER: csrf},
+        cookies={
+            SESSION_COOKIE: issue_session_token(user_id=world.service.actor_id, secret=secret),
+            CSRF_COOKIE: csrf,
+        },
+    ) as client:
+        url = f"/api/v1/projects/{project_id}/director/proposals/{proposal_id}"
+        pending = await client.get(url)
+        assert pending.status_code == 200, pending.text
+        pending_body = pending.json()
+        [document] = [item for item in pending_body["items"]
+                      if item["command"] == "story.set_script_document"]
+        assert document["payload"]["approved_story_cast"]["cast"] == cast
+        all_ids = [item["id"] for item in pending_body["items"]]
+        decisions = [{"item_id": item, "decision": "accepted"} for item in all_ids]
+        partial = await client.post(url + "/apply", json={"decisions": decisions[:1]})
+        assert partial.status_code == 422, partial.text
+        assert await counts() == (0, 0, 0, 0, 0, 0, 0)
+        applied = await client.post(url + "/apply", json={"decisions": decisions})
+        assert applied.status_code == 200, applied.text
+        assert set(applied.json()["accepted"]) == set(all_ids)
+        assert await counts() == (2, 2, 1, 1, 2, 0, 0)
+        replay = await client.post(url + "/apply", json={"decisions": decisions})
+        assert replay.status_code == 200 and replay.json() == applied.json()
+        assert await counts() == (2, 2, 1, 1, 2, 0, 0)
+        returned = await client.get(url)
+        assert returned.status_code == 200
+        [document] = [item for item in returned.json()["items"]
+                      if item["command"] == "story.set_script_document"]
+        receipt = document["payload"]["story_cast_receipt"]
+        assert [row["speaker"]["display_name"] for row in receipt["lines"]] == ["小舟", "阿岚"]
+
+    async with world.factory.begin() as session:
+        project = await session.get(Project, project_id)
+        actor = await session.get(User, world.service.actor_id)
+        assert project is not None and actor is not None
+        await select_access_scope(
+            session, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+        )
+        assert await session.scalar(select(func.count(EventLog.id)).where(
+            EventLog.project_id == project_id, EventLog.event_type == STORY_CAST_EVENT,
+        )) == 1
+        revision = (await MasterRunService(
+            session, actor=actor, project=project,
+        ).get(outcome.master_run_id)).revision
+        spec = await seed_local_narrator(session, project, actor)
+        assert spec.binding_id is not None
+        await select_access_scope(
+            session, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+        )
+        store = minio_store.InMemoryObjectStore()
+        monkeypatch.setattr(minio_store, "_MEMORY_SINGLETON", store)
+        picture = await seed_narration_still(session, project, actor, store, key="adopted-scene")
+
+    class FilmAfterCast(ScriptedModel):
+        async def generate(self, **kwargs):
+            if len(self.calls) >= 2:
+                self.responses = [AgentModelResponse(text="预览未成立。")]
+            elif not self.calls:
+                self.responses = [AgentModelResponse(tool_calls=[
+                    AgentToolCall(call_id=f"shot-{index}", name="shot_get",
+                                  arguments={"shot_id": item["shot_id"]})
+                    for index, item in enumerate(receipt["lines"], 1)
+                ])]
+            else:
+                reads = {
+                    read["data"]["shot_number"]: read["data"]["saved_dialogue_speaker"]
+                    for message in kwargs["messages"] if message.role == "tool"
+                    if (read := json.loads(message.content)).get("ok")
+                }
+                assert len(reads) == 2
+                for item in receipt["lines"]:
+                    assert reads[item["line"]["shot_number"]] == item["speaker"]
+                self.responses = [AgentModelResponse(tool_calls=[AgentToolCall(
+                    call_id="ordinary-film", name="project_delivery_plan_propose",
+                    arguments=_draft(spec.binding_id, (picture, picture, picture), reads),
+                )])]
+            return await super().generate(**kwargs)
+
+    errors = []
+    propose = MasterRunService.propose_complete_film
+
+    async def diagnose(self, *args, **kwargs):
+        try:
+            return await propose(self, *args, **kwargs)
+        except AppError as exc:
+            errors.append((str(exc), exc.details))
+            raise
+
+    monkeypatch.setattr(MasterRunService, "propose_complete_film", diagnose)
+    accepted = await submit(world, thread.id, AgentRequest(
+        content="现在根据已确认人物和故事，做出两句对白和一段独立旁白的完整制作方案。",
+        request_key="film-after-cast", intent="revise_goal", master_run_id=outcome.master_run_id,
+        expected_run_revision=revision,
+    ), model=FilmAfterCast())
+    async with world.factory() as session:
+        traces = list(await session.scalars(select(DirectorToolCall).where(
+            DirectorToolCall.turn_id == accepted.turn_id,
+        )))
+        assert accepted.plan_id is not None, (
+            accepted.status, accepted.stop_reason, accepted.halt_receipt, errors,
+            [(tool.tool_name, tool.status, tool.result.get("error")) for tool in traces],
+        )
+        approved = await session.get(DirectorMasterRunPlan, accepted.plan_id)
+        assert approved is not None
+        generations = approved.plan_data["complete_film"]["episodes"][0]["generations"]
+        assert [slot["execution"]["mode_id"] for slot in generations] == [
+            "speech", "narration", "speech",
+        ]
+        assert generations[0]["execution"]["speaker_asset_version_id"] == (
+            receipt["roles"]["zhou"]["asset_version_id"]
+        )
+        assert "speaker_asset_version_id" not in generations[1]["execution"]
+        assert generations[2]["execution"]["speaker_asset_version_id"] == (
+            receipt["roles"]["lan"]["asset_version_id"]
+        )
+    assert (await counts())[-2:] == (0, 0)
+
+    # The static view is a separately adopted, export-eligible picture; the
+    # metadata-only cast cards supply the voices, never visual references.
+    requests = []
+    blocked_network = AsyncMock(side_effect=AssertionError("unmocked upstream"))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", blocked_network)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "127.0.0.1" and request.url.path == "/v1/audio/speech"
+        body = json.loads(request.content)
+        take = next(item for item in TAKES if item.text == body["input"])
+        assert body["voice"] == take.voice
+        requests.append(take.key)
+        wav = _tone(take, 1.5 if take.shot_number == 1 else 2)
+        return httpx.Response(200, content=wav, headers={"Content-Type": "audio/wav"})
+
+    async def local_adapter(voice, **_):
+        return build_voice_model_adapter(
+            voice, base_url=SPEECH_ORIGIN, api_key="synthetic",
+            transport=httpx.MockTransport(respond),
+        )
+
+    monkeypatch.setattr("app.execution.voice_path.get_voice_adapter", local_adapter)
+    real_render = timeline_renderer.get_settings().model_copy(update={"app_env": "development"})
+    monkeypatch.setattr(timeline_renderer, "get_settings", lambda: real_render)
+    async with world.factory() as session:
+        project = await session.get(Project, project_id)
+        actor = await session.get(User, world.service.actor_id)
+        assert project is not None and actor is not None
+        await select_access_scope(
+            session, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+        )
+        production = FilmProduction(session)
+        service = MasterRunService(
+            session, actor=actor, project=project, film_production=production,
+            run_production=ProductionRunFacts(session),
+        )
+        approved = await service.get_plan(outcome.master_run_id, accepted.plan_id)
+        ready = await service.complete_film_preview(approved)
+        assert ready is not None and ready.new_provider_calls == 3
+        [film_proposal_id] = accepted.proposal_ids
+        await _confirm_in_director(
+            session, project_id=project.id, workspace_id=project.workspace_id, actor_id=actor.id,
+            proposal_id=film_proposal_id, decision_id=approved.decision_ref,
+            run_id=outcome.master_run_id, plan_id=approved.id, preview=ready,
+        )
+        assert not requests
+        flows = service._flows()
+        instances = {row.flow_key: row for row in await flows.list_for_run(outcome.master_run_id)}
+
+        async def advance(key):
+            await _advance_complete_film(
+                session, actor=actor, project=project, service=flows, instance=instances[key],
+                execute_step=execute_complete_film_step, film_production=production,
+            )
+            return await flows.complete_film_receipts(instances[key].id)
+
+        saved = (await advance(STORY_FLOW_KEY))["apply_story"]["episodes"]["1"]
+        assert saved["script_document_id"] == receipt["script_document_id"]
+        for take in reversed(TAKES):
+            target = film_media_key(1, take.key)
+            queued = (await advance(target))["generate_media"]
+            await execute_media_node_run(
+                session, node_run_id=UUID(queued["node_run_id"]), store=store,
+                before_planned_dispatch=require_planned_node_run,
+            )
+            selection = (await advance(target))["adopt_media"]["voice_selection"]
+            if take.shot_number is None:
+                assert "shot_id" not in selection
+                assert selection["narration_target"]["episode_id"] == saved["episode_id"]
+            else:
+                cast_shot = receipt["lines"][take.shot_number - 1]
+                assert selection["shot_id"] == cast_shot["shot_id"]
+                node = await session.get(NodeRun, UUID(queued["node_run_id"]))
+                assert node is not None
+                voice = node.input_snapshot["film_generation"]["execution"]
+                assert voice["speaker_asset_version_id"] == cast_shot["speaker"]["asset_version_id"]
+        assert requests == [take.key for take in reversed(TAKES)]
+        episode = film_episode_key(1)
+        assert "save_edit" in await advance(episode)
+        queued = (await advance(episode))["queue_export"]
+        await execute_media_node_run(
+            session, node_run_id=UUID(queued["node_run_id"]), store=store,
+            before_planned_dispatch=require_planned_node_run,
+        )
+        delivered = (await advance(episode))["deliver"]
+        mp4, srt = tmp_path / "empty-cast.mp4", tmp_path / "empty-cast.srt"
+        for path, field in ((mp4, "artifact_id"), (srt, "subtitle_artifact_id")):
+            artifact = await session.get(Artifact, UUID(delivered[field]))
+            assert artifact is not None
+            body = await store.get_bytes(object_key=artifact.object_key)
+            assert sha256(body).hexdigest() == artifact.content_hash
+            path.write_bytes(body)
+        _verify_mixed_export(mp4, srt)
+        for key in instances:
+            await advance(key)
+        assert requests == [take.key for take in reversed(TAKES)]
+    blocked_network.assert_not_called()
 
 
 @pytest.mark.parametrize(

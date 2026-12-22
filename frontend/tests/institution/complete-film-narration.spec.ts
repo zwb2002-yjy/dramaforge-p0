@@ -130,12 +130,27 @@ test("古城灯会 · 合成资料、独立中文旁白和可播放交付", asyn
   ]);
 
   const apply = `${root}/director/proposals/${plan.proposal_id}/apply`;
+  let applyPosts = 0;
+  page.on("request", (sent) => {
+    if (sent.method() === "POST" && new URL(sent.url()).pathname === apply) applyPosts += 1;
+  });
+  await confirm.click();
+  const authorization = page.getByRole("dialog", { name: "核对制作授权" });
+  await expect(authorization).toBeVisible();
+  await expect(
+    authorization.getByText("本次预计新增 2 次供应商操作，目标累计上限 2 次。", { exact: true }),
+  ).toBeVisible();
+  expect(await snapshot()).toEqual(before);
+  expect((await events()).speech).toEqual([]);
+  expect(applyPosts).toBe(0);
+
   const posted = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" && new URL(response.url()).pathname === apply,
   );
-  await confirm.click();
+  await authorization.getByRole("button", { name: "确认方案并持续制作", exact: true }).click();
   const accepted = await posted;
+  expect(applyPosts).toBe(1);
   expect(accepted.status()).toBe(200);
   const body = accepted.request().postDataJSON();
   const acceptedReceipt = await accepted.json();

@@ -42,6 +42,7 @@ from app.assets.voice import VoiceOptionsRead
 from app.contracts.domain_events import FormalSelected, ProjectChanged
 from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
 from app.director.assistant_models import DirectorMessage, DirectorThread
+from app.director.research_discussion import is_excerpt_discussion
 from app.director.story_expression import resolve_direction_expressions
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
@@ -57,6 +58,7 @@ from app.production.application.events import (
     append_delivery_facts_changed,
     append_production_notice,
 )
+from app.production.application.facts import ProductionFacts
 from app.production.formal_selection import set_formal_keyframe, set_formal_video
 from app.production.repair_service import (
     RepairPlanRead,
@@ -173,6 +175,7 @@ async def list_workspace_projects(
 ) -> list[ProjectCardRead]:
     projects = await ProjectService(session).list_project_profiles(
         workspace_id=workspace_id, actor=user,
+        media_query=ProductionFacts(session).project_list_media,
     )
     return [
         ProjectCardRead(
@@ -257,9 +260,10 @@ async def set_creative_direction(
         )
     if comparison and comparison.source_message_id:
         await service.get_project_for_owner(project_id=project_id, actor=user)
-        origin = await session.scalar(
-            select(DirectorMessage.id)
+        origin = (await session.execute(
+            select(DirectorMessage.id, DirectorTurn.intent_snapshot)
             .join(DirectorThread, DirectorThread.id == DirectorMessage.thread_id)
+            .outerjoin(DirectorTurn, DirectorTurn.id == DirectorMessage.turn_id)
             .where(
                 DirectorMessage.id == comparison.source_message_id,
                 DirectorMessage.project_id == project_id,
@@ -268,9 +272,14 @@ async def set_creative_direction(
                 DirectorThread.scope_type == "project",
                 DirectorThread.scope_entity_id == project_id,
             )
-        )
+        )).one_or_none()
         if origin is None:
             raise NotFoundError("本项目中找不到该方向讨论")
+        if is_excerpt_discussion(origin.intent_snapshot or {}):
+            raise ValidationAppError(
+                "原文综合只能先作为待核实研究保存，不能直接作为制作方向。",
+                details={"code": "RESEARCH_EXCERPT_RESELECT_REQUIRED"},
+            )
     version, direction = await service.set_creative_direction(
         project_id=project_id,
         actor=user,

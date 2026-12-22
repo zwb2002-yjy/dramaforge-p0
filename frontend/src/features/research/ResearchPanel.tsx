@@ -1,4 +1,4 @@
-﻿/** Project cultural research: typed findings, corrections and analysis acceptance. */
+/** Project cultural research: typed findings, corrections and analysis acceptance. */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, useContext, useEffect } from "react";
@@ -21,14 +21,14 @@ import { AttachToProjectDirector } from "../../components/workstation/StudioSele
 import "../../components/workstation/resource-browser.css";
 import { ApiError } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
+import type { ResearchExcerptPreview, ResearchExcerptRef } from "../../shared/researchExcerpts";
 import { readBusinessFlow } from "../director/api";
-import { listFragments, listProjectFiles } from "../project-files/api";
+import { listProjectFiles } from "../project-files/api";
 import {
   RESEARCH_KINDS,
   acceptAnalysis,
   acceptResearchCandidate,
   appendResearchRevision,
-  createResearchResult,
   listAnalyses,
   listResearchResults,
   listResearchRevisions,
@@ -42,11 +42,14 @@ import {
   type ResearchResultRead,
 } from "./api";
 
-import { bodyFromText, correctedBody, bodyText } from "./body";
+import { correctedBody, bodyText } from "./body";
 
 import { RevisionDetails } from "./ResearchContent";
-import { EventTimeComparison } from "./EventTimeComparison";
+import { ResearchComparison } from "./ResearchComparison";
 import { ResearchAnalysisPreview } from "./ResearchAnalysisPreview";
+import { ResearchDraftCard } from "./ResearchDraftCard";
+import { ResearchSynthesisActions } from "./ResearchSynthesisActions";
+import { requestKey, type ResearchSourceLink } from "./researchDraftSources";
 import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
 import { KnowledgeReferencePicker } from "../knowledge/KnowledgeReferencePicker";
 import {
@@ -54,31 +57,27 @@ import {
   type PublicationSnapshot,
 } from "../knowledge/KnowledgePublicationDialog";
 
-function requestKey(prefix: string): string {
-  return `${prefix}-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
-}
-
 export function ResearchPanel({
   projectId,
   source,
 }: {
   projectId: string;
-  source?: { revision?: string; extraction?: string; offset?: number; fragment?: string };
+  source?: ResearchSourceLink;
 }) {
   const queryClient = useQueryClient();
   const [kind, setKind] = useState<ResearchKind | "">("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [draftKind, setDraftKind] = useState<ResearchKind>("summary");
   const [historyRevision, setHistoryRevision] = useState<{
     resultId: string;
     revisionId: string;
     baseVersion: number;
   } | null>(null);
   const [publication, setPublication] = useState<PublicationSnapshot | null>(null);
-  const [correctionDraft, setCorrectionDraft] = useState<{ resultId: string; text: string } | null>(
-    null,
-  );
-  const [draftText, setDraftText] = useState("");
+  const [correctionDraft, setCorrectionDraft] = useState<{
+    resultId: string;
+    text: string;
+    suggestion?: { revisionId: string; contentHash: string };
+  } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [target, setTarget] = useState<{ result_id: string; base_revision_id: string } | null>(
@@ -128,7 +127,10 @@ export function ResearchPanel({
   });
 
   const attachToDirector = useContext(AttachToProjectDirector);
-  function attachForDiscussion(prompt: string) {
+  function attachForDiscussion(
+    prompt: string,
+    excerpts?: { passages: ResearchExcerptRef[]; preview: ResearchExcerptPreview },
+  ) {
     const rev = currentRevision.data;
     if (
       !attachToDirector ||
@@ -139,10 +141,24 @@ export function ResearchPanel({
       rev.result_id !== selected.id
     )
       return;
+    const discussionBody = { ...rev.body };
+    delete discussionBody.identity_review;
+    delete discussionBody.event_stage_review;
     attachToDirector({
       label: `研究版本 ${rev.number} · ${selected.current?.summary || "文化研究"}`,
-      research_ref: { result_id: selected.id, revision_id: rev.id, content_hash: rev.content_hash },
-      body: rev.body,
+      research_ref: {
+        result_id: selected.id,
+        revision_id: rev.id,
+        content_hash: rev.content_hash,
+        ...(excerpts && {
+          excerpts: {
+            passages: excerpts.passages,
+            preview_fingerprint: excerpts.preview.preview_fingerprint,
+          },
+        }),
+      },
+      ...(excerpts && { excerptPreview: excerpts.preview }),
+      body: excerpts ? {} : discussionBody,
       prompt,
     });
   }
@@ -160,6 +176,9 @@ export function ResearchPanel({
     enabled: Boolean(historyId),
     retry: false,
   });
+  const staleCandidate =
+    historical.data?.applied_result_version === null &&
+    historical.data.base_revision_id !== selected?.current_revision_id;
   const files = useQuery({
     queryKey: queryKeys.source.files(projectId),
     queryFn: () => listProjectFiles(projectId),
@@ -198,57 +217,21 @@ export function ResearchPanel({
     Boolean(effectiveExtraction && files.isSuccess) &&
     sourceFile?.current_extraction_id !== effectiveExtraction;
 
-  const citationPage = useQuery({
-    queryKey: queryKeys.source.fragments(projectId, source?.extraction, source?.offset ?? 0, ""),
-    queryFn: () =>
-      listFragments(projectId, source!.extraction!, { limit: 200, offset: source?.offset ?? 0 }),
-    enabled: Boolean(source?.fragment && source.extraction),
-    retry: false,
-  });
-  const fragment = source?.fragment
-    ? citationPage.data?.items.find(
-        (item) =>
-          item.id === source.fragment &&
-          item.file_revision_id === source.revision &&
-          item.source_available &&
-          item.extraction_id === source.extraction &&
-          parsedFiles.some((file) => file.revision_id === source.revision),
-      )
-    : undefined;
-  const quotedText = fragment?.text_content.slice(0, 20000) ?? "";
-
-  const create = useMutation({
-    mutationFn: () =>
-      createResearchResult(projectId, {
-        requestKey: requestKey("research"),
-        kind: draftKind,
-        body: bodyFromText(draftKind, draftText.trim()),
-        verification: "unverified",
-        citations: fragment
-          ? [
-              {
-                source_fragment_id: fragment.id,
-                file_revision_id: fragment.file_revision_id,
-                claim_key: "root",
-                quoted_text: quotedText,
-              },
-            ]
-          : [],
-      }),
-    onSuccess: (created) => {
-      setError(null);
-      setNotice("已保存研究条目。");
-      setDraftText("");
-      setSelectedId(created.result_id);
-      refresh();
-    },
-    onError: (caught) => setError(caught instanceof Error ? caught.message : "保存失败"),
-  });
-
   const correct = useMutation({
     mutationFn: (draft: NonNullable<typeof correctionDraft>) => {
-      if (!selected || draft.resultId !== selected.id || !currentRevision.data)
-        throw new Error("未选择研究条目");
+      if (
+        !selected ||
+        draft.resultId !== selected.id ||
+        !currentRevision.data ||
+        currentRevision.data.id !== selected.current_revision_id
+      )
+        throw new Error("无法核对当前研究版本，草稿仍然保留。");
+      if (
+        draft.suggestion &&
+        (draft.suggestion.revisionId !== currentRevision.data.id ||
+          draft.suggestion.contentHash !== currentRevision.data.content_hash)
+      )
+        throw new Error("研究版本已更新；请核对保留的草稿，旧建议不会覆盖新版。");
       return appendResearchRevision(projectId, selected.id, {
         requestKey: requestKey("research-correct"),
         expectedVersion: selected.version,
@@ -258,7 +241,7 @@ export function ResearchPanel({
           currentRevision.data.body,
           draft.text.trim(),
         ),
-        verification: "user_asserted",
+        verification: draft.suggestion ? "unverified" : "user_asserted",
         citations: currentRevision.data.citations.map(
           ({ source_fragment_id, file_revision_id, claim_key, locator_override, quoted_text }) => ({
             source_fragment_id,
@@ -272,7 +255,7 @@ export function ResearchPanel({
     },
     onSuccess: (_, savedDraft) => {
       setError(null);
-      setNotice("已保存用户修正为新版本。");
+      setNotice(savedDraft.suggestion ? "已另存为待核实的新版本。" : "已保存用户修正为新版本。");
       setCorrectionDraft((current) => (current === savedDraft ? null : current));
       refresh();
     },
@@ -289,6 +272,7 @@ export function ResearchPanel({
       )
         throw new Error("请选择要恢复的版本");
       if (historical.data.applied_result_version === null) {
+        if (staleCandidate) throw new Error("旧候选只能查看；请根据当前版本重新分析。");
         return acceptResearchCandidate(projectId, selected.id, {
           request_key: requestKey("research-accept"),
           expected_version: selected.version,
@@ -449,20 +433,18 @@ export function ResearchPanel({
                 ]}
               />
               <RevisionDetails projectId={projectId} revision={currentRevision.data} />
-              {selected.kind === "event" && !selected.archived_at && (
-                <EventTimeComparison
-                  key={currentRevision.data.id}
-                  projectId={projectId}
-                  selected={selected}
-                  current={currentRevision.data}
-                  entries={results.data?.items ?? []}
-                  hasUnsavedCorrection={Boolean(correction.trim())}
-                  onSaved={() => {
-                    setNotice("已保留两条原文，并保存用户的年代判断。");
-                    refresh();
-                  }}
-                />
-              )}
+              <ResearchComparison
+                key={`comparison:${currentRevision.data.id}`}
+                projectId={projectId}
+                selected={selected}
+                current={currentRevision.data}
+                entries={results.data?.items ?? []}
+                hasUnsavedCorrection={Boolean(correction.trim()) || correct.isPending}
+                onSaved={(notice) => {
+                  setNotice(notice);
+                  refresh();
+                }}
+              />
               {attachToDirector &&
                 selected.current_revision_id === currentRevision.data.id &&
                 currentRevision.data.content_hash &&
@@ -482,6 +464,45 @@ export function ResearchPanel({
                     </Button>
                   </div>
                 )}
+              {attachToDirector &&
+                !selected.archived_at &&
+                selected.kind === "summary" &&
+                selected.current_revision_id === currentRevision.data.id &&
+                currentRevision.data.content_hash &&
+                new Set(
+                  currentRevision.data.citations
+                    .filter(({ source_available }) => source_available)
+                    .map(({ file_revision_id }) => file_revision_id),
+                ).size >= 2 && (
+                  <ResearchSynthesisActions
+                    key={currentRevision.data.id}
+                    projectId={projectId}
+                    revision={currentRevision.data}
+                    canDraft={!correction.trim() && !correct.isPending}
+                    onAsk={() =>
+                      attachForDiscussion(
+                        "只根据这版已整理的研究正文提出一条综合修订建议。区分原文记录、推断和仍待核实的问题；不同人物、地点或事件阶段不要仅因同名合并。未见依据的日期留作未知。未读取的引文原文不能说已经核对。不要改写已有版本或启动制作。",
+                      )
+                    }
+                    files={parsedFiles}
+                    onAskExcerpts={(passages, preview) =>
+                      attachForDiscussion(
+                        "只比较本次选中的原文。分别说清楚各资料写了什么、哪里矛盾、哪些缺证待核。不要因同名合并、不补未知年份。逐条引用实际读到的片段，给我一份待核实草稿，不启动制作。",
+                        { passages, preview },
+                      )
+                    }
+                    onDraft={({ text, revisionId, contentHash }) => {
+                      if (correction.trim() || correct.isPending) return;
+                      setCorrectionDraft({
+                        resultId: selected.id,
+                        text,
+                        suggestion: { revisionId, contentHash },
+                      });
+                      setError(null);
+                      setNotice("已带入修正草稿。请核对内容，保存前不会改动研究版本。");
+                    }}
+                  />
+                )}
               <Button
                 onClick={() => {
                   const workspaceId = getSelectedWorkspaceId();
@@ -496,6 +517,8 @@ export function ResearchPanel({
                   delete body.related_person_ids;
                   delete body.related_place_ids;
                   delete body.time_review;
+                  delete body.identity_review;
+                  delete body.event_stage_review;
                   setPublication({
                     workspaceId,
                     kind: selected.kind as ResearchKind,
@@ -514,9 +537,18 @@ export function ResearchPanel({
                 <Textarea
                   id="research-correct-text"
                   value={correction}
-                  onChange={(event) =>
-                    setCorrectionDraft({ resultId: selected.id, text: event.target.value })
-                  }
+                  onChange={(event) => {
+                    const text = event.target.value;
+                    setCorrectionDraft((current) => ({
+                      resultId: selected.id,
+                      text,
+                      ...(text &&
+                        current?.resultId === selected.id &&
+                        current.suggestion && {
+                          suggestion: current.suggestion,
+                        }),
+                    }));
+                  }}
                   rows={3}
                   placeholder={bodyText(currentRevision.data.body) || "输入修正内容"}
                 />
@@ -580,10 +612,21 @@ export function ResearchPanel({
                         {historyRevision?.baseVersion !== selected.version && (
                           <p>研究已更新，请重新选择版本对照。</p>
                         )}
+                        {staleCandidate ? (
+                          <p role="status">旧候选只能查看；请根据当前版本重新分析。</p>
+                        ) : (
+                          historical.data.applied_result_version === null &&
+                          selected.kind === "event" &&
+                          Boolean(
+                            currentRevision.data.body.time_review ||
+                            currentRevision.data.body.event_stage_review,
+                          ) && <p>采纳会更新待核实的正文；原有年代、阶段判断及对应引文会保留。</p>
+                        )}
                         <Button
                           disabled={
                             restore.isPending ||
                             historyRevision?.baseVersion !== selected.version ||
+                            staleCandidate ||
                             !!correction.trim() ||
                             historical.data.id === selected.current_revision_id
                           }
@@ -626,45 +669,18 @@ export function ResearchPanel({
         </section>
       </div>
       <div className="df-resource-compare">
-        <Card aria-label="新建研究条目">
-          <SectionHeader title="新建研究条目" />
-          <Field>
-            <span>类别</span>
-            <Select
-              id="research-new-kind"
-              value={draftKind}
-              onChange={(value) => setDraftKind(value as ResearchKind)}
-              options={RESEARCH_KINDS.map((item) => ({ value: item.value, label: item.label }))}
-            />
-          </Field>
-          <Field>
-            <span>内容</span>
-            <Textarea
-              id="research-new-text"
-              value={draftText}
-              onChange={(event) => setDraftText(event.target.value)}
-              rows={3}
-            />
-          </Field>
-          {source?.fragment &&
-            (fragment ? (
-              <blockquote aria-label="待引用原文">{quotedText}</blockquote>
-            ) : (
-              <p role="status">
-                {citationPage.isLoading || files.isLoading
-                  ? "正在读取引用来源…"
-                  : "原文片段不可用，请回到资料页重新选择。"}
-              </p>
-            ))}
-          <Button
-            disabled={
-              !draftText.trim() || create.isPending || Boolean(source?.fragment && !fragment)
-            }
-            onClick={() => create.mutate()}
-          >
-            保存研究条目
-          </Button>
-        </Card>
+        <ResearchDraftCard
+          key={projectId}
+          projectId={projectId}
+          source={source}
+          onError={setError}
+          onSaved={(resultId) => {
+            setError(null);
+            setNotice("已保存研究条目。");
+            setSelectedId(resultId);
+            refresh();
+          }}
+        />
         <Card aria-label="机器分析">
           <SectionHeader title="机器分析" />
           <Field>

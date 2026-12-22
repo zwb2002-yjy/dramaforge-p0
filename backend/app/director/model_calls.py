@@ -409,6 +409,9 @@ class AgentModelCalls:
                         if "reference_id" in raw_ref
                         else ResearchDiscussionRef.model_validate(raw_ref)
                     )
+                    excerpts = ref.excerpts if isinstance(ref, ResearchDiscussionRef) else None
+                    if excerpts and (step != 1 or tools):
+                        raise AgentHalt("research_excerpt_reselect_required")
                     (
                         research_basis, admission, evidence,
                     ) = await research_discussion.read_discussion(
@@ -442,6 +445,9 @@ class AgentModelCalls:
                         else "research_ref"
                     ] = ref.model_dump(mode="json")
                     attached = direct_source_basis(turn, "research")
+                    if excerpts:
+                        refs = excerpts.library_references(turn.id)
+                        attached = merge_source_bases(attached, AgentSourceBasis(library_refs=refs))
                     source_admissions.append({
                         "origin": attached.origins[0].model_dump(mode="json"),
                         "source_grants": research_basis["source_grants"],

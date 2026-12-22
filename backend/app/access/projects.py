@@ -9,9 +9,10 @@ from decimal import Decimal
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import ScalarSelect, Subquery
 
 from app.access.creative_direction import StoryDirectionComparison
 from app.access.guard import ProjectAccessGuard, select_access_scope
@@ -22,9 +23,8 @@ from app.access.models import (
     UserProjectPreference,
 )
 from app.access.project_intent import ProjectIntent, ProjectUpdateImpact, WorkType
-from app.assets.models import Episode, Scene, Shot
+from app.assets.models import Episode
 from app.delivery.models import Export
-from app.execution.models import Artifact
 from app.shared.enums import ProjectStage
 from app.shared.errors import (
     ConflictError,
@@ -76,6 +76,14 @@ class InitialCreativeProfile:
     selected_genre: str | None
     selected_style_ids: tuple[str, ...]
     freeze_strategy: Callable[[], dict[str, object]]
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectListMediaQuery:
+    """Production-owned columns joined into the authorized project list's one SELECT."""
+
+    counts: Subquery
+    cover_artifact_id: ScalarSelect[UUID]
 
 
 class ProjectService:
@@ -344,54 +352,16 @@ class ProjectService:
         *,
         workspace_id: UUID,
         actor: User,
+        media_query: Callable[[UUID], ProjectListMediaQuery],
     ) -> list[tuple[Project, ProjectCreativeProfile, UUID | None, int, int]]:
         await ProjectAccessGuard(self._session).workspace(workspace_id, actor.id)
-        usable = Artifact.storage_state == "available"
-        counts = (
-            select(
-                Shot.project_id,
-                func.count(Shot.id).label("shot_count"),
-                func.count(Artifact.id).label("formal_video_count"),
-            )
-            .join(Project, Project.id == Shot.project_id)
-            .outerjoin(
-                Artifact,
-                and_(
-                    Artifact.id == Shot.formal_video_artifact_id,
-                    Artifact.project_id == Shot.project_id,
-                    Artifact.mime_type.like("video/%"),
-                    Artifact.deleted_at.is_(None),
-                    usable,
-                ),
-            )
-            .where(Project.workspace_id == workspace_id, Project.deleted_at.is_(None))
-            .group_by(Shot.project_id)
-            .subquery()
-        )
-        cover = (
-            select(Artifact.id)
-            .select_from(Shot)
-            .join(Artifact, Artifact.id == Shot.formal_keyframe_artifact_id)
-            .join(Scene, Scene.id == Shot.scene_id)
-            .join(Episode, Episode.id == Scene.episode_id)
-            .where(
-                Shot.project_id == Project.id,
-                Episode.project_id == Project.id,
-                Artifact.project_id == Project.id,
-                Artifact.deleted_at.is_(None),
-                usable,
-                Artifact.mime_type.in_(("image/png", "image/jpeg", "image/webp", "image/avif")),
-            )
-            .order_by(Episode.episode_number, Scene.scene_number, Shot.shot_number, Shot.id)
-            .limit(1)
-            .correlate(Project)
-            .scalar_subquery()
-        )
+        media = media_query(workspace_id)
+        counts = media.counts
         rows = await self._session.execute(
             select(
                 Project,
                 ProjectCreativeProfile,
-                cover,
+                media.cover_artifact_id,
                 counts.c.shot_count,
                 counts.c.formal_video_count,
             )

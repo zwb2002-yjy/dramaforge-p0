@@ -204,6 +204,18 @@ audio, and the original generation/adoption receipts bind it to the clip before 
 The sender rechecks plan control, shot version, speaker, source permissions and destination.
 Unknown submissions retain their original operation. A later goal can reuse the delivered
 take through the original export's audio binding after current source permissions validate.
+
+During an explicit revision of a paused goal, the first page of `goal_execution_get`
+can attach `voice_timing_draft` to a current wait for longer shot dialogue. It checks the
+original adopted take and its measured length, the authorized frozen project still,
+the current project inputs, and the exact accepted plan and clip hash. It composes
+evidence review and cutting guidance for a one-clip proposal with no new generation;
+the normal proposal and user confirmation gates still apply. A status-only read, a
+withdrawn or changed input, narration, an unknown submission, or a non-still visual
+does not acquire this suggestion. The stored draft is re-derived before a resumed or
+new model call and before a formal proposal; a changed basis stops reuse.
+The draft verifies timing, not creative quality.
+
 `knowledge_read_chunk`, `knowledge_search`, `project_reference_list` and `director_history_read`
 can continue a bounded selection. Follow `next_cursor` with the original arguments. A changed
 scope, query, revision or authorization invalidates the cursor. History continuations use the

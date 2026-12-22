@@ -150,6 +150,11 @@ exception contexts so invalid passwords and Keys are not echoed.
 临时 URL/媒体字节属于晚绑定传输值，预检成功不代表真实账号、可达性或供应商传输实测通过；
 同一命令的回执/重试复用 Idempotency-Key，用户明确再次创建另用新命令身份。
 
+使用正式首帧的新镜头视频预检与确认会拒绝该精确产物的最新人工身份驳回
+（`REVIEW_APPROVAL_REQUIRED`，`reason=REVIEW_DECISION_REJECTED`）。排队后、首次提交标记前，Worker
+按冻结首帧和同一项目锁复核；已提交任务继续查询原任务，未知提交不重放。驳回不回写旧正式指针，
+也不改变既有确认回执；旧正式素材无审片结论时保持兼容。
+
 `DELETE /api/v1/projects/{project_id}?expected_version=N` requires Owner workspace access
 and CSRF. Stale versions and active NodeRun/Director work return 409. Success returns 204,
 hides the project from lists and denies subsequent workbench access. Historical execution,
@@ -269,10 +274,13 @@ validated server-side; a disabled button is never the only guard.
 机构审片的新判断仅接受 `approved`、`rejected`。历史 `demo_confirmed` 可读，表示演练，始终不满足 Formal 或真实媒体放行。工程验收不在普通审片页面提供新的演练写入。
 
 从指定素材审片进入修复时，`POST …/repair-plan` 接收 Artifact ID、审片阶段及预期镜头版本（有已知哈希时一并核对）。
-预览只取绑定到该 Artifact 的开放批注，返回服务端冻结的 `target` 和资料范围对应的 v2 `plan_hash`。
-`POST …/repairs` 确认时原样提交该 `target`，服务端在原确认锁内复查镜头版本、产物哈希和计划，
-无匹配批注或证据变化不会回退为整镜头修复。未指定目标的镜头级 v1 预览和历史回执保留；精确审片对象
-只限定问题证据，不替换生成素材，也不代替本步执行、外发、预算或采用确认。
+预览只取绑定到该 Artifact 的开放批注，并可复用该产物最新、可按原证据核对的人工驳回，
+不另写批注。返回服务端冻结的 `target` 和 v2 `plan_hash`；哈希包含驳回决定的身份与原证据摘要。
+`POST …/repairs` 确认时原样提交 `target`，服务端在原确认锁内复查镜头版本、产物哈希和计划。
+无法核对批注或驳回不会回退为整镜头修复；由驳回触发的计划在第一次新生成前还要核对原驳回。
+未指定目标的镜头级 v1 预览和历史回执保留。精确审片对象只限定问题证据，不替换生成素材，
+也不代替本步执行、外发、预算或采用确认。普通审片驳回后可保留已通过的正式版本、查看其他候选或
+主动预览修复；重新判断须写新理由，修复生成的新产物仍要独立审片和显式采用。
 
 `GET …/batch-production/preview` is side-effect free. It classifies every Shot in scope as
 `ready`, `skipped` (`ALREADY_FORMAL`, `STAGE_ALREADY_ACTIVE`, `CANDIDATE_AWAITING_REVIEW`,
@@ -313,9 +321,23 @@ evidence, never an approval.
   selected existing voice identity, clip volume and unsupported effects.
   It does not Save, prepare a tail, queue a NodeRun or create a Provider operation.
   Stale baselines and invalid media use the existing validation errors.
+  Optional `voice_fit_clip_id` checks only that selected clip using the resolved, existing
+  project media, current creation permission and stored duration evidence. A simple cut
+  can suggest extending the picture to fit the voice only when there is enough original
+  footage or a selected still. Unknown or revoked sources, cropped starts, retiming,
+  fades, and insufficient picture never trigger a change. The user can accept the
+  difference only into the draft; the original Save gate still applies. This check
+  does not judge spoken content, emotion, or audiovisual synchrony.
   `audio_volume` defaults to 1 when absent; Save, preview and render validate
   its finite 0–1 range and a boolean `muted`. Source video audio is replaced by
-  selected/default voice or silence, as in Final Film rendering.
+  selected/default voice or silence unless the editor explicitly sets `retain_source_audio: true`
+  on a schema 2 clip pointing to a fixed, already adopted private video member. This choice
+  is mutually exclusive with silence or a separate clip audio source. Preview uses the
+  qualified video directly, not a separate audio asset. Local exports verify the same
+  frozen version, hash and source use and retain its one embedded audio stream on the
+  same trim, speed and transition clock as the picture. Missing or multiple streams
+  require an explicit different choice; preview does not infer source track count.
+  Older clips and render snapshots without the flag preserve their original behavior.
 - Authenticated Artifact content supports single HTTP byte ranges (206 and
   `Content-Range`) for native seek; invalid ranges return 416. Project ownership
   is checked before delivery. MinIO uses native offset/length reads and a
@@ -1052,15 +1074,44 @@ locator_override 仅可缩小原片段的范围，保留页／段／表格身份
 | GET /projects/{p}/research-results/{r}/revisions | limit/cursor | Page<RevisionSummary>，包括未采用候选并标明origin/applied状态 |
 | GET /projects/{p}/research-revisions/{v} | 无 | ResearchRevisionRead，只读不可变内容 |
 | POST /projects/{p}/research-results/{r}/revisions | VersionedCommand+{base_revision_id:UUID|null,body,verification,citations} | 201 ResearchMutationReceipt；直接用户修正，不走Proposal |
-| POST /projects/{p}/research-results/{r}/accept | VersionedCommand+{candidate_revision_id:UUID,base_revision_id:UUID|null} | 新增origin=accept修订并推进current，不能改候选行 |
+| POST /projects/{p}/research-results/{r}/accept | VersionedCommand+{candidate_revision_id:UUID,base_revision_id:UUID|null} | 候选固定的base必须仍是current；新增origin=accept修订并推进current，不能改候选行 |
 | POST /projects/{p}/research-results/{r}/restore | VersionedCommand+{restore_revision_id:UUID,base_revision_id:UUID|null} | 复制内容/引用为新origin=restore，不倒拨版本 |
 | PATCH /projects/{p}/research-results/{r} | {expected_version:int>=1,archived:boolean} | ResearchResultRead；仅元数据CAS，无request_key，不删除修订/引用 |
+
+旧候选不能借刷新或重新打开对照变成当前候选；应根据当前版本重新分析。采纳当前候选仍保留已有的人工年代判断及其引文，新正文保持待核实；改变年代请重新人工对照。恢复仅用已应用过的历史修订。
 
 `ResearchMutationReceipt={result_id,revision_id,result_version,revision_number,origin,content_hash}`。
 首次创建Result先内部version=1，再新增第1条修订并推进version=2，与D2指针触发器一致；响应版本不能假写成1。
 用户保存要求base等于实际current，兼有expected_version；旧基线409保留客户端草稿。accept/restore同样必须对当前基线明确决定。
 重放原request_key返回当时receipt，即使head已前进也不回当前版本冒充原决定。归档禁止新生成消费，历史读取仍受项目权限。
 研究变化只发上下文失效/影响提示，不自动改Story、人物或正式镜头；这些写入仍由各领域用户门拥有。
+
+研究讨论默认仍只附所选研究正文。较窄的原文对照先 POST
+`/projects/{p}/director/research-excerpt-preview`，无写入、无模型调用。它只返回用户点选的
+2–4 个完整原文块的全文、位置、内容哈希、实际接收方和预览指纹；至少来自两个当前项目原件版本，
+全部跨度必须落在当前研究已经引用的原件片段，不自动包含相邻块。
+
+随后显式向同一个普通项目Director会话发消息，可在原 `research_ref` 增加
+`excerpts={passages:[{doc_id,revision_id,chunk_id,content_hash}],preview_fingerprint}`。
+它只用于单次研究讨论。原项目研究、外部处理、文本用途和已登记目的地按发送前的实际状态同锁复核；
+原件或解析版本、权限、策略、目的地变化要求重新预览。此模式不发送旧研究正文或此前对话，
+不向模型开放工具、不启动制作、不把本次外发许可带到后续轮次。模型回复仍为待核实建议。
+
+人物、地点的同名对照沿用普通研究修订保存。可选的私有
+`identity_review={decision:different|unknown,evidence:[{revision_id,citation_id},{revision_id,citation_id}]}`
+只允许人工在当前版本对照里写入；两份引文须属于本项目两个同类当前条目及两份不同的可读原件。
+它是对这两份依据的判断，不是身份合并，也不提升既有正文的核验级别。固定引文随该判断留档，
+不能用正文修正或模型候选静默替换；失效的旧引用保留版本、位置和状态，不回显已不可用的对照原文。
+本判定及其专用引文不自动进入
+导演原文选段，也不发布为共享知识或作为自动创作前提。
+
+事件阶段的人工对照沿用同一研究修订入口。记录
+`event_stage_review={decision:different|unknown,evidence:[{revision_id,citation_id},{revision_id,citation_id}]}`
+时提交当前事件正文及 `time_review` 原值，`citations:[]`，其余修改先另存。服务从两个当前事件条目
+校验固定引文和两份不同可读原件，另存两条 `event_stage` 引文，保留原正文、年代、日期引文及核验状态。
+对照不指定新的日期，不合并事件；重新分析的候选、普通正文修正不替换已保存的对照。事件原件解除关联后，
+历史读取保留原版本、定位和判定，已不可用的引文不回显原句。该私有判断和专用引文不送入导演模型正文，
+也不能用作导演原文选段或替代当前研究用途及外发准入。
 
 ### 独立知识库与项目固定引用
 
@@ -1255,7 +1306,7 @@ create_goal 在 202 受理事务内建立来源 Run，普通问答保持原有�
 | GET /master-runs/{r} | 无 | RunRead，只读。`last_verification` 返回核对来源、结果及逐项检查 |
 | GET /master-runs/{r}/plans | limit/offset | PlanRead列表，读取实际计划身份 |
 | GET /master-runs/{r}/plans/{plan} | 无 | PlanRead，含当前完整制作预览及输入失效原因 |
-| POST /master-runs/{r}/plans/complete-film | `expected_run_revision`、`film`、`base?` | 返回待确认 `PlanRead`。现有候选或已采用方案需要精确基线 `base` |
+| POST /master-runs/{r}/plans/complete-film | `expected_run_revision`、`film`、`base?`；或 `expected_run_revision`、精确 `base`、`model_choice={episode_number,generation_key,requested_binding_id}` | 返回待确认 `PlanRead`；单生成项改选仅适用于未开始的图片或视频，仍须确认新方案。已提交、未知、已完成或相关后续已执行的生成项不得切换，不修改项目默认模型或调用上限 |
 | POST /master-runs/{r}/retry-step | expected_revision、instance_id、step_key | RunRead，只重试符合当前状态的指定步骤 |
 | POST /master-runs/{r}/pause | {expected_revision:int>=1,reason?:string<=1000} | ControlReceipt，停止新推进并封锁旧epoch，已发远端任务仍需核对 |
 | POST /master-runs/{r}/resume | 同上 | 重新核对当前计划/授权，未知任务不重新Create |
@@ -1269,6 +1320,8 @@ unresolved_external_count,reason}`。
 成功无变化命令仍按D3保留回执与revision增量。终态没有新的恢复或重启操作。
 
 `PlanRead` 返回真实计划身份、原提案项状态、完整制作预览和可选局部修改投影，精确结构由生成 OpenAPI 定义。
+局部改稿显式更换同一场景素材的正式版本时，`film_revision.scene_version_impacts` 可列出经确认计划、实际生成及片段选用回执证实使用旧版图的片段与待核对集。
+只按精确素材和版本身份核对；同名、提示词或缺失回执不证明依赖，也不触发其他集重做。原角色版本字段不变。
 flows是服务注册定义的业务步骤投影；definition_key/version与输入hash只读，UI按业务任务名称呈现。
 limits仅模型/工具/步骤/时间/并发/生产次数，不新增金额预算。
 新计划通过既有 `POST …/director/proposals/{proposal}/apply` 决定。`PartialApplyInput` 提供 `decisions` 和默认 `false` 的布尔值 `continue_after_apply`。
@@ -1352,7 +1405,7 @@ API-D06：legacy/new控制路由按冻结state版本、所有旧入口消费者�
 
 | 路径 | 目标请求 | 回执/行为 |
 |---|---|---|
-| GET /projects/{p}/assets/adoption-eligibility | `artifact_id` 与 `asset_version_id` 二选一 | 返回生成成员的媒体类型、引用角色、可用性及资格指纹 |
+| GET /projects/{p}/assets/adoption-eligibility | `artifact_id` 与 `asset_version_id` 二选一 | 返回生成成员的媒体类型、引用角色、可用性及资格指纹。场景候选已有正式版本时可返回 `scene_version_impact`；这只读当前项目的已证/待核对使用，不改变采用资格、资格指纹或影片 |
 | POST /projects/{p}/assets/from-artifact | 原 Asset body 加 `public_display?`、`eligibility_fingerprint?` 与成对可选的 `target_asset_id`、`expected_asset_version`，Idempotency-Key 必填 1 至 160 字符 | 201／重放 200 AssetAdoptionReceipt。新建素材或在既有素材上新建版本，采用及符合条件的公共登记同事务 |
 | POST /projects/{p}/assets/{a}/versions/{v}/promote | `{request_key,expected_asset_version:int>=1,public_display?,eligibility_fingerprint?}` | AssetAdoptionReceipt。先读原采用回执，再核对候选状态与 CAS |
 | POST /projects/{p}/assets/{a}/versions | 原候选body+`{request_key,expected_asset_version,base_public_asset_link_id?:UUID}` | CandidateReceipt；生成本地版本，不自动采用/公共发布 |
@@ -1877,7 +1930,9 @@ public分支要求当前消费项目固定Link及源已采用版本可用。元�
 Shot对白/声音输入在当前保存的选用快照中明确冻结；准备旧剪辑时不偷偷读取新对白替换音轨，
 更新源、字幕与声音分别按用户选择保存。字幕改动本身不授权重新配音。
 Editing只写会话草稿/Save；原AssetVersion/Artifact/NodeRun/Shot Formal均不改挂。
-prepare-preview不为资产Clip自动生成配音；只消费用户已选音轨或明确原声/静音，缺失旁白先单独预览/授权制作。
+prepare-preview不为资产Clip自动生成配音；只消费用户已选独立音轨/静音，或显式保留固定项目视频的内嵌原声。
+原声仅支持所选视频的唯一内嵌音轨，与独立配音、静音互斥，不创建额外音频产物；无音轨或多音轨时导出提示人工选择。
+缺失旁白先单独预览/授权制作；不将源视频音频发送给模型。
 render通过同一引用资格端口取得本地临时媒体并按保存版本合成，最终输出是消费项目的新Artifact/Export，
 其artifact_source_uses保留实际公共/知识/原件限制；临时读取不是创建一份假的源Artifact。
 源资格撤销后新预览/渲染/导出受限，已有交付事实保留；未知原任务不因素材变动再Create。

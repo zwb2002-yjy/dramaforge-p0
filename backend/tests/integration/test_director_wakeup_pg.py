@@ -20,6 +20,7 @@ from app.director.wakeup_replay import replay_failed_wakeup
 from app.events.models import OutboxEvent
 from app.execution.models import NodeRun
 from app.production.application.commands import ProductionCommands
+from app.workers import director as director_worker
 from pg_support import _alembic, _async_url, _create_database, _drop_database
 from pg_support import pytestmark as pytestmark
 from sqlalchemy import func, select
@@ -103,13 +104,18 @@ async def test_director_wakeup_failure_is_isolated_and_replayable(monkeypatch, d
             )
             await session.commit()
 
+        monkeypatch.setattr(director_worker, "get_session_factory", lambda: factory)
+
+        async def process_inbox():
+            return await director_worker.execute_director_wakeup({}, str(inbox_id))
+
         original = director_wakeup._enqueue_runtime_event
 
         async def injected_failure(*args, **kwargs):
             raise RuntimeError("Injected director failure before wakeup completion")
 
         monkeypatch.setattr(director_wakeup, "_enqueue_runtime_event", injected_failure)
-        assert not await director_wakeup.process_director_wakeup(factory, inbox_id=inbox_id)
+        assert not await process_inbox()
 
         async with admin() as session:
             run = await session.get(NodeRun, receipt.node_run_id)
@@ -128,7 +134,7 @@ async def test_director_wakeup_failure_is_isolated_and_replayable(monkeypatch, d
                     assert pending is not None
                     pending.next_attempt_at = datetime.now(UTC)
                     await session.commit()
-                assert not await director_wakeup.process_director_wakeup(factory, inbox_id=inbox_id)
+                assert not await process_inbox()
                 async with admin() as session:
                     pending = await session.get(DirectorWakeup, inbox_id)
                     assert pending is not None and pending.attempt_count == attempt
@@ -146,7 +152,7 @@ async def test_director_wakeup_failure_is_isolated_and_replayable(monkeypatch, d
                 )
                 await session.commit()
             monkeypatch.setattr(director_wakeup, "_enqueue_runtime_event", original)
-            assert await director_wakeup.process_director_wakeup(factory, inbox_id=inbox_id)
+            assert await process_inbox()
             return
 
         async with admin() as session:
@@ -158,16 +164,16 @@ async def test_director_wakeup_failure_is_isolated_and_replayable(monkeypatch, d
 
         if delivery == "direct":
             results = await asyncio.gather(
-                director_wakeup.process_director_wakeup(factory, inbox_id=inbox_id),
-                director_wakeup.process_director_wakeup(factory, inbox_id=inbox_id),
+                process_inbox(),
+                process_inbox(),
             )
             assert sorted(results) == [False, True]
         else:
             child_source = """
 import asyncio, os
-from uuid import UUID
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.model_registry import load_all_models
+from app.workers import director as director_worker
 import app.director.wakeup as wakeup_module
 load_all_models()
 async def paused(*args, **kwargs):
@@ -181,10 +187,8 @@ async def main():
 
     )
     factory = async_sessionmaker(engine, expire_on_commit=False)
-    await wakeup_module.process_director_wakeup(
-        factory,
-        inbox_id=UUID(os.environ["TEST_WAKEUP_ID"]),
-    )
+    director_worker.get_session_factory = lambda: factory
+    await director_worker.execute_director_wakeup({}, os.environ["TEST_WAKEUP_ID"])
 asyncio.run(main())
 """
             child = await asyncio.create_subprocess_exec(
@@ -218,7 +222,7 @@ asyncio.run(main())
             # waits for the same bounded window instead of racing the lock.
             delivered = False
             for _attempt in range(40):
-                if await director_wakeup.process_director_wakeup(factory, inbox_id=inbox_id):
+                if await process_inbox():
                     delivered = True
                     break
                 await asyncio.sleep(0.25)

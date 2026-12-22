@@ -11,8 +11,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.models import Shot
-from app.execution.models import Artifact
+from app.contracts.production_facts import SUCCESSFUL_NODE_RUN_STATUSES
+from app.delivery.models import HumanReviewDecision
+from app.execution.models import Artifact, NodeRun
 from app.production.formal_selection import is_shot_media_candidate
+from app.production.review_gate import (
+    STAGE_REVIEW_KIND,
+    latest_review_decision,
+    subject_fingerprint,
+)
 from app.shared.errors import ConflictError
 
 _SHA256 = r"^[0-9a-f]{64}$"
@@ -91,4 +98,64 @@ async def freeze_repair_artifact_target(
         stage=target.stage,
         expected_shot_version=target.expected_shot_version,
         artifact_hash=artifact.content_hash,
+    )
+
+class FrozenRepairRejection(BaseModel):
+    """Existing latest human rejection as issue evidence, not as production authority."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    decision_id: UUID
+    subject_fingerprint: str = Field(pattern=_SHA256)
+    reason: str
+
+
+async def read_current_repair_rejection(
+    session: AsyncSession,
+    *,
+    shot: Shot,
+    target: FrozenRepairArtifactTarget,
+    lock: bool,
+) -> FrozenRepairRejection | None:
+    """Re-read the same verdict head and verify the exact bytes it judged."""
+    kind = STAGE_REVIEW_KIND[target.stage]
+    rows = await session.scalars(
+        select(HumanReviewDecision).where(
+            HumanReviewDecision.project_id == shot.project_id,
+            HumanReviewDecision.artifact_id == target.artifact_id,
+            HumanReviewDecision.review_kind == kind,
+        ).execution_options(populate_existing=True),
+    )
+    latest = latest_review_decision(rows.all())
+    if latest is None or latest.shot_id != shot.id or latest.decision != "rejected":
+        return None
+
+    checked_evidence = (
+        select(Artifact)
+        .join(NodeRun, NodeRun.result_artifact_id == Artifact.id)
+        .where(
+            NodeRun.id == latest.review_node_run_id,
+            NodeRun.project_id == shot.project_id,
+            NodeRun.status.in_(SUCCESSFUL_NODE_RUN_STATUSES),
+            Artifact.id == latest.review_artifact_id,
+            Artifact.project_id == shot.project_id,
+            Artifact.deleted_at.is_(None),
+            Artifact.storage_state.in_(("available", "stored")),
+        )
+        .execution_options(populate_existing=True)
+    )
+    if lock:
+        checked_evidence = checked_evidence.with_for_update(of=Artifact, read=True)
+    evidence = await session.scalar(checked_evidence)
+    if evidence is None or latest.subject_fingerprint != subject_fingerprint(
+        artifact_id=target.artifact_id,
+        artifact_content_hash=target.artifact_hash,
+        review_kind=kind,
+        review_node_run_id=latest.review_node_run_id,
+        review_artifact_id=evidence.id,
+        review_evidence_hash=evidence.content_hash,
+    ):
+        return None
+    return FrozenRepairRejection(
+        decision_id=latest.id, subject_fingerprint=latest.subject_fingerprint, reason=latest.reason,
     )

@@ -4,12 +4,12 @@ import { useState } from "react";
 import { Alert, Button, Disclosure, Field, Select, Textarea } from "../../components/ui";
 import { queryKeys } from "../../lib/queryKeys";
 import { appendResearchRevision, readResearchRevision } from "./api";
-import type { ResearchResultRead, ResearchRevisionRead } from "./api";
-import { RevisionDetails } from "./ResearchContent";
+import { ComparisonSide } from "./ResearchComparisonFields";
+import { evidenceCandidate, type ResearchComparisonProps } from "./researchComparisonEvidence";
 
-type Citation = ResearchRevisionRead["citations"][number];
 type Phase = "first_build" | "rebuild" | "other";
 type Choice = "first" | "second" | "unknown";
+type Relation = "" | "same_stage" | "different" | "unsure";
 
 const phases = [
   { value: "", label: "选择事件阶段" },
@@ -18,31 +18,7 @@ const phases = [
   { value: "other", label: "其他明确事件" },
 ];
 
-function evidenceOptions(citations: Citation[]) {
-  const available = citations.filter((citation) => citation.source_available);
-  return [
-    { value: "", label: "选择固定引文" },
-    ...available.map((citation, index) => ({
-      value: citation.id,
-      label: `${citation.filename} · 版本 ${citation.file_version} · 引文 ${index + 1}`,
-    })),
-  ];
-}
-
-function evidenceCandidate(citation: Citation, revision: ResearchRevisionRead) {
-  return { revision_id: revision.id, citation_id: citation.id };
-}
-
-type TimeComparisonProps = {
-  projectId: string;
-  selected: ResearchResultRead;
-  current: ResearchRevisionRead;
-  entries: ResearchResultRead[];
-  hasUnsavedCorrection: boolean;
-  onSaved: () => void;
-};
-
-export function EventTimeComparison(props: TimeComparisonProps) {
+export function EventTimeComparison(props: ResearchComparisonProps) {
   return (
     <Disclosure title="对照事件年代" lazy>
       <TimeComparison {...props} />
@@ -57,11 +33,11 @@ function TimeComparison({
   entries,
   hasUnsavedCorrection,
   onSaved,
-}: TimeComparisonProps) {
+}: ResearchComparisonProps) {
   const [comparisonId, setComparisonId] = useState("");
   const [firstId, setFirstId] = useState("");
   const [secondId, setSecondId] = useState("");
-  const [relation, setRelation] = useState("");
+  const [relation, setRelation] = useState<Relation>("");
   const [stage, setStage] = useState<Phase | "">("");
   const [choice, setChoice] = useState<Choice | "">("");
   const [year, setYear] = useState("");
@@ -77,53 +53,89 @@ function TimeComparison({
     enabled: Boolean(alternateRevision),
     retry: false,
   });
-  const first = current.citations.find((cite) => cite.id === firstId && cite.source_available);
-  const second = other.data?.citations.find(
-    (cite) => cite.id === secondId && cite.source_available,
-  );
+  const direct = (citations: typeof current.citations) =>
+    citations.filter(
+      (cite) => cite.source_available && (cite.claim_key === "root" || cite.claim_key === "time"),
+    );
+  const left = direct(current.citations);
+  const right = other.data ? direct(other.data.citations) : [];
+  const first = left.find((cite) => cite.id === firstId);
+  const second = right.find((cite) => cite.id === secondId);
   const tooClose = first && second && first.file_revision_id === second.file_revision_id;
-  const ready =
+  const disagreement = relation === "different" || relation === "unsure";
+  const ready = Boolean(
     alternate &&
     other.data?.id === alternateRevision &&
+    other.data?.result_id === alternate.id &&
     first &&
     second &&
     !tooClose &&
     selected.current_revision_id === current.id &&
     !hasUnsavedCorrection &&
-    relation === "same_stage" &&
-    stage &&
-    choice &&
-    (choice === "unknown" || /^[1-9][0-9]{3}$/u.test(year));
+    (disagreement ||
+      (relation === "same_stage" &&
+        stage &&
+        choice &&
+        (choice === "unknown" || /^[1-9][0-9]{3}$/u.test(year)))),
+  );
   const save = useMutation({
     mutationFn: () => {
       if (!ready || !other.data || !first || !second) throw new Error("请先完成有依据的对照");
+      const evidence = [evidenceCandidate(first, current), evidenceCandidate(second, other.data)];
       return appendResearchRevision(projectId, selected.id, {
-        requestKey: `research-time:${crypto.randomUUID()}`,
+        requestKey: `research-${disagreement ? "event-stage" : "time"}:${crypto.randomUUID()}`,
         expectedVersion: selected.version,
         baseRevisionId: current.id,
         verification: "user_asserted",
-        citations: current.citations.map(
-          ({ source_fragment_id, file_revision_id, claim_key, locator_override, quoted_text }) => ({
-            source_fragment_id,
-            file_revision_id,
-            claim_key,
-            locator_override,
-            quoted_text,
-          }),
-        ),
+        citations: disagreement
+          ? []
+          : current.citations
+              .filter(({ claim_key }) => claim_key !== "event_stage")
+              .map(
+                ({
+                  source_fragment_id,
+                  file_revision_id,
+                  claim_key,
+                  locator_override,
+                  quoted_text,
+                }) => ({
+                  source_fragment_id,
+                  file_revision_id,
+                  claim_key,
+                  locator_override,
+                  quoted_text,
+                }),
+              ),
         body: {
           ...current.body,
-          time_review: {
-            stage,
-            evidence: [evidenceCandidate(first, current), evidenceCandidate(second, other.data)],
-            choice,
-            year: choice === "unknown" ? null : year,
-          },
+          ...(disagreement
+            ? {
+                event_stage_review: {
+                  evidence,
+                  decision: relation === "different" ? "different" : "unknown",
+                },
+              }
+            : {
+                time_review: {
+                  stage,
+                  evidence,
+                  choice,
+                  year: choice === "unknown" ? null : year,
+                },
+              }),
         },
       });
     },
     onSuccess: onSaved,
   });
+
+  function resetJudgment() {
+    setRelation("");
+    setStage("");
+    setChoice("");
+    setYear("");
+    save.reset();
+  }
 
   return (
     <section aria-label="事件年代对照">
@@ -135,11 +147,11 @@ function TimeComparison({
         <Select
           id="research-time-alternate"
           value={comparisonId}
+          disabled={save.isPending}
           onChange={(id) => {
             setComparisonId(id);
             setSecondId("");
-            setRelation("");
-            setChoice("");
+            resetJudgment();
           }}
           options={[
             { value: "", label: "选择事件条目" },
@@ -155,35 +167,36 @@ function TimeComparison({
       {other.data && (
         <>
           <div className="df-resource-compare">
-            <article aria-label="第一条说法">
-              <h3>第一条说法 · 研究版本 {current.number}</h3>
-              <RevisionDetails projectId={projectId} revision={current} />
-              <Field>
-                <span>第一条引文</span>
-                <Select
-                  id="research-time-first-citation"
-                  value={firstId}
-                  onChange={setFirstId}
-                  options={evidenceOptions(current.citations)}
-                />
-              </Field>
-            </article>
-            <article aria-label="第二条说法">
-              <h3>第二条说法 · 研究版本 {other.data.number}</h3>
-              <RevisionDetails projectId={projectId} revision={other.data} />
-              <Field>
-                <span>第二条引文</span>
-                <Select
-                  id="research-time-second-citation"
-                  value={secondId}
-                  onChange={setSecondId}
-                  options={evidenceOptions(other.data.citations)}
-                />
-              </Field>
-            </article>
+            <ComparisonSide
+              projectId={projectId}
+              revision={current}
+              label="第一条说法"
+              choices={left}
+              inputLabel="第一条引文"
+              inputId="research-time-first-citation"
+              value={firstId}
+              disabled={save.isPending}
+              onChange={(id) => {
+                setFirstId(id);
+                resetJudgment();
+              }}
+            />
+            <ComparisonSide
+              projectId={projectId}
+              revision={other.data}
+              label="第二条说法"
+              choices={right}
+              inputLabel="第二条引文"
+              inputId="research-time-second-citation"
+              value={secondId}
+              disabled={save.isPending}
+              onChange={(id) => {
+                setSecondId(id);
+                resetJudgment();
+              }}
+            />
           </div>
-          {!evidenceOptions(current.citations).slice(1).length ||
-          !evidenceOptions(other.data.citations).slice(1).length ? (
+          {!left.length || !right.length ? (
             <p>两条事件都需要可读的固定原文引用，才能保存对照判断。</p>
           ) : null}
           {tooClose && <p>请选择两个不同的原件版本。</p>}
@@ -192,17 +205,36 @@ function TimeComparison({
             <Select
               id="research-time-relation"
               value={relation}
-              onChange={setRelation}
+              disabled={save.isPending}
+              onChange={(value) => {
+                if (
+                  value === "" ||
+                  value === "same_stage" ||
+                  value === "different" ||
+                  value === "unsure"
+                ) {
+                  setRelation(value);
+                  save.reset();
+                }
+              }}
               options={[
                 { value: "", label: "先核对身份和事件阶段" },
                 { value: "same_stage", label: "同一地点、同一事件阶段" },
-                { value: "different", label: "不同人、不同地点或不同阶段" },
-                { value: "unsure", label: "暂不能判断" },
+                { value: "different", label: "不同事件阶段，例如初建和复建" },
+                { value: "unsure", label: "阶段待确认" },
               ]}
             />
           </Field>
-          {(relation === "different" || relation === "unsure") && (
-            <p>分开保留这两条说法，不合并、不补写年份。</p>
+          {disagreement && (
+            <>
+              <p>分开保留这两条说法，不合并、不补写年份。</p>
+              {Boolean(current.body.time_review) && (
+                <p>本次对照不覆盖已保存的年代判断。若两者冲突，请先分别核对出处。</p>
+              )}
+              <Button disabled={!ready || save.isPending} onClick={() => save.mutate()}>
+                保存阶段对照为新版本
+              </Button>
+            </>
           )}
           {relation === "same_stage" && (
             <>
@@ -241,13 +273,13 @@ function TimeComparison({
                   />
                 </Field>
               )}
-              {hasUnsavedCorrection && <p>请先保存或清空正在编辑的修正。</p>}
               <Button disabled={!ready || save.isPending} onClick={() => save.mutate()}>
                 保存年代判断为新版本
               </Button>
-              {save.error && <Alert type="warning" description={save.error.message} />}
             </>
           )}
+          {hasUnsavedCorrection && <p>请先保存或清空正在编辑的修正。</p>}
+          {save.error && <Alert type="warning" description={save.error.message} />}
         </>
       )}
     </section>

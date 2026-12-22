@@ -74,7 +74,14 @@ function show(
   );
 }
 afterEach(() => vi.restoreAllMocks());
-function mockApi(repairPlan?: object, existingRepairs: object[] = [], withHash = false) {
+function mockApi(
+  repairPlan?: object,
+  existingRepairs: object[] = [],
+  withHash = false,
+  rejectionFlow = false,
+) {
+  let decision: "approved" | "rejected" | undefined;
+  let decisionReason: string | undefined;
   const writes: Record<string, unknown>[] = [];
   const summaries: string[] = [];
   const repairPreviews: unknown[] = [];
@@ -93,6 +100,16 @@ function mockApi(repairPlan?: object, existingRepairs: object[] = [], withHash =
             status: "completed",
             ...(withHash ? { content_hash: "b".repeat(64) } : {}),
           },
+          ...(rejectionFlow
+            ? ["formal-A", "other-video", "other-refusal"].map((artifact_id) => ({
+                artifact_id,
+                artifact_type: "video",
+                stage: "video",
+                status: "completed",
+                review_allowed: artifact_id === "formal-A",
+                review_decision: artifact_id === "other-refusal" ? "rejected" : "approved",
+              }))
+            : []),
         ],
       });
     if (url.includes("/review-summary")) {
@@ -102,6 +119,12 @@ function mockApi(repairPlan?: object, existingRepairs: object[] = [], withHash =
         review_node_run_id: "review-B",
         review_artifact_id: "review-evidence-B",
         machine_status: "needs_human",
+        ...(rejectionFlow && {
+          decision,
+          decision_reason: decisionReason,
+          shot_version: shot.version,
+          allowed_actions: decision === "approved" ? ["set_formal"] : ["approve", "reject"],
+        }),
       });
     }
     if (url.endsWith("/repair-plan")) {
@@ -112,6 +135,11 @@ function mockApi(repairPlan?: object, existingRepairs: object[] = [], withHash =
     if (init?.method === "POST") {
       const body = JSON.parse(String(init.body));
       writes.push(body);
+      if (rejectionFlow && url.endsWith("/review-decisions")) {
+        decision = body.decision;
+        decisionReason = body.reason;
+        return json({ ...body, id: "decision-B", shot_id: "s1" });
+      }
       if (url.endsWith("/repairs")) {
         return json({
           ...body,
@@ -350,4 +378,110 @@ it("refuses a foreign shot-only link rather than displaying the first shot", asy
   show({ shotId: "foreign" });
   expect(await screen.findByRole("alert")).toHaveTextContent("不在当前项目");
   expect(screen.queryByLabelText("正式视频审片播放器")).not.toBeInTheDocument();
+});
+
+describe("ordinary review after a human rejection", () => {
+  it("does not reuse the rejection as approval and previews only the rejected candidate's repair", async () => {
+    const reason = "服装在转身后与参考不一致";
+    const plan = {
+      ...exactRepairPlan,
+      annotation_count: 0,
+      annotation_ids: [],
+      rejection: { decision_id: "decision-B", subject_fingerprint: "e".repeat(64), reason },
+    };
+    const { writes, repairPreviews } = mockApi(plan, [], true, true);
+    show(target);
+    const field = () => screen.getByLabelText("视频漂移审查判断理由");
+    fireEvent.change(await screen.findByLabelText("视频漂移审查判断理由"), {
+      target: { value: reason },
+    });
+    const reject = screen.getByRole("button", { name: "拒绝此素材" });
+    await waitFor(() => expect(reject).toBeEnabled());
+    fireEvent.click(reject);
+    const planButton = await screen.findByRole("button", { name: "用此驳回理由规划修复" });
+    expect(writes).toEqual([
+      expect.objectContaining({ artifact_id: "candidate-B", decision: "rejected", reason }),
+    ]);
+    expect(screen.queryByRole("button", { name: "通过并设为正式" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "通过此素材" })).toBeNull();
+    expect(screen.getByRole("link", { name: "查看保留的正式版本" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("artifactId=formal-A"),
+    );
+    expect(screen.getByRole("link", { name: "打开剪辑" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("tool=editing"),
+    );
+    expect(screen.getByRole("link", { name: "查看替代候选 1" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("artifactId=other-video"),
+    );
+    expect(screen.queryByRole("link", { name: "查看替代候选 2" })).toBeNull();
+
+    fireEvent.click(planButton);
+    expect(await screen.findByTestId("repair-rejection-reason")).toHaveTextContent(reason);
+    expect(repairPreviews).toEqual([frozenRepairSelection]);
+    expect(writes).toHaveLength(1); // No copied annotation and no generated run.
+    fireEvent.click(screen.getByRole("button", { name: "确认修复计划" }));
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1]).toMatchObject({
+      repair_option: "rerun_video",
+      plan_hash: plan.plan_hash,
+      target: frozenRepairSelection,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "重新判断此素材" }));
+    expect(field()).toHaveValue("");
+    const approve = screen.getByRole("button", { name: "通过此素材" });
+    fireEvent.change(field(), { target: { value: reason } });
+    expect(approve).toBeDisabled();
+    fireEvent.change(field(), {
+      target: { value: "重新对照已确认设定，确认这套服装是该场景的正式选择" },
+    });
+    fireEvent.click(approve);
+    await waitFor(() => expect(writes).toHaveLength(3));
+    expect(writes[2]).toMatchObject({
+      artifact_id: "candidate-B",
+      decision: "approved",
+      reason: "重新对照已确认设定，确认这套服装是该场景的正式选择",
+    });
+  });
+
+  it("links a completed repair step to its new result, never the old rejected candidate", async () => {
+    const { writes, repairPreviews } = mockApi(
+      undefined,
+      [
+        {
+          id: "repair-of-B",
+          shot_id: "s1",
+          closed_reason: null,
+          option: "rerun_video",
+          target: frozenRepairSelection,
+          next_action: "review_candidate",
+          next_step_ordinal: 2,
+          steps: [
+            {
+              id: "step-that-produced-C",
+              stage: "video_rerun",
+              ordinal: 1,
+              result_artifact_id: "new-output-C",
+              node_run_status: "completed",
+              next_action: "review_candidate",
+            },
+          ],
+        },
+      ],
+      true,
+    );
+    show(target);
+    await screen.findByLabelText("指定视频审片播放器");
+    fireEvent.click(screen.getByTestId("review-open-repair"));
+    const link = await screen.findByRole("link", { name: "审查本步候选" });
+    const url = new URL(link.getAttribute("href")!, "https://localhost");
+    expect(url.searchParams.get("artifactId")).toBe("new-output-C");
+    expect(url.searchParams.get("repairRequestId")).toBe("repair-of-B");
+    expect(url.searchParams.get("repairStepId")).toBe("step-that-produced-C");
+    expect(repairPreviews).toEqual([]);
+    expect(writes).toEqual([]);
+  });
 });

@@ -22,6 +22,7 @@ from app.director.business_flow_models import DirectorBusinessFlowInstance
 from app.director.event_consumer import DirectorEventConsumer
 from app.director.plan_retirement import RETIRED_FILM_DEFINITIONS
 from app.director.wakeup import process_director_wakeup
+from app.production.application.facts import ProductionFacts
 from app.production.application.run_facts import ProductionRunFacts
 from app.production.film_port import FilmProduction
 from app.production.model_tools import DirectorModelTools
@@ -57,7 +58,9 @@ async def startup(ctx: dict[str, Any]) -> None:
 
 async def execute_director_wakeup(ctx: dict[str, Any], inbox_id: str) -> bool:
     require_new_work()
-    return await process_director_wakeup(get_session_factory(), inbox_id=UUID(inbox_id))
+    return await process_director_wakeup(
+        get_session_factory(), inbox_id=UUID(inbox_id), production_read_factory=ProductionFacts,
+    )
 
 
 async def execute_agent_turn(ctx: dict[str, Any], turn_id: str) -> dict[str, object]:
@@ -125,6 +128,7 @@ async def execute_director_runtime_wakeup(ctx: dict[str, Any], wakeup_id: str) -
             factory,
             scope=scope,
             turn_id=wakeup.turn_id,
+            tracking_reader_factory=lambda scoped_session: ProductionFacts(scoped_session).tracking,
         )
         return DirectorRuntimeExecutor(
             session,

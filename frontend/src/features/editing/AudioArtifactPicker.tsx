@@ -8,6 +8,7 @@ import { fetchEditingAudioArtifacts } from "./api";
 import "./audio-artifact-picker.css";
 
 const MUTED = "__muted__";
+const SOURCE_AUDIO = "__source_audio__";
 
 /** Browsing and playback are reads; selecting only changes the local timeline draft. */
 export function AudioArtifactPicker({
@@ -17,6 +18,8 @@ export function AudioArtifactPicker({
   defaultLabel,
   muted = false,
   allowMute = false,
+  retainSourceAudio = false,
+  onRetainSourceAudio,
   publicPreviewUrl,
   assetPreviewUrl,
   testId,
@@ -28,6 +31,8 @@ export function AudioArtifactPicker({
   defaultLabel: string;
   muted?: boolean;
   allowMute?: boolean;
+  retainSourceAudio?: boolean;
+  onRetainSourceAudio?: () => void;
   publicPreviewUrl?: string;
   assetPreviewUrl?: string;
   testId: string;
@@ -50,9 +55,10 @@ export function AudioArtifactPicker({
     retry: false,
   });
   const chosenSource = assetPreviewUrl || publicPreviewUrl;
-  const previewId = muted
-    ? ""
-    : chosenSource || (value ? artifactContentUrl(projectId, value) : "");
+  const previewId =
+    muted || retainSourceAudio
+      ? ""
+      : chosenSource || (value ? artifactContentUrl(projectId, value) : "");
 
   return (
     <div className="editing-audio-picker">
@@ -62,8 +68,19 @@ export function AudioArtifactPicker({
           id={id}
           aria-label={label}
           data-testid={testId}
-          value={muted ? MUTED : chosenSource ? "__selected_source__" : value}
-          onChange={(event) => onChange(event === MUTED ? "" : event, event === MUTED)}
+          value={
+            muted
+              ? MUTED
+              : retainSourceAudio
+                ? SOURCE_AUDIO
+                : chosenSource
+                  ? "__selected_source__"
+                  : value
+          }
+          onChange={(choice) => {
+            if (choice === SOURCE_AUDIO) onRetainSourceAudio?.();
+            else onChange(choice === MUTED ? "" : choice, choice === MUTED);
+          }}
         >
           {chosenSource && (
             <option value="__selected_source__" disabled>
@@ -71,6 +88,11 @@ export function AudioArtifactPicker({
             </option>
           )}
           <option value="">{defaultLabel}</option>
+          {(onRetainSourceAudio || retainSourceAudio) && (
+            <option value={SOURCE_AUDIO} disabled={!onRetainSourceAudio}>
+              保留源视频原声
+            </option>
+          )}
           {allowMute && <option value={MUTED}>不使用配音</option>}
           {value && (
             <option value={value}>
@@ -87,6 +109,9 @@ export function AudioArtifactPicker({
           {open ? `收起${label}音频库` : `选择${label}`}
         </Button>
       </div>
+      {retainSourceAudio && (
+        <p className="muted">在剪辑预览里试听。无音轨或有多条音轨时，导出会提示改选。</p>
+      )}
       {previewId && (
         <div className="editing-audio-preview">
           <audio

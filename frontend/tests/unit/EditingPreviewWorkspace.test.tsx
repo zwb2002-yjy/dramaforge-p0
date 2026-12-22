@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EditingPreviewWorkspace } from "../../src/features/editing/EditingPreviewWorkspace";
+import { repeatedVideoRanges } from "../../src/features/editing/repeatedVideoRanges";
 import { previewEditTimeline, type TimelinePreviewRead } from "../../src/features/editing/api";
 import type { EditableTimeline } from "../../src/features/editing/useTimelineDraft";
 import { ApiError } from "../../src/lib/api";
@@ -55,6 +56,209 @@ const compile = () => {
   fireEvent.click(screen.getByRole("tab", { name: "剪辑预览" }));
   fireEvent.click(screen.getByRole("button", { name: "更新剪辑预览" }));
 };
+
+const fitsExistingVoice: NonNullable<TimelinePreviewRead["voice_fit"]> = {
+  clip_id: "clip",
+  status: "extend",
+  current_duration_ms: 1000,
+  voice_duration_ms: 1650,
+  picture_duration_ms: 2500,
+  visual_media_kind: "video",
+  later_clips: 1,
+};
+const checkVoiceFit = () =>
+  fireEvent.click(screen.getByRole("button", { name: "核对本段配音与画面时长" }));
+
+it("shows proven old and new times and only then applies a no-retime patch to the draft", async () => {
+  const onUpdateClip = vi.fn();
+  const withVoice = {
+    ...draft,
+    clips: [{ ...draft.clips[0], muted: false, audio_id: "existing-voice" }],
+  };
+  vi.mocked(previewEditTimeline).mockResolvedValue({ ...plan, voice_fit: fitsExistingVoice });
+  render(<EditingPreviewWorkspace {...props} draft={withVoice} onUpdateClip={onUpdateClip} />);
+  expect(previewEditTimeline).not.toHaveBeenCalled();
+  checkVoiceFit();
+  expect(await screen.findByText(/当前画面 1 秒，已选音轨 1.65 秒/)).toBeInTheDocument();
+  expect(screen.getByText(/之后 1 段的画面和字幕会顺延/)).toBeInTheDocument();
+  expect(previewEditTimeline).toHaveBeenCalledWith("project", "session", withVoice, 1, "clip");
+  expect(onUpdateClip).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "仅调整到剪辑草稿" }));
+  expect(onUpdateClip).toHaveBeenCalledOnce();
+  expect(onUpdateClip).toHaveBeenCalledWith(0, {
+    ...withVoice.clips[0],
+    duration_seconds: 1.65,
+    source_out_seconds: 1.65,
+  });
+});
+
+it("does not apply a stale fit, or extend beyond an actual source", async () => {
+  const onUpdateClip = vi.fn();
+  let complete!: (result: TimelinePreviewRead) => void;
+  vi.mocked(previewEditTimeline).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  const { rerender } = render(
+    <EditingPreviewWorkspace {...props} draft={draft} onUpdateClip={onUpdateClip} />,
+  );
+  checkVoiceFit();
+  const changed = { ...draft, clips: [{ ...draft.clips[0], audio_id: "replacement" }] };
+  rerender(
+    <EditingPreviewWorkspace {...props} draft={changed} onUpdateClip={onUpdateClip} dirty />,
+  );
+  await act(async () => complete({ ...plan, voice_fit: fitsExistingVoice }));
+  expect(screen.queryByRole("button", { name: "仅调整到剪辑草稿" })).not.toBeInTheDocument();
+
+  vi.mocked(previewEditTimeline).mockResolvedValue({
+    ...plan,
+    voice_fit: { ...fitsExistingVoice, status: "picture_too_short", picture_duration_ms: 1500 },
+  });
+  checkVoiceFit();
+  expect(await screen.findByText(/已有画面不足/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "仅调整到剪辑草稿" })).not.toBeInTheDocument();
+  expect(onUpdateClip).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "plays embedded sound only from the explicit preview instruction (retain=%s)",
+  async (retain) => {
+    vi.mocked(previewEditTimeline).mockResolvedValue({
+      ...plan,
+      clips: [
+        {
+          ...plan.clips[0],
+          audio_state: "none",
+          audio_volume: 0.37,
+          ...(retain && { retain_source_audio: true }),
+        },
+      ],
+    });
+    render(<EditingPreviewWorkspace {...props} draft={draft} />);
+    compile();
+    const video = await screen.findByLabelText<HTMLVideoElement>("剪辑预览视频");
+    Object.defineProperty(video, "readyState", { value: 4 });
+    fireEvent.loadedMetadata(video);
+    expect(video.muted).toBe(!retain);
+    expect(video.volume).toBe(retain ? 0.37 : 1);
+    expect(screen.getByTestId("editing-composition-player").querySelector("audio")).toBeNull();
+  },
+);
+
+it("only detects positive ranges on the same proven video, using each clip's own clock", () => {
+  const first = {
+    ...plan.clips[0],
+    clip_id: "first",
+    source_in_ms: 1000,
+    source_out_ms: 5000,
+    duration_ms: 2000,
+    end_ms: 2000,
+  };
+  const second = {
+    ...first,
+    clip_id: "second",
+    source_in_ms: 3000,
+    source_out_ms: 7000,
+    duration_ms: 4000,
+    start_ms: 2000,
+    end_ms: 6000,
+  };
+  const touching = {
+    ...second,
+    clip_id: "touching",
+    source_in_ms: 7000,
+    source_out_ms: 8000,
+  };
+  const different = { ...second, clip_id: "other-video", video_artifact_id: "other" };
+  const still = { ...second, clip_id: "hold", visual_media_kind: "image" as const };
+  const publicItem = {
+    ...second,
+    clip_id: "public",
+    video_public_ref: { public_asset_link_id: "link", publication_item_id: "item" },
+  };
+  const unbound = { ...second, clip_id: "unbound", video_artifact_id: null };
+  expect(
+    repeatedVideoRanges([first, second, touching, different, still, publicItem, unbound]),
+  ).toEqual([
+    {
+      sourceInMs: 3000,
+      sourceOutMs: 5000,
+      locations: [
+        { clipId: "first", timelineMs: 1000 },
+        { clipId: "second", timelineMs: 2000 },
+      ],
+    },
+  ]);
+});
+
+it("locates repeat uses from the current read-only preview, not from an expired draft", async () => {
+  const onSelectClip = vi.fn();
+  const onUpdateClip = vi.fn();
+  const repeatedDraft = {
+    ...draft,
+    clips: [
+      { ...draft.clips[0], id: "first" },
+      { ...draft.clips[0], id: "second", source_in_seconds: 0.5, source_out_seconds: 1.5 },
+    ],
+  };
+  const preview = {
+    ...plan,
+    duration_ms: 2000,
+    clips: [
+      { ...plan.clips[0], clip_id: "first" },
+      {
+        ...plan.clips[0],
+        clip_id: "second",
+        source_in_ms: 500,
+        source_out_ms: 1500,
+        start_ms: 1000,
+        end_ms: 2000,
+      },
+    ],
+  };
+  vi.mocked(previewEditTimeline).mockResolvedValue(preview);
+  const { rerender } = render(
+    <EditingPreviewWorkspace
+      {...props}
+      draft={repeatedDraft}
+      onSelectClip={onSelectClip}
+      onUpdateClip={onUpdateClip}
+    />,
+  );
+
+  expect(screen.queryByRole("button", { name: "核对重复画面" })).not.toBeInTheDocument();
+  compile();
+  fireEvent.click(await screen.findByRole("button", { name: "核对重复画面" }));
+  expect(await screen.findByText("原视频 00:00.500 至 00:01.000")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "定位片段 2" }));
+  expect(onSelectClip).toHaveBeenLastCalledWith(1);
+  expect(onUpdateClip).not.toHaveBeenCalled();
+  expect(previewEditTimeline).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("tab", { name: "源素材" })).toHaveAttribute("aria-selected", "true");
+
+  vi.mocked(previewEditTimeline).mockRejectedValueOnce(new Error("素材权限已撤回"));
+  compile();
+  expect(await screen.findByRole("alert")).toHaveTextContent("素材权限已撤回");
+  expect(screen.queryByRole("button", { name: "核对重复画面" })).not.toBeInTheDocument();
+  compile();
+  expect(await screen.findByRole("button", { name: "核对重复画面" })).toBeInTheDocument();
+
+  rerender(
+    <EditingPreviewWorkspace
+      {...props}
+      draft={{
+        ...repeatedDraft,
+        clips: [repeatedDraft.clips[0], { ...repeatedDraft.clips[1], source_in_seconds: 1 }],
+      }}
+      onSelectClip={onSelectClip}
+      onUpdateClip={onUpdateClip}
+      dirty
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "核对重复画面" })).not.toBeInTheDocument();
+});
 
 it("checks a saved public visual type before opening its fixed source preview", async () => {
   const fixed = {

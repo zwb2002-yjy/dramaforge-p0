@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, JsonValue
-from sqlalchemy import func, or_, select
+from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError
+from sqlalchemy import and_, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from sqlalchemy.sql import Select
 
 from app.access.models import Project
 from app.access.project_intent import ProjectIntent
-from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
+from app.contracts.production_film import FilmClipTimingTarget, FilmGenerationKey
+from app.director.business_flow_models import (
+    DirectorBusinessFlowStep,
+    DirectorBusinessFlowStepAttempt,
+)
 from app.director.master_run_models import DirectorMasterRun
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.shared.errors import NotFoundError
@@ -32,6 +38,8 @@ _RECEIPT_IDS = frozenset(
 _RECEIPT_VERSIONS = frozenset({"episode_version", "timeline_version"})
 _RECEIPT_HASHES = frozenset({"content_hash", "subtitle_content_hash", "timeline_hash"})
 _SAFE_CODE = re.compile(r"[a-zA-Z0-9_.:-]{1,120}")
+_GENERATION_KEY: TypeAdapter[str] = TypeAdapter(FilmGenerationKey)
+_FILM_BLOCKING_STATES = ("waiting_user", "blocked", "failed")
 
 
 class ProjectIntentFact(BaseModel):
@@ -195,7 +203,66 @@ def _attempt_summary(row: DirectorBusinessFlowStepAttempt) -> dict[str, JsonValu
     }
 
 
-def _goal_attempt_summary(row: DirectorBusinessFlowStepAttempt) -> dict[str, JsonValue]:
+def _film_blocker(
+    row: DirectorBusinessFlowStepAttempt, step: DirectorBusinessFlowStep,
+) -> dict[str, JsonValue]:
+    """Expose decision-relevant facts, never the receipt's raw payload or authority."""
+    receipt = row.receipt_ref or {}
+    wait = _code(step.wait_reason)
+    code = _code(receipt.get("code")) or _code(row.error_code) or wait
+    blocker: dict[str, JsonValue] = {
+        "step_key": _code(step.step_key), "status": step.status,
+        "wait_reason": wait, "code": code,
+    }
+    if (
+        row.unresolved_external or row.status == "unknown_submission"
+        or wait == "unknown_submission" or code == "PROVIDER_SUBMISSION_UNKNOWN"
+    ):
+        blocker["next_step"] = "check_original_submission_do_not_resubmit"
+        if original := _ids(receipt.get("node_run_id")):
+            blocker["original_node_run_id"] = original
+        return blocker
+    if (
+        step.step_key == "adopt_media" and code == "PROVIDER_MEDIA_DOWNLOAD_FAILED"
+        and isinstance(download := receipt.get("download_recovery"), dict)
+        and (original := _ids(download.get("node_run_id")))
+    ):
+        blocker.update(next_step="recover_original_download_only", original_node_run_id=original)
+        return blocker
+    if (
+        step.step_key == "save_edit" and code == "COMPLETE_FILM_VOICE_DURATION_MISMATCH"
+        and isinstance(timing := receipt.get("voice_duration_mismatch"), dict)
+    ):
+        voice, clip = timing.get("voice_duration_seconds"), timing.get("clip_duration_seconds")
+        if (
+            isinstance(voice, (int, float)) and not isinstance(voice, bool)
+            and isinstance(clip, (int, float)) and not isinstance(clip, bool)
+            and 0 < clip < voice < float("inf")
+        ):
+            blocker["voice_duration_mismatch"] = {
+                "voice_duration_seconds": voice, "clip_duration_seconds": clip,
+            }
+            try:
+                target = FilmClipTimingTarget.model_validate(receipt.get("clip_timing_target"))
+            except ValidationError:
+                # Older receipts identify the episode but not a specific clip.
+                pass
+            else:
+                blocker["clip_timing_target"] = target.model_dump(mode="json")
+                blocker["next_step"] = (
+                    "preview_clip_timing_with_existing_shot_voice"
+                    if target.audio_kind == "shot_voice"
+                    else "review_fixed_narration_scope_before_changes"
+                )
+                return blocker
+    blocker["next_step"] = "inspect_exact_step_before_proposing_changes"
+    return blocker
+
+
+def _goal_attempt_summary(
+    row: DirectorBusinessFlowStepAttempt, *, current_plan_id: UUID | None,
+    step: DirectorBusinessFlowStep | None, active_blocker: bool | None,
+) -> dict[str, JsonValue]:
     episode = row.input_snapshot.get("episode_number")
     receipt = row.receipt_ref or {}
     summary: dict[str, JsonValue] = {
@@ -204,6 +271,16 @@ def _goal_attempt_summary(row: DirectorBusinessFlowStepAttempt) -> dict[str, Jso
         "episode_number": episode if type(episode) is int and episode > 0 else None,
         "receipt_code": _code(receipt.get("code")),
     }
+    if row.action_key.startswith("complete_film."):
+        summary["current_plan"] = row.plan_id == current_plan_id
+        if (key := row.input_snapshot.get("generation_key")) is not None:
+            with suppress(ValidationError):
+                summary["generation_key"] = _GENERATION_KEY.validate_python(key, strict=True)
+        if (
+            active_blocker and step is not None
+            and row.action_key == f"complete_film.{step.step_key}"
+        ):
+            summary["current_blocker"] = _film_blocker(row, step)
     if isinstance(target := receipt.get("review_target"), dict):
         shot_id = _ids(target.get("shot_id"))
         artifact_id = _ids(target.get("artifact_id"))
@@ -271,20 +348,61 @@ async def read_goal_execution(
     run = await _owned_goal(
         session, project_id=project_id, actor_id=actor_id, thread_id=thread_id, run_id=run_id,
     )
-    attempt = DirectorBusinessFlowStepAttempt
-    query = select(attempt).where(
-        attempt.project_id == project_id, attempt.supervisor_run_id == run.id,
+    attempt, step = DirectorBusinessFlowStepAttempt, DirectorBusinessFlowStep
+    goal = DirectorMasterRun
+    newer = aliased(DirectorBusinessFlowStepAttempt)
+    latest = ~select(newer.id).where(
+        newer.project_id == attempt.project_id, newer.step_id == attempt.step_id,
+        newer.attempt_no > attempt.attempt_no,
+    ).correlate(attempt).exists()
+    current_blocker = and_(
+        false() if delivery_only else goal.status.in_(("waiting", "running", "paused")),
+        attempt.plan_id == goal.current_plan_id, latest,
+        attempt.action_key.startswith("complete_film.", autoescape=True),
+        or_(
+            step.status.in_(_FILM_BLOCKING_STATES), step.wait_reason == "unknown_submission",
+            attempt.unresolved_external.is_(True),
+        ),
+        or_(
+            attempt.status == step.status,
+            and_(attempt.status == "unknown_submission", step.status == "waiting_execution"),
+        ),
     )
+    query = select(attempt, step, current_blocker, goal.current_plan_id, goal.revision).join(
+        goal, and_(
+            goal.id == attempt.supervisor_run_id, goal.project_id == attempt.project_id,
+            goal.actor_id == actor_id, goal.source_thread_id == thread_id,
+        ),
+    ).outerjoin(
+        step, and_(
+            step.id == attempt.step_id, step.instance_id == attempt.instance_id,
+            step.project_id == attempt.project_id, step.supervisor_run_id == run.id,
+            step.plan_id == attempt.plan_id, step.plan_revision == attempt.plan_revision,
+        ),
+    ).where(attempt.project_id == project_id, attempt.supervisor_run_id == run.id)
     if delivery_only:
         query = query.where(attempt.action_key == "complete_film.deliver")
-    rows = list(await session.scalars(query.order_by(
+    else:
+        # Prioritize the current blockers, not a newer timestamp on a retired receipt.
+        # Coalesce the missing-step case so PostgreSQL's NULLS FIRST cannot promote it.
+        query = query.order_by(func.coalesce(current_blocker, false()).desc())
+    rows = (await session.execute(query.order_by(
         attempt.updated_at.desc(), attempt.id.desc(),
-    ).offset(offset).limit(limit + 1)))
+    ).offset(offset).limit(limit + 1))).all()
+    # Labels and the reported active plan must come from the same DB snapshot.
+    current_plan_id, run_revision = (
+        (rows[0][3], rows[0][4]) if rows else (run.current_plan_id, run.revision)
+    )
     return GoalExecutionRead(
         master_run_id=run.id,
-        run_revision=run.revision,
-        current_plan_id=run.current_plan_id,
-        items=[_goal_attempt_summary(row) for row in rows[:limit]],
+        run_revision=run_revision,
+        current_plan_id=current_plan_id,
+        items=[
+            _goal_attempt_summary(
+                row, current_plan_id=current_plan_id, step=record, active_blocker=active,
+            )
+            for row, record, active, _, _ in rows[:limit]
+        ],
         next_offset=offset + limit if len(rows) > limit else None,
     )
 

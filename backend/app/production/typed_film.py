@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -32,6 +31,7 @@ from app.production.private_edit_provenance import (
 from app.production.timeline_renderer import (
     TimelineRenderClip,
     TimelineRenderResult,
+    TimelineSourceAudioUnavailable,
     render_timeline,
 )
 from app.shared.errors import ValidationAppError
@@ -93,7 +93,7 @@ async def freeze_typed_film_inputs(
         public_visual_kinds=public_visual_media_kinds(public),
     )
     rows = await _inputs(
-        session, edit.project_id, document, [asdict(c) for c in plan.instructions], public,
+        session, edit.project_id, document, plan.frozen_instructions(), public,
     )
     grants = await freeze_private_render_grants(
         session, edit.project_id, private_render_inputs(document),
@@ -126,7 +126,7 @@ async def render_typed_film(
         document=document,
         public_visual_kinds=public_visual_media_kinds(public),
     )
-    instructions = [asdict(c) for c in plan.instructions]
+    instructions = plan.frozen_instructions()
     rows = await _inputs(session, project_id, document, instructions, public)
     private_inputs = private_render_inputs(document)
     if "private_source_grants" in snapshot:
@@ -181,20 +181,26 @@ async def render_typed_film(
             "audio_selection_snapshot": item.get("audio_selection_snapshot"),
             "video_artifact_id": clip.video_artifact_id,
             "audio_artifact_id": clip.audio_artifact_id,
+            **({"retain_source_audio": True} if clip.retain_source_audio else {}),
         }
         for item, clip in zip(ordered, clips, strict=True)
     ]
     metadata = document.get("metadata", {})
-    rendered = await render_timeline(
-        clips,
-        lineage=snapshot["timeline_hash"],
-        output_path=directory / "final.mp4",
-        music_path=paths.get(str(metadata.get("music_artifact_id"))),
-        music_volume=float(metadata.get("music_volume", 0.12)),
-        normalize_visual=any(
-            item.media_kind != "audio" and item.source.asset_version_reference_id is not None
-            for item in private_inputs
-        ),
-        local_inputs=bool(private_inputs),
-    )
+    try:
+        rendered = await render_timeline(
+            clips,
+            lineage=snapshot["timeline_hash"],
+            output_path=directory / "final.mp4",
+            music_path=paths.get(str(metadata.get("music_artifact_id"))),
+            music_volume=float(metadata.get("music_volume", 0.12)),
+            normalize_visual=any(
+                item.media_kind != "audio" and item.source.asset_version_reference_id is not None
+                for item in private_inputs
+            ),
+            local_inputs=bool(private_inputs),
+        )
+    except TimelineSourceAudioUnavailable as exc:
+        raise ValidationAppError(
+            str(exc), details={"code": "EDIT_SOURCE_AUDIO_UNAVAILABLE"},
+        ) from exc
     return rendered, lineage, clips

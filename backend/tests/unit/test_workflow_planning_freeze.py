@@ -21,6 +21,7 @@ from app.director.workflows.workflow_read_models import (
     build_project_production_overview,
     build_shot_production_workflow,
 )
+from app.production.model_contract import manifest_subject_reference_limit
 from app.providers.capabilities import Capability
 from app.providers.manifest import (
     CapabilitySpec,
@@ -91,6 +92,10 @@ def _one_ref_manifest() -> ModelManifest:
         execution_mode="sync",
         submission_semantics=SubmissionSemantics(),
     )
+
+
+def _read_one_reference_limit() -> int:
+    return manifest_subject_reference_limit(_one_ref_manifest(), Capability.IMAGE_GENERATE, None)
 
 
 def _episode_plan_payload() -> EpisodePlanPayload:
@@ -271,7 +276,7 @@ async def test_project_overview_counts_and_unsupported(session) -> None:
         project_id=project.id,
         scenes=[(episode, s) for s in sorted(scenes, key=lambda x: x.scene_number)],
         shots_by_scene={by_number[1].id: list(shots_s1), by_number[2].id: list(shots_s2)},
-        manifests_by_scene={by_number[2].id: _one_ref_manifest()},
+        subject_limit_reads_by_scene={by_number[2].id: _read_one_reference_limit},
     )
     assert overview.total_shots == 2
     assert overview.formal_shots == 0

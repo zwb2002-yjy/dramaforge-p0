@@ -193,11 +193,13 @@ export function EditingTimeline({
           <Field>
             <Checkbox
               checked={selected.muted === true}
-              onChange={(event) =>
-                onUpdateClip(selectedIndex, { ...selected, muted: event.target.checked })
-              }
+              onChange={(event) => {
+                const next: EditableClip = { ...selected, muted: event.target.checked };
+                if (next.muted) delete next.retain_source_audio;
+                onUpdateClip(selectedIndex, next);
+              }}
             />
-            {copy.muteToggle}
+            {selected.retain_source_audio === true ? "静音原声" : copy.muteToggle}
           </Field>
           <Field>
             {copy.volume}
@@ -408,9 +410,11 @@ export function EditingTimeline({
                     {lane === "audio"
                       ? clip.muted === true
                         ? copy.mute
-                        : clip.audio_id || clip.audio_source
-                          ? `音频 · ${Math.round(Number(clip.audio_volume ?? 1) * 100)}%`
-                          : copy.defaultAudio
+                        : clip.retain_source_audio === true
+                          ? "源视频原声"
+                          : clip.audio_id || clip.audio_source
+                            ? `音频 · ${Math.round(Number(clip.audio_volume ?? 1) * 100)}%`
+                            : copy.defaultAudio
                       : clip.subtitle_enabled === false
                         ? copy.noSubtitle
                         : String(clip.subtitle ?? "沿用镜头字幕") || copy.noSubtitle}

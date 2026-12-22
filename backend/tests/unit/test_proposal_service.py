@@ -121,6 +121,7 @@ async def test_proposal_rejection_blocks_immediately_without_resuming_an_unbound
     from app.director.turn_models import DirectorTurn
     from app.director.turn_service import DirectorTurnService
     from app.director.wakeup import apply_director_wakeup
+    from app.production.application.facts import ProductionFacts
     from app.shared.errors import ConflictError, ValidationAppError
 
     project, shot, user = await _seed(session)
@@ -159,7 +160,9 @@ async def test_proposal_rejection_blocks_immediately_without_resuming_an_unbound
         session, project_id=project.id, event_id=notice.event_id,
     )
     await session.commit()
-    assert await apply_director_wakeup(session, inbox_id=inbox_id)
+    assert await apply_director_wakeup(
+        session, inbox_id=inbox_id, production_read_factory=ProductionFacts,
+    )
     await session.commit()
     await session.refresh(turn)
     assert turn.status == "awaiting_user"

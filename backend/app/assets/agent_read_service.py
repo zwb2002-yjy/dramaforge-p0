@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.guard import ProjectAccessGuard
@@ -50,9 +50,15 @@ class AgentReadService:
         return list(rows)
 
     async def episode(self, episode_id: UUID) -> Episode:
+        return await self._episode(Episode.id == episode_id)
+
+    async def episode_by_number(self, number: int) -> Episode:
+        return await self._episode(Episode.episode_number == number)
+
+    async def _episode(self, identity: ColumnElement[bool]) -> Episode:
         await self.project()
         row = await self._session.scalar(select(Episode).where(
-            Episode.id == episode_id, Episode.project_id == self._project_id,
+            identity, Episode.project_id == self._project_id,
         ))
         if row is None:
             raise NotFoundError("episode not found")
@@ -92,23 +98,32 @@ class AgentReadService:
             raise NotFoundError("shot not found")
         return row
 
+    def _visible_assets(self) -> Select[tuple[Asset]]:
+        return select(Asset).where(
+            Asset.project_id == self._project_id, Asset.status != "recycled", Asset.allow_ai,
+        )
+
     async def assets(self, *, limit: int, offset: int) -> list[Asset]:
         await self.project()
         rows = await self._session.scalars(
-            select(Asset)
-            .where(Asset.project_id == self._project_id, Asset.status != "recycled", Asset.allow_ai)
+            self._visible_assets()
             .order_by(Asset.kind, Asset.name, Asset.id)
             .offset(offset)
             .limit(limit)
         )
         return list(rows)
 
-    async def asset(self, asset_id: UUID) -> dict[str, object]:
+    async def visible_asset_version(self, asset_id: UUID) -> int | None:
         await self.project()
-        if not await self._session.scalar(select(Asset.id).where(
-            Asset.id == asset_id, Asset.project_id == self._project_id,
-            Asset.status != "recycled", Asset.allow_ai,
-        )):
+        return await self._session.scalar(
+            self._visible_assets().where(Asset.id == asset_id).with_only_columns(Asset.version),
+        )
+
+    async def asset_is_visible(self, asset_id: UUID) -> bool:
+        return await self.visible_asset_version(asset_id) is not None
+
+    async def asset(self, asset_id: UUID) -> dict[str, object]:
+        if not await self.asset_is_visible(asset_id):
             raise NotFoundError("asset not found")
         actor = await self._session.get(User, self._actor_id)
         if actor is None:

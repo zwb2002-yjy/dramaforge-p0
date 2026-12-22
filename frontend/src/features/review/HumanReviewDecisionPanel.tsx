@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Button, Field, Input, Alert } from "../../components/ui";
+import { Button, ExternalLink, Field, Input, Alert } from "../../components/ui";
 import { fetchRunStatuses } from "../production/api";
 import { nodeRunStatusKind } from "../../lib/runLabels";
 import { queryKeys } from "../../lib/queryKeys";
 import { reviewBlockerLabel, reviewMachineStatusLabel } from "./reviewLabels";
+import { reviewTargetHref } from "./reviewTarget";
 import {
   createReviewDecision,
   createReviewEvidence,
@@ -29,6 +30,7 @@ type ReviewDecisionPanelProps = {
   title: string;
   formalSelection?: "combined" | "separate" | "goal";
   onChanged?: () => void | Promise<void>;
+  rejectionActions?: ReactNode;
 };
 
 /**
@@ -60,10 +62,12 @@ function ReviewDecisionSession({
   title,
   formalSelection = "combined",
   onChanged,
+  rejectionActions,
 }: ReviewDecisionPanelProps) {
   const queryClient = useQueryClient();
   const [reason, setReason] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [reconsideration, setReconsideration] = useState<string | null>(null);
   const requestKey = useRef(`review:${globalThis.crypto.randomUUID()}`);
 
   const summary = useQuery({
@@ -77,8 +81,24 @@ function ReviewDecisionSession({
     summary.data.review_node_run_id !== expectedReviewNodeRunId,
   );
 
+  const current = summary.data;
+  const rejected = current?.decision === "rejected";
+  const rejectionKey = rejected
+    ? JSON.stringify([
+        current.review_node_run_id,
+        current.review_artifact_id,
+        current.decision_reason,
+        current.shot_version,
+      ])
+    : null;
+  const reconsidering = rejected && reconsideration === rejectionKey;
+  const freshReason =
+    Boolean(reason.trim()) && (!rejected || reason.trim() !== current?.decision_reason?.trim());
+
   const decide = useMutation({
     mutationFn: (decision: "approved" | "rejected") => {
+      if (!freshReason || (rejected && !reconsidering))
+        throw new Error("请重新审片并填写这次判断的新理由。");
       if (evidenceChanged) throw new Error("审片证据已变化，请重新读取当前制作目标。");
       const version = summary.data?.shot_version ?? shotVersion;
       if (version == null) throw new Error("无法核对镜头版本，请重新读取审片状态。");
@@ -99,13 +119,15 @@ function ReviewDecisionSession({
     onSuccess: async (saved) => {
       // A new decision is a new operation: the next submit must use a new key.
       requestKey.current = `review:${globalThis.crypto.randomUUID()}`;
+      setReason("");
+      setReconsideration(null);
       const nextStep =
-        formalSelection === "goal"
-          ? "可在原制作目标查看后续进度。"
-          : saved.decision === "approved"
-            ? "下一步：可设为镜头正式素材。"
-            : saved.decision === "rejected"
-              ? "下一步：调整提示词后重新生成候选。"
+        saved.decision === "rejected"
+          ? "不会采用此素材，也没有提交生成。"
+          : formalSelection === "goal"
+            ? "可在原制作目标查看后续进度。"
+            : saved.decision === "approved"
+              ? "下一步：可设为镜头正式素材。"
               : "下一步：如需正式放行，请完成视觉质检并人工通过。";
       setFeedback(
         saved.decision === "approved"
@@ -129,6 +151,8 @@ function ReviewDecisionSession({
 
   const approveAndFormal = useMutation({
     mutationFn: async () => {
+      if (rejected || evidenceChanged || summary.isError)
+        throw new Error("请先重新审片。本素材不会直接设为正式。");
       const version = summary.data?.shot_version ?? shotVersion;
       if (version == null) throw new Error("无法核对镜头版本，请重新读取审片状态。");
       let decision = summary.data?.decision ?? null;
@@ -297,62 +321,104 @@ function ReviewDecisionSession({
         />
       )}
 
-      <Field>
-        判断理由（必填）
-        <Input
-          aria-label={`${title}判断理由`}
-          value={reason}
-          onChange={(event) => setReason(event.target.value)}
-          disabled={decide.isPending}
-        />
-      </Field>
-      <div className="qc-unsaved-actions">
-        {formalSelection === "combined" &&
-          (stage === "formal_keyframe" || stage === "formal_video") && (
+      {rejected && !summary.isError && (
+        <div className="qc-rejected-review">
+          <p>这份素材不能设为正式。原审片记录会保留。</p>
+          {rejectionActions ??
+            ((stage === "formal_keyframe" && reviewKind === "identity") ||
+            (stage === "formal_video" && reviewKind === "video_drift") ? (
+              <ExternalLink
+                type="link"
+                href={reviewTargetHref(projectId, {
+                  shotId,
+                  artifactId,
+                  stage,
+                  reviewKind,
+                })}
+              >
+                查看本素材的处理方式
+              </ExternalLink>
+            ) : null)}
+          {!reconsidering && (
             <Button
               type="button"
-              data-testid={`review-approve-and-formal-${reviewKind}`}
-              disabled={
-                decide.isPending ||
-                approveAndFormal.isPending ||
-                !hasEvidence ||
-                (data?.decision !== "approved" && !reason.trim())
-              }
-              onClick={() => approveAndFormal.mutate()}
+              tone="ghost"
+              disabled={!hasEvidence || evidenceChanged || decide.isPending}
+              onClick={() => {
+                setReason("");
+                setReconsideration(rejectionKey);
+              }}
             >
-              {approveAndFormal.isPending ? "正在通过并设置…" : "通过并设为正式"}
+              重新判断此素材
             </Button>
           )}
-        <Button
-          type="button"
-          data-testid={`review-approve-${reviewKind}`}
-          disabled={
-            approveAndFormal.isPending ||
-            decide.isPending ||
-            !reason.trim() ||
-            !hasEvidence ||
-            evidenceChanged
-          }
-          onClick={() => decide.mutate("approved")}
-        >
-          通过此素材
-        </Button>
-        <Button
-          type="button"
-          data-testid={`review-reject-${reviewKind}`}
-          disabled={
-            approveAndFormal.isPending ||
-            decide.isPending ||
-            !reason.trim() ||
-            !hasEvidence ||
-            evidenceChanged
-          }
-          onClick={() => decide.mutate("rejected")}
-          tone="default"
-        >
-          拒绝此素材
-        </Button>
-      </div>
+        </div>
+      )}
+      {(!rejected || reconsidering) && (
+        <>
+          {reconsidering && <p className="muted">写下新的判断理由。本次只记录判断，不设为正式。</p>}
+          <Field>
+            判断理由（必填）
+            <Input
+              aria-label={`${title}判断理由`}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              disabled={decide.isPending}
+            />
+          </Field>
+          <div className="qc-unsaved-actions">
+            {formalSelection === "combined" &&
+              !rejected &&
+              (stage === "formal_keyframe" || stage === "formal_video") && (
+                <Button
+                  type="button"
+                  data-testid={`review-approve-and-formal-${reviewKind}`}
+                  disabled={
+                    decide.isPending ||
+                    approveAndFormal.isPending ||
+                    !hasEvidence ||
+                    evidenceChanged ||
+                    (data?.decision === "approved"
+                      ? !data.allowed_actions?.includes("set_formal")
+                      : !freshReason)
+                  }
+                  onClick={() => approveAndFormal.mutate()}
+                >
+                  {approveAndFormal.isPending ? "正在通过并设置…" : "通过并设为正式"}
+                </Button>
+              )}
+            <Button
+              type="button"
+              data-testid={`review-approve-${reviewKind}`}
+              disabled={
+                approveAndFormal.isPending ||
+                decide.isPending ||
+                !freshReason ||
+                !hasEvidence ||
+                evidenceChanged
+              }
+              onClick={() => decide.mutate("approved")}
+            >
+              通过此素材
+            </Button>
+            <Button
+              type="button"
+              data-testid={`review-reject-${reviewKind}`}
+              disabled={
+                approveAndFormal.isPending ||
+                decide.isPending ||
+                !freshReason ||
+                !hasEvidence ||
+                evidenceChanged
+              }
+              onClick={() => decide.mutate("rejected")}
+              tone="default"
+            >
+              拒绝此素材
+            </Button>
+          </div>
+        </>
+      )}
       {!hasEvidence && (
         <>
           <p className="muted" data-testid="review-evidence-missing">

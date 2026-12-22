@@ -683,6 +683,148 @@ describe("EditingWorkspace", () => {
     expect(screen.getByTestId("save-edit-timeline")).toBeEnabled();
   });
 
+  it("shows the existing voice fit in the ordinary editor and writes only on its normal Save", async () => {
+    const mutations: Array<{ method: string; url: string; body: Record<string, unknown> }> = [];
+    const first = {
+      ...DEFAULT_SESSION_TIMELINE.clips[0],
+      audio_id: "existing-narration",
+    };
+    const timeline = {
+      ...DEFAULT_SESSION_TIMELINE,
+      clips: [first, DEFAULT_SESSION_TIMELINE.clips[1]],
+    };
+    const session = persistedSession(timeline);
+    mockEditingFetch((input, init) => {
+      const url = String(input);
+      if (url.endsWith(`/edit-sessions/${SESSION_ID}`)) return json(session);
+      if (url.endsWith("/auth/csrf")) return json({ csrf_token: "csrf-voice-fit" });
+      if (init?.method === "POST" || init?.method === "PATCH")
+        mutations.push({ method: init.method, url, body: JSON.parse(String(init.body)) });
+      if (url.endsWith("/preview-plan?voice_fit_clip_id=clip-1")) {
+        return json({
+          edit_session_id: SESSION_ID,
+          baseline_version: 1,
+          draft_fingerprint: "exact-existing-voice-and-video",
+          duration_ms: 7000,
+          unsupported: [],
+          clips: timeline.clips.map((clip, i) => ({
+            clip_id: clip.id,
+            video_artifact_id: clip.artifact_id,
+            visual_media_kind: "video",
+            start_ms: i ? 3000 : 0,
+            end_ms: i ? 7000 : 3000,
+            source_in_ms: 0,
+            source_out_ms: clip.duration_seconds * 1000,
+            duration_ms: clip.duration_seconds * 1000,
+            subtitle_text: clip.subtitle,
+            audio_artifact_id: clip.audio_id,
+            audio_state: "available",
+            audio_volume: 1,
+          })),
+          voice_fit: {
+            clip_id: "clip-1",
+            status: "extend",
+            current_duration_ms: 3000,
+            voice_duration_ms: 3800,
+            picture_duration_ms: 5000,
+            visual_media_kind: "video",
+            later_clips: 1,
+          },
+        });
+      }
+      if (url.endsWith("/timeline")) {
+        const saved = {
+          ...timeline,
+          clips: [{ ...first, duration_seconds: 3.8, source_out_seconds: 3.8 }, timeline.clips[1]],
+        };
+        return json(persistedSession(saved, 2));
+      }
+      return json({});
+    });
+    renderPersistedSession();
+
+    fireEvent.click(await screen.findByRole("button", { name: "核对本段配音与画面时长" }));
+    expect(await screen.findByText(/当前画面 3 秒，已选音轨 3.8 秒/)).toBeInTheDocument();
+    expect(screen.getByTestId("save-edit-timeline")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "仅调整到剪辑草稿" }));
+    expect(screen.getByTestId("edit-session-dirty")).toHaveTextContent("未保存");
+    expect(mutations).toHaveLength(1);
+    expect(mutations[0]).toMatchObject({
+      method: "POST",
+      url: expect.stringContaining("/preview-plan?voice_fit_clip_id=clip-1"),
+    });
+    fireEvent.click(screen.getByTestId("save-edit-timeline"));
+    await waitFor(() => expect(mutations).toHaveLength(2));
+    await waitFor(() => expect(screen.getByTestId("save-edit-timeline")).toBeDisabled());
+    expect(mutations[1]).toMatchObject({
+      method: "PATCH",
+      url: expect.stringContaining("/timeline"),
+      body: {
+        expected_session_version: 1,
+        timeline: {
+          clips: [{ ...first, duration_seconds: 3.8, source_out_seconds: 3.8 }, timeline.clips[1]],
+        },
+      },
+    });
+  });
+
+  it("explicitly keeps the selected private video's own audio, not a second voice", async () => {
+    const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+    const source = {
+      kind: "asset_version",
+      asset_id: "local-video",
+      asset_version_id: "saved-version",
+      asset_version_reference_id: "adopted-member",
+    };
+    const clip = {
+      id: "clip-1",
+      order: 1,
+      duration_seconds: 3,
+      subtitle: "Hello",
+      source,
+      audio_id: "existing-voice",
+      selection_snapshot: {
+        media_kind: "video",
+        artifact_id: "saved-picture-id",
+        artifact_hash: "a".repeat(64),
+        identity: source,
+      },
+    };
+    const initial = { schema_version: 2, clips: [clip], metadata: {} };
+    const withOriginal = { ...clip, audio_id: null, muted: false, retain_source_audio: true };
+    mockEditingFetch((input, init) => {
+      const url = String(input);
+      calls.push({
+        method: init?.method ?? "GET",
+        url,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      if (url.endsWith(`/edit-sessions/${SESSION_ID}`)) return json(persistedSession(initial));
+      if (url.endsWith("/auth/csrf")) return json({ csrf_token: "csrf-save-source-audio" });
+      if (url.endsWith("/timeline"))
+        return json(persistedSession({ ...initial, clips: [withOriginal] }, 2));
+      return json({});
+    });
+    renderPersistedSession();
+    const audio = await screen.findByTestId("clip-audio-0");
+    await selectValue(audio, "__source_audio__");
+    expectSelectValue(audio, "__source_audio__");
+    expect(screen.getByTestId("edit-session-dirty")).toHaveTextContent("未保存");
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+    fireEvent.click(screen.getByTestId("save-edit-timeline"));
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({
+        expected_session_version: 1,
+        timeline: { ...initial, clips: [withOriginal] },
+      }),
+    );
+    await waitFor(() => expect(screen.getByTestId("save-edit-timeline")).toBeDisabled());
+    fireEvent.click(screen.getByRole("checkbox", { name: "静音原声" }));
+    expectSelectValue(audio, "__muted__");
+    expect(screen.getByTestId("edit-session-dirty")).toHaveTextContent("未保存");
+    expect(calls.filter((call) => call.method === "PATCH")).toHaveLength(1);
+  });
+
   it("saves only clips and metadata, then resets clean baseline from server response", async () => {
     const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
     const serverResponse = persistedSession({

@@ -29,6 +29,10 @@ class TimelineRenderError(RuntimeError):
     """Raised when a Timeline edit cannot be rendered safely."""
 
 
+class TimelineSourceAudioUnavailable(TimelineRenderError):
+    """The explicitly selected video has no unique readable audio stream."""
+
+
 @dataclass(frozen=True, kw_only=True)
 class TimelineRenderClip(TimelineClipInstructions):
     video_path: Path
@@ -123,7 +127,20 @@ async def _render_clip(
     if not still:
         command.extend(["-ss", f"{clip.source_in_seconds:.3f}", "-t", f"{source_duration:.3f}"])
     command.extend(["-i", str(video)])
-    if clip.audio_path is not None:
+    audio_mapping = "1:a:0"
+    if clip.retain_source_audio:
+        probe = await _probe(video, local_input=True)
+        audio_streams = [s for s in probe.get("streams", []) if s.get("codec_type") == "audio"]
+        if not audio_streams:
+            raise TimelineSourceAudioUnavailable(
+                "所选源视频没有可读取的原声，请选择静音或换用已有配音。"
+            )
+        if len(audio_streams) != 1:
+            raise TimelineSourceAudioUnavailable(
+                "源视频有多条音轨，无法明确哪条是原声。请选择静音或一个已有的独立音轨。"
+            )
+        audio_mapping = "0:a:0"
+    elif clip.audio_path is not None:
         if local_inputs or canvas:
             command.extend(["-protocol_whitelist", "file,pipe"])
         command.extend(["-ss", f"{clip.source_in_seconds:.3f}",
@@ -162,7 +179,7 @@ async def _render_clip(
             "-map",
             "0:v:0",
             "-map",
-            "1:a:0",
+            audio_mapping,
             "-t",
             f"{clip.duration_seconds:.3f}",
             "-af",
@@ -337,6 +354,8 @@ def _test_render(
                 with path.open("rb") as source:
                     while chunk := source.read(64 * 1024):
                         digest.update(chunk)
+        if clip.retain_source_audio:
+            digest.update(b"retain-source-audio")
         digest.update(f"{clip.audio_volume:.6f}".encode())
         digest.update(clip.subtitle_text.encode("utf-8"))
         digest.update(f"{clip.source_in_seconds:.3f}:{clip.duration_seconds:.3f}".encode())
@@ -387,6 +406,14 @@ async def render_timeline(
         raise TimelineRenderError("Timeline clip trim/duration is invalid")
     if any(not 0 <= clip.audio_volume <= 1 for clip in clips):
         raise TimelineRenderError("Timeline clip audio volume must be between zero and one")
+    if any(
+        clip.retain_source_audio and (
+            not local_inputs or clip.visual_media_kind != "video"
+            or clip.audio_path is not None or clip.audio_artifact_id is not None
+        )
+        for clip in clips
+    ):
+        raise TimelineRenderError("Original audio needs one eligible local video input")
     try:
         time_map = build_timeline_subtitles(clips)
     except TimelineTimingError as exc:
@@ -489,6 +516,8 @@ async def render_timeline(
                 "rendered_duration_seconds": round(duration, 3),
                 "subtitle_clip_count": sum(bool(clip.subtitle_text.strip()) for clip in clips),
                 "audio_clip_count": sum(clip.audio_path is not None for clip in clips),
+                **({"source_audio_clip_count": count}
+                   if (count := sum(clip.retain_source_audio for clip in clips)) else {}),
             },
         )
 

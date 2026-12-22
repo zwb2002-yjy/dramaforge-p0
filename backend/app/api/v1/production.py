@@ -35,6 +35,7 @@ from app.api.schemas.production import (
     BusinessStepRead,
     CapabilityCatalogBody,
     CapabilityCatalogItem,
+    CompleteFilmModelChoiceRequest,
     CompleteFilmPlanRequest,
     CompleteFilmRetryRequest,
     CompleteFilmRetryTarget,
@@ -61,6 +62,7 @@ from app.assets.schemas import editable_shot_director_state
 from app.assets.source_models import SourceExtraction
 from app.contracts.director_shot_batch import SHOT_BATCH_SCHEMA, FrozenShotBatch, ShotBatchPreview
 from app.contracts.production_commands import ExecutionReceipt
+from app.contracts.reference_capability import SubjectReferenceLimitRead
 from app.delivery.models import Export
 from app.director.business_flow_models import (
     DirectorBusinessFlowInstance,
@@ -1052,17 +1054,23 @@ async def read_plan(
 )
 async def propose_complete_film_plan(
     run_id: UUID,
-    body: CompleteFilmPlanRequest,
+    body: CompleteFilmPlanRequest | CompleteFilmModelChoiceRequest,
     service: MasterRunDep,
     session: SessionDep,
     _: CsrfDep,
 ) -> PlanRead:
-    plan = await service.propose_complete_film_for_run(
-        run_id=run_id,
-        expected_run_revision=body.expected_run_revision,
-        film=body.film,
-        base=body.base,
-    )
+    if isinstance(body, CompleteFilmModelChoiceRequest):
+        plan = await service.propose_model_choice(
+            run_id=run_id, expected_run_revision=body.expected_run_revision,
+            base=body.base, model_choice=body.model_choice,
+        )
+    else:
+        plan = await service.propose_complete_film_for_run(
+            run_id=run_id,
+            expected_run_revision=body.expected_run_revision,
+            film=body.film,
+            base=body.base,
+        )
     result = await _plan_read(plan, session, service)
     await session.commit()
     return result
@@ -1458,12 +1466,10 @@ async def get_shot_production_workflow(
 ) -> ShotProductionWorkflowStateResponse:
     """Wire-visible workflow state for one shot (read-only aggregation).
 
-    Resolves the workspace keyframe manifest so ``capability_assessment`` is a
-    deterministic read (mirrors the domain planning freeze), letting the UI
-    surface EXACT / APPROXIMATE / UNSUPPORTED honestly without a provider call.
+    Reads subject-reference capacity from the exact project keyframe contract,
+    without a provider call or any production admission.
     """
-    from app.production.model_contract import resolve_project_keyframe_manifest
-    from app.providers.manifest import ModelManifest
+    from app.production.model_contract import resolve_project_keyframe_reference_limit
 
     shot, episode_id = await _shot_with_episode(
         session, project_id=project_id, shot_id=shot_id, actor_user=user
@@ -1471,20 +1477,17 @@ async def get_shot_production_workflow(
     project = await session.get(Project, project_id)
     if project is None:
         raise NotFoundError("project not found")
-    assessment_manifest: ModelManifest | None = None
     try:
-        manifest = await resolve_project_keyframe_manifest(
+        read_subject_reference_limit = await resolve_project_keyframe_reference_limit(
             session,
             project=project,
         )
-        if isinstance(manifest, ModelManifest):
-            assessment_manifest = manifest
     except (ValidationError, ValidationAppError):
-        assessment_manifest = None
+        read_subject_reference_limit = None
     state = build_shot_production_workflow(
         shot=shot,
         episode_id=episode_id,
-        assessment_manifest=assessment_manifest,
+        read_subject_reference_limit=read_subject_reference_limit,
     )
     return ShotProductionWorkflowStateResponse(production_workflow_state=state)
 
@@ -1499,8 +1502,7 @@ async def get_project_production_overview(
     session: SessionDep,
 ) -> ProductionWorkflowOverviewResponse:
     """Episode → Scene → Shot workflow state + scene production statuses."""
-    from app.production.model_contract import resolve_project_keyframe_manifest
-    from app.providers.manifest import ModelManifest
+    from app.production.model_contract import resolve_project_keyframe_reference_limit
 
     await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
     rows = (
@@ -1527,26 +1529,26 @@ async def get_project_production_overview(
     shots_by_scene: dict[UUID, list[Shot]] = {}
     for shot in shots:
         shots_by_scene.setdefault(shot.scene_id, []).append(shot)
-    # Resolve the workspace keyframe manifest once so each scene's shots carry an
-    # honest EXACT / APPROXIMATE / UNSUPPORTED capability assessment (read-only).
-    manifests_by_scene: dict[UUID, ModelManifest] = {}
+    # Resolve the project keyframe contract once for every scene (read-only).
+    subject_limit_reads_by_scene: dict[UUID, SubjectReferenceLimitRead] = {}
     try:
         project = await session.get(Project, project_id)
         if project is not None:
-            manifest = await resolve_project_keyframe_manifest(
+            read_subject_reference_limit = await resolve_project_keyframe_reference_limit(
                 session,
                 project=project,
             )
-            if isinstance(manifest, ModelManifest):
-                scene_ids = {scene.id for _, scene in rows}
-                manifests_by_scene = {sid: manifest for sid in scene_ids}
+            if read_subject_reference_limit is not None:
+                subject_limit_reads_by_scene = {
+                    scene.id: read_subject_reference_limit for _, scene in rows
+                }
     except (ValidationError, ValidationAppError):
-        manifests_by_scene = {}
+        subject_limit_reads_by_scene = {}
     overview = build_project_production_overview(
         project_id=project_id,
         scenes=list(rows),
         shots_by_scene=shots_by_scene,
-        manifests_by_scene=manifests_by_scene,
+        subject_limit_reads_by_scene=subject_limit_reads_by_scene,
     )
     return ProductionWorkflowOverviewResponse(overview=overview)
 

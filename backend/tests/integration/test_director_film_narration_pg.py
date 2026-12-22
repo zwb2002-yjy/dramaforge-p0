@@ -11,6 +11,7 @@ from app.assets.models import Asset, Episode, ScriptDocument, Shot
 from app.assets.source_use_models import SourceUseRevision
 from app.director.assistant_models import DirectorToolCall
 from app.director.master_run_models import DirectorMasterRunPlan
+from app.director.proposal_models import DirectorProposal
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.film_port import FilmProduction
 from app.providers.model_profiles.orm import ProductionModelProfile
@@ -224,6 +225,16 @@ async def test_blank_promo_independent_narration_through_director_and_export(
                 statement="隔离合成图：明确允许模型处理；仅执行本地替身",
                 request_key="synthetic-narration-model-processing",
             )
+        source_snapshot = {
+            source.id: (source.content_hash, set(source.allowed_uses))
+            for source in await db.scalars(select(SourceUseRevision).where(
+                SourceUseRevision.project_id == project.id,
+            ))
+        }
+        if not processing_grant:
+            assert {use for _, uses in source_snapshot.values() for use in uses} == {
+                "creation", "export",
+            }
         await db.commit()
 
     assert speech_config.binding_id is not None
@@ -244,8 +255,12 @@ async def test_blank_promo_independent_narration_through_director_and_export(
     voice_calls = AsyncMock(return_value=adapter)
     monkeypatch.setattr("app.execution.voice_path.get_voice_adapter", voice_calls)
 
+    upstream_calls = []
+
     async def script_upstream(request):
         last = json.loads(request.content)["messages"][-1]
+        upstream_calls.append(last)
+        assert len(upstream_calls) <= 3, "A proposal or stale scope must stop the model loop"
         if last["role"] == "user":
             return _chat_tool(request, "film_materials_list", {})
         receipt = json.loads(last["content"])
@@ -263,9 +278,7 @@ async def test_blank_promo_independent_narration_through_director_and_export(
                 visual, voice_binding=UUID(capability["binding_id"]),
             )
             return _chat_tool(request, "project_delivery_plan_propose", payload)
-        assert not processing_grant and last["tool_call_id"] == "project_delivery_plan_propose"
-        assert receipt["ok"] is False and receipt["error"]["code"] == "CONTEXT_STALE"
-        return _chat_text(request, "所读素材仅获准制作和导出，未提交配音。")
+        raise AssertionError("Unexpected additional request after the proposal tool")
 
     agent.chat.handle = script_upstream
     thread = await _open_thread(agent, project_scope=True)
@@ -275,7 +288,10 @@ async def test_blank_promo_independent_narration_through_director_and_export(
         + "\n".join(f"{item.source_kind}：{item.source_content}\n{item.text}" for item in SEGMENTS),
     })
     turn = (await _settle(agent, thread, accepted))["turn"]
-    assert turn["status"] == "completed", await _turn_failure(agent, turn)
+    assert turn["status"] == ("completed" if processing_grant else "stale"), (
+        await _turn_failure(agent, turn)
+    )
+    assert turn["model_calls"] == len(upstream_calls) == 3
     voice_calls.assert_not_called()
     async with agent.factory() as db:
         await _agent_scope(agent, db)
@@ -287,7 +303,46 @@ async def test_blank_promo_independent_narration_through_director_and_export(
             Asset.project_id == agent.project_id,
         ))) == ["image"]
     if not processing_grant:
+        assert turn["stop_reason"] == "context_stale"
         assert turn["master_run_id"] and turn["plan_id"] is None and spoken == []
+        assert turn["proposal_ids"] == [] and turn["assistant_message_id"] is None
+        halt = turn["halt_receipt"]
+        assert halt["phase"] == "tools" and halt["reason"] == "context_stale"
+        assert halt["retry_class"] == "none" and not halt["can_resume"]
+        assert halt["next_step"] == "请先核对资料版本和本次用途许可，再重新发起。"
+        async with agent.factory() as db:
+            _, project = await _agent_scope(agent, db)
+            [denial] = await db.scalars(select(DirectorToolCall).where(
+                DirectorToolCall.project_id == project.id,
+                DirectorToolCall.turn_id == UUID(turn["turn_id"]),
+                DirectorToolCall.tool_name == "project_delivery_plan_propose",
+            ))
+            assert denial.status == "completed"
+            assert denial.result["ok"] is False and denial.result["data"] is None
+            assert denial.result["error"] == {
+                "code": "ContextStale",
+                "message": "A referenced object changed; refresh context.",
+                "recoverable": False,
+                "retry_class": "refresh_context",
+                "details": {},
+            }
+            for model in (DirectorMasterRunPlan, DirectorProposal):
+                assert await db.scalar(select(model.id).where(
+                    model.project_id == project.id,
+                ).limit(1)) is None, model.__name__
+            assert await db.scalar(select(ProviderOperation.id).join(
+                NodeRun, NodeRun.id == ProviderOperation.node_run_id,
+            ).where(NodeRun.project_id == project.id).limit(1)) is None
+            assert list(await db.scalars(select(Artifact.artifact_type).where(
+                Artifact.project_id == project.id,
+            ))) == ["image"]
+            assert not project.allow_external_cloud
+            assert {
+                source.id: (source.content_hash, set(source.allowed_uses))
+                for source in await db.scalars(select(SourceUseRevision).where(
+                    SourceUseRevision.project_id == project.id,
+                ))
+            } == source_snapshot
         network.assert_not_called()
         return
 

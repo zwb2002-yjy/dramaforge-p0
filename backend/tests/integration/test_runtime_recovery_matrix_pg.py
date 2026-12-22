@@ -15,6 +15,7 @@ import pytest
 from app.access.guard import select_access_scope
 from app.access.models import Project
 from app.assets.models import Episode, Scene, Shot
+from app.director.story_media_sources import recheck_workbench_story_media_sources
 from app.execution.experiment_nodes import queue_branch_nodes
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.production.run_control import ProductionRunControl
@@ -185,7 +186,10 @@ async def test_cancel_restart_never_recreates_remote_task(
         await session.commit()
         # Distinct name: ``runtime`` is the fake plugin runtime that the
         # runtime_factory closure captures below.
-        worker = WorkerRuntime(session, before_planned_dispatch=require_node_run_dispatch)
+        worker = WorkerRuntime(
+            session, check_workbench_story_sources=recheck_workbench_story_media_sources,
+            before_planned_dispatch=require_node_run_dispatch,
+        )
         assert await worker.process_one(run_ids[0])
         await session.commit()
         if outcome == "queued_cancel":

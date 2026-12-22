@@ -43,6 +43,7 @@ from app.api.schemas.models import (
     QualityEvidenceWrite,
 )
 from app.contracts.production_commands import ExecutionPlanBody
+from app.production.application.provider_generation_facts import ProviderGenerationFacts
 from app.production.model_inspection import (
     GenerationCompileRead,
     GenerationSnapshotRead,
@@ -1266,7 +1267,9 @@ async def list_model_bindings(
         workspace_id=workspace_id, connection_id=connection_id
     )
     revision_id, verified_ids = await service.generation_verified_bindings(
-        workspace_id=workspace_id, connection_id=connection_id
+        workspace_id=workspace_id,
+        connection_id=connection_id,
+        evidence_reader=ProviderGenerationFacts(session),
     )
     return [
         _model_read(

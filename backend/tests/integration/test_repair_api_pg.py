@@ -12,13 +12,8 @@ from app.api.schemas.projects import (
     RepairCreateBody,
     RepairStepExecuteBody,
 )
-from app.api.v1.projects import (
-    close_repair,
-    create_repair,
-    execute_repair_step,
-    preview_repair_step,
-    read_repair,
-)
+from app.api.v1.project_repair_steps import execute_repair_step, preview_repair_step
+from app.api.v1.projects import close_repair, create_repair, read_repair
 from app.execution.models import NodeRun
 from app.production.models import RepairRequest, RepairStep
 from app.production.repair_service import RepairService

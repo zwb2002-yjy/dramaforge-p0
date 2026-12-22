@@ -50,6 +50,8 @@ export function EditingCompositionPlayer({
   const clip = plan.clips[index];
   const draftClip = draftClips?.find((item) => item.id === clip?.clip_id);
   const still = clip?.visual_media_kind === "image";
+  const retainSourceAudio =
+    !still && clip?.retain_source_audio === true && clip.audio_state === "none";
   const playbackUrl = (
     id: string | null,
     ref?: { public_asset_link_id: string; publication_item_id: string } | null,
@@ -122,6 +124,7 @@ export function EditingCompositionPlayer({
     if (!video || !clip || video.readyState < 1) return;
     try {
       video.playbackRate = rate;
+      if (retainSourceAudio) video.volume = clip.audio_volume;
     } catch {
       setError(copy.playerError);
       setPlaying(false);
@@ -132,7 +135,7 @@ export function EditingCompositionPlayer({
     // needs a seek instead of being accepted within a playback drift tolerance.
     if (Math.abs(video.currentTime - target) > 0.001) video.currentTime = target;
     else setReady(true);
-  }, [clip, elapsed, rate]);
+  }, [clip, elapsed, rate, retainSourceAudio]);
   useEffect(() => {
     if (!ready) {
       if (still) {
@@ -237,7 +240,7 @@ export function EditingCompositionPlayer({
           <video
             key={clip.clip_id}
             ref={videoRef}
-            muted
+            muted={!retainSourceAudio}
             playsInline
             preload="auto"
             src={visualUrl}
@@ -274,9 +277,11 @@ export function EditingCompositionPlayer({
       <p role="status">
         {clip.audio_state === "muted"
           ? copy.mute
-          : clip.audio_state === "none"
-            ? copy.noAudio
-            : `配音音量 ${Math.round(clip.audio_volume * 100)}%`}
+          : retainSourceAudio
+            ? `源视频原声 · 音量 ${Math.round(clip.audio_volume * 100)}%`
+            : clip.audio_state === "none"
+              ? copy.noAudio
+              : `配音音量 ${Math.round(clip.audio_volume * 100)}%`}
       </p>
       {(error || !visualUrl || (clip.audio_state === "available" && !audioUrl)) && (
         <p role="alert">{error ?? copy.playerError}</p>

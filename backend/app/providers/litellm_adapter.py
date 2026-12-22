@@ -34,8 +34,6 @@ from app.providers.contracts.common import (
 )
 from app.providers.contracts.text import (
     TEXT_STRICT_WIRE_KEYS,
-    TextContextBudgetReceipt,
-    TextContextContract,
     TextGenerateRequest,
     TextToolCall,
     openai_chat_message,
@@ -53,6 +51,7 @@ from app.providers.translation import (
     TranslationResult,
 )
 from app.shared.errors import ValidationAppError
+from app.shared.text_binding import TextContextBudgetReceipt, TextContextContract
 from app.shared.vision import MAX_VISION_BYTES, MAX_VISION_PARTS
 
 

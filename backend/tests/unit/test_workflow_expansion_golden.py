@@ -56,6 +56,7 @@ from app.director.workflows.shot_complexity import (
     assess_shot_complexity,
 )
 from app.editing.timeline_builder import build_edit_session_for_project
+from app.production.model_contract import manifest_subject_reference_limit
 from app.providers.capabilities import Capability
 from app.providers.manifest import (
     CapabilitySpec,
@@ -232,9 +233,7 @@ async def test_golden_workflow_expansion_end_to_end(session: AsyncSession) -> No
         submission_semantics=SubmissionSemantics(),
     )
     assessment = assess_multi_character_capability(
-        manifest=one_ref_manifest,
-        capability=Capability.IMAGE_GENERATE,
-        mode_id=None,
+        maximum=manifest_subject_reference_limit(one_ref_manifest, Capability.IMAGE_GENERATE, None),
         plan=participation,
     )
     assert assessment.status == MultiCharacterCapabilityStatus.UNSUPPORTED

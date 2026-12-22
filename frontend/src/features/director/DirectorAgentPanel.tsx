@@ -1,4 +1,6 @@
 import { DirectorMemoryOutcome } from "./DirectorMemory";
+import { ShotSpeakerProposalDetail } from "./ShotSpeakerProposalDetail";
+import { savedSpeakerChange } from "./savedDialogueSpeaker";
 import { CitationLinks } from "../knowledge/SourceExcerptDrawer";
 import { useDirectorTurnStream } from "./useDirectorTurnStream";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -489,9 +491,8 @@ function AgentPanelScope({
       {status === "completed" && !submissionUnknown && receiptTurn && (
         <DirectorMemoryOutcome turn={receiptTurn} messages={thread.data?.messages ?? []} />
       )}
-      {status === "failed" && !submissionUnknown && (
-        <p role="alert">{agentTurnFailureMessage(stopReason)}</p>
-      )}
+      {(status === "failed" || (status === "stale" && stopReason === "context_stale")) &&
+        !submissionUnknown && <p role="alert">{agentTurnFailureMessage(stopReason)}</p>}
       {Boolean(error || receipt.isError || turns.isError) && (
         <p role="alert">{agentErrorMessage(error ?? receipt.error ?? turns.error)}</p>
       )}
@@ -636,6 +637,12 @@ export function AgentProposalCard({
   const isSupported = (item: ProposalItem) => {
     const promptField = PROMPT_FIELDS.get(item.command);
     if (!COMMAND_LABELS.has(item.command)) return false;
+    if ("dialogue_speaker_change" in item.payload)
+      return (
+        item.payload.shot_id === shot.id &&
+        typeof item.expected_target_version === "number" &&
+        savedSpeakerChange(item.command, item.payload) !== null
+      );
     if (!promptField) return true;
     return item.payload.shot_id === shot.id && typeof item.payload[promptField] === "string";
   };
@@ -647,6 +654,9 @@ export function AgentProposalCard({
   const acceptBlocked = (item: ProposalItem) =>
     !isSupported(item) || (targetsCurrentShot(item) && dirty) || staleForShot(item);
   const stale = pending.some(staleForShot);
+  const staleSpeaker = pending.some(
+    (item) => staleForShot(item) && "dialogue_speaker_change" in item.payload,
+  );
   const unverified = pending.filter(
     (item) => typeof item.expected_target_version === "number" && !targetsCurrentShot(item),
   );
@@ -701,9 +711,12 @@ export function AgentProposalCard({
       <CitationLinks citations={value?.citations} projectId={projectId} />
       <RecordList>
         {pending.map((item) => {
-          const label = COMMAND_LABELS.get(item.command) ?? item.command;
+          const change = savedSpeakerChange(item.command, item.payload);
+          const label = change
+            ? "安排对白说话人"
+            : (COMMAND_LABELS.get(item.command) ?? item.command);
           const promptField = PROMPT_FIELDS.get(item.command);
-          const preview = promptField ? [] : payloadPreview(item.payload);
+          const preview = promptField || change ? [] : payloadPreview(item.payload);
           const impact = impactPreview(item);
           return (
             <RecordItem
@@ -714,7 +727,9 @@ export function AgentProposalCard({
             >
               <p data-testid="director-agent-rationale">{boundedText(item.rationale)}</p>
               {impact && <p data-testid="director-agent-impact">{impact}</p>}
-              {promptField ? (
+              {change ? (
+                <ShotSpeakerProposalDetail change={change} />
+              ) : promptField ? (
                 <>
                   <p>当前内容</p>
                   <p data-testid="director-agent-before" style={{ overflowWrap: "anywhere" }}>
@@ -758,8 +773,10 @@ export function AgentProposalCard({
       </RecordList>
       {stale && (
         <p role="status" data-testid="director-agent-stale">
-          镜头版本已变化，请重新核对建议。
-          {onRegenerate && (
+          {staleSpeaker
+            ? "镜头版本已变化，请在当前镜头重新选择说话人。"
+            : "镜头版本已变化，请重新核对建议。"}
+          {!staleSpeaker && onRegenerate && (
             <Button disabled={!enabled || dirty || decide.isPending} onClick={onRegenerate}>
               基于最新版本重新生成
             </Button>

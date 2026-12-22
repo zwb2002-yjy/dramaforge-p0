@@ -24,7 +24,7 @@ from app.access.work_scopes import resolve_business_flow_scope
 from app.config import Settings
 from app.contracts.director_model_tools import ModelToolsPort
 from app.contracts.production_facts import ProductionRunPort
-from app.contracts.production_film import ProductionFilmPort
+from app.contracts.production_film import FilmClipTimingTarget, ProductionFilmPort
 from app.director.agent_tools import ToolContext, ToolExecutor, ToolRegistry
 from app.director.business_flow_models import DirectorBusinessFlowInstance
 from app.director.business_flows import (
@@ -263,11 +263,23 @@ async def _advance_complete_film(
             and 0 < clip_seconds < voice_seconds < float("inf")
             else None
         )
+        timing_target = None
+        if duration_mismatch is not None and isinstance(
+            raw_timing_target := exc.details.get("clip_timing_target"), dict,
+        ):
+            with suppress(ValidationError):
+                timing_target = FilmClipTimingTarget.model_validate(raw_timing_target)
         # The local-command savepoint rolled back completely. A terminal export
         # has already been accepted and is recovered through its original receipt.
         observation = (
-            DomainFlowObservation("waiting_execution", detail="unknown_submission",
-                                 evidence={"code": code, "retryable": False})
+            DomainFlowObservation(
+                "waiting_execution", detail="unknown_submission",
+                evidence={
+                    "code": code, "retryable": False,
+                    **({"node_run_id": original_node}
+                       if isinstance(original_node := generated.get("node_run_id"), str) else {}),
+                },
+            )
             if step.step_key == "adopt_media" and code == "PROVIDER_SUBMISSION_UNKNOWN"
             else DomainFlowObservation(
                 "waiting_user", detail=code,
@@ -275,6 +287,8 @@ async def _advance_complete_film(
                           **({"download_recovery": download_recovery} if download_recovery else {}),
                           **({"voice_duration_mismatch": duration_mismatch}
                              if duration_mismatch else {}),
+                          **({"clip_timing_target": timing_target.model_dump(mode="json")}
+                             if timing_target is not None else {}),
                           "retryable": (
                     retry_unsent
                     or step.step_key == "deliver" and code == "PLANNED_EXECUTION_STALE"

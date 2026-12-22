@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -62,8 +63,14 @@ def _story_identity(row: Scene | Shot) -> StoryEntityVersion:
 class SceneStructureService:
     """Reorder / copy / split / merge with mandatory preview for destructive ops."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        lock_experiment_ids: Callable[[UUID, list[UUID]], Awaitable[list[UUID]]],
+    ) -> None:
         self._session = session
+        self._lock_experiment_ids = lock_experiment_ids
 
     async def _require_scene(self, *, project_id: UUID, scene_id: UUID, actor: User) -> Scene:
         await ProjectService(self._session).get_project_for_owner(
@@ -184,8 +191,6 @@ class SceneStructureService:
         target_scene_id: UUID | None = None,
         expected_fingerprint: str | None = None,
     ) -> _Preview:
-        from app.production.models import ExperimentBranch
-
         scene = await self._require_scene(project_id=project_id, scene_id=scene_id, actor=actor)
         episode = await self._session.scalar(
             select(Episode)
@@ -288,17 +293,7 @@ class SceneStructureService:
             ]
 
         moving_ids = [shot.id for shot in moving]
-        experiments = list(
-            await self._session.scalars(
-                select(ExperimentBranch.id)
-                .where(
-                    ExperimentBranch.project_id == project_id,
-                    ExperimentBranch.source_shot_id.in_(moving_ids),
-                )
-                .order_by(ExperimentBranch.id)
-                .with_for_update()
-            )
-        )
+        experiments = await self._lock_experiment_ids(project_id, moving_ids)
         media = [
             {"shot_id": shot.id, "kind": kind, "artifact_id": artifact}
             for shot in moving

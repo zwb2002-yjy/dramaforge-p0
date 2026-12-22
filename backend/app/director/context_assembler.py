@@ -16,7 +16,7 @@ from app.access.models import Project
 from app.assets.vision_media import resolve_visual_source
 from app.contracts.agent import AgentMessage
 from app.contracts.production_facts import ShotMediaCandidateReadPort
-from app.director import research_discussion
+from app.director import agent_context, research_discussion
 from app.director.admission_creative_facts import read_creative_admission_facts
 from app.director.agent_admission import goal_allows_text, master_run_basis, stale_question
 from app.director.agent_budget import (
@@ -86,10 +86,11 @@ from app.director.text_transport import (
     director_egress_decision,
     resolve_agent_text_model,
 )
+from app.director.tool_context import prepare_tool_context, restore_tool_context
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
-from app.providers.contracts.text import TextContextContract
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
+from app.shared.text_binding import TextContextContract
 from app.shared.vision import ArtifactVisionInput
 
 if TYPE_CHECKING:
@@ -145,22 +146,9 @@ class ContextAssembler:
             session, project=project, project_id=self._sessions.project_id,
             actor_id=self._sessions.actor_id, thread=thread, request=request,
         )
-        context = ToolContext.model_validate(
-            {
-                "actor_id": self._sessions.actor_id,
-                "workspace_id": self._sessions.workspace_id,
-                "project_id": self._sessions.project_id,
-                "turn_id": turn_id,
-                "thread_id": thread_id,
-                "scope_type": thread.scope_type,
-                "scope_entity_id": thread.scope_entity_id,
-                "expected_versions": request.expected_versions,
-                "goal_planning": request.intent in {"create_goal", "revise_goal"},
-                "goal_revision": request.intent == "revise_goal"
-                or request.delivered_film_base is not None,
-                "typed_result_limits": True,
-                "deadline": deadline,
-            }
+        context = prepare_tool_context(
+            self._sessions, thread, request, turn_id=turn_id, deadline=deadline,
+            discussion=discussion,
         )
         reader = self._sessions.reader(session)
         if thread.scope_type == "scene":
@@ -198,7 +186,8 @@ class ContextAssembler:
             request.limits.context_bytes, input_limit, tokens_per_byte,
         )
         vision_supported = agent_binding_supports_images(model.resolution)
-        replay_vision = vision_supported and not request.frame_review
+        excerpt_only = request.has_original_excerpts
+        replay_vision = vision_supported and not request.frame_review and not excerpt_only
         focus_versions: dict[str, int] = {}
         focus = await resolve_focus(
             reader, project_id=project.id, scope_type=thread.scope_type,
@@ -215,7 +204,10 @@ class ContextAssembler:
             history = await self.model_history(
                 session,
                 project=project, thread_id=thread_id, model_resolution=model.resolution,
-                max_turn_groups=history_scan_groups(context_bytes, model_budget, tokens_per_byte),
+                max_turn_groups=(
+                    0 if excerpt_only
+                    else history_scan_groups(context_bytes, model_budget, tokens_per_byte)
+                ),
                 replay_vision=replay_vision, memory=memory, question_turn=question_turn,
             )
         except AgentHistoryInvalid as exc:
@@ -293,14 +285,14 @@ class ContextAssembler:
                     actor_id=self._sessions.actor_id,
                 )
                 snapshot["research"] = basis
-                snapshot["tools"] = [
+                snapshot["tools"] = [] if excerpt_only else [
                     spec.model_dump(mode="json")
                     for spec in self._registry.specs(context)
                     if spec.name
                     in {"creative_skill_prepare", "creative_skill_run", "creative_skill_list"}
                     or (
                         request.intent == "create_goal"
-                        and spec.name == "project_delivery_plan_propose"
+                        and spec.name in {"film_materials_list", "project_delivery_plan_propose"}
                     )
                 ]
             except AppError as exc:
@@ -384,25 +376,7 @@ class ContextAssembler:
         return model, snapshot, history
 
     def execution_context(self, turn: DirectorTurn) -> ToolContext:
-        assert turn.thread_id is not None
-        scope = turn.intent_snapshot.get("scope")
-        return ToolContext.model_validate(
-            {
-                "actor_id": self._sessions.actor_id,
-                "workspace_id": self._sessions.workspace_id,
-                "project_id": self._sessions.project_id,
-                "turn_id": turn.id,
-                "thread_id": turn.thread_id,
-                "scope_type": turn.scope_type,
-                "scope_entity_id": turn.scope_entity_id,
-                "expected_versions": dict(turn.input_versions),
-                "goal_planning": isinstance(scope, dict) and scope.get("goal_planning") is True,
-                "goal_revision": isinstance(scope, dict) and scope.get("goal_revision") is True,
-                "typed_result_limits": isinstance(scope, dict)
-                and scope.get("typed_result_limits") is True,
-                "deadline": utc(turn.deadline) if turn.deadline is not None else None,
-            }
-        )
+        return restore_tool_context(self._sessions, turn)
 
     async def model_history(
         self, session: AsyncSession, *, project: Project, thread_id: UUID,
@@ -540,6 +514,8 @@ class ContextAssembler:
             raise AgentHalt("context_stale")
         if version is not None and version != DIRECTOR_PROMPT_VERSION:
             raise AgentHalt("context_stale")
+        if research_discussion.is_excerpt_discussion(snapshot):
+            return agent_context.excerpt_messages(snapshot, message.content), AgentSourceBasis()
         project = await self._sessions.reader(session).project()
         memory = await self.selected_memory(session, turn=turn, project=project)
         try:

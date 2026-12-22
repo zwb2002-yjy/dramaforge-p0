@@ -1,4 +1,5 @@
 import { ApiError } from "../../lib/api";
+import { executionModelBlockerLabel } from "../../lib/modelResolutionLabels";
 import { isDirectorTargetChanged } from "./api";
 
 const toolNames: Record<string, string> = {
@@ -30,6 +31,8 @@ const toolNames: Record<string, string> = {
   model_compile_preview: "预览生成设置",
   shot_prompt_propose: "提出镜头修改",
   project_delivery_plan_propose: "制定制作方案",
+  project_story_cast_propose: "拟定人物和故事",
+  shot_dialogue_speaker_propose: "拟定对白说话人",
 };
 
 export function directorToolLabel(name: string): string {
@@ -57,6 +60,7 @@ const largeRequest = "这条要求较长。请聚焦一个场景或镜头，其�
 const reconnect = "导演暂时连不上所选模型。请稍后再试，或到模型设置查看连接。";
 const errors: Record<string, string> = {
   context_limit: largeRequest,
+  context_stale: "无法核对本轮所用内容的版本或许可。请先核对资料及本次用途，再重新发起。",
   DIRECTOR_CONTEXT_TOO_LARGE: largeRequest,
   DIRECTOR_CREATIVE_CONTEXT_TOO_LARGE: largeRequest,
   DIRECTOR_TOKEN_CONTEXT_LIMIT: largeRequest,
@@ -78,6 +82,11 @@ const errors: Record<string, string> = {
   EGRESS_DESTINATION_PURPOSE_MISSING: "目的地没有声明这次用途。请更新连接的目的地声明后再试。",
   EGRESS_LOCATION_UNVERIFIED: "无法核实地点的处理位置，内容尚未发送。请先确认目的地的处理位置。",
   RESEARCH_CONTEXT_SOURCE_RESTRICTED: "这份资料尚未获准用于导演解读。请查看资料的使用权限。",
+  RESEARCH_EXCERPT_PREVIEW_STALE: "原文版本、用途或模型接收方有变化，原文未发送。请重新预览。",
+  RESEARCH_EXCERPT_UNAVAILABLE: "所选片段已不可用，请回到研究页重新选择。",
+  RESEARCH_EXCERPT_DESTINATION_UNVERIFIED: "无法核对原文的接收方与用途，原文未发送。",
+  RESEARCH_EXCERPT_RESELECT_REQUIRED: "原文不能沿用上次的发送确认，请重新预览后发送。",
+  research_excerpt_reselect_required: "原文不能沿用上次的发送确认，请重新预览后发送。",
   model_call_limit: "这一轮先到这里，可以把想继续讨论的内容发给导演。",
   tool_call_limit: "导演已整理本轮查到的内容，可以继续核对下一项。",
   model_output_truncated: "回复没有写完。可以请导演从上一段继续，或分步说明。",
@@ -99,6 +108,10 @@ const errors: Record<string, string> = {
   MASTER_RUN_PLAN_STALE: "制作依据已更新，请按最新内容调整方案。",
   COMPLETE_FILM_INPUT_CHANGED: "作品或素材已更新，请重新查看方案。",
   COMPLETE_FILM_GENERATION_SLOT_OCCUPIED: "这个镜头正在制作，请查看制作进度。",
+  FILM_MODEL_CHOICE_EXISTING_EXECUTION: "有相关制作步骤已经开始或结果待核实，请先查看原任务。",
+  MODEL_VISIBILITY_NOT_VERIFIED: executionModelBlockerLabel("MODEL_VISIBILITY_NOT_VERIFIED"),
+  MODEL_CREATE_NOT_ALLOWED: executionModelBlockerLabel("MODEL_CREATE_NOT_ALLOWED"),
+  MODEL_CREATE_REVISION_CHANGED: executionModelBlockerLabel("MODEL_CREATE_REVISION_CHANGED"),
   DELIVERY_OUTPUT_SLOT_UNAVAILABLE: "这一集已有交付任务，请查看制作进度。",
   PLAN_CONFIRMATION_UNAVAILABLE: "方案已更新，请查看最新版本。",
   PLAN_APPLY_CHOICE_CONFLICT: "这个方案已经处理，请查看最新状态。",

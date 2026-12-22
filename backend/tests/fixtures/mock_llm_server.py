@@ -14,15 +14,11 @@ from threading import Lock, Thread
 from typing import Any
 from uuid import UUID
 
-from institution_narration import (
-    DIRECTOR_FIXTURE_MODEL,
-    SEGMENTS,
-    SPEECH_FIXTURE_KEY,
-    SPEECH_FIXTURE_MODEL,
-    SPEECH_FIXTURE_VOICE,
-    complete_narration_proposal,
-    speech_wav,
-)
+# Compose runs this file directly; Proxy tests import it as a package module.
+if __package__:
+    from . import institution_narration as narration
+else:
+    import institution_narration as narration
 
 EVENTS: list[dict[str, Any]] = []
 FILM_EVENTS: list[dict[str, Any]] = []
@@ -352,7 +348,8 @@ class Handler(BaseHTTPRequestHandler):
         ):
             return None
         return {
-            "run_id": run_id, "kind": "synthetic-institution-speech", "model": SPEECH_FIXTURE_MODEL,
+            "run_id": run_id, "kind": "synthetic-institution-speech",
+            "model": narration.SPEECH_FIXTURE_MODEL,
         }
 
     def narration_get(self) -> None:
@@ -362,10 +359,10 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/n13-narration/fixture-identity":
             self.respond(200, identity)
         elif self.path == "/n13-narration/v1/models":
-            if self.headers.get("Authorization") != f"Bearer {SPEECH_FIXTURE_KEY}":
+            if self.headers.get("Authorization") != f"Bearer {narration.SPEECH_FIXTURE_KEY}":
                 self.respond(401, {"error": "synthetic voice probe credential required"})
             else:
-                self.respond(200, {"data": [{"id": SPEECH_FIXTURE_MODEL}]})
+                self.respond(200, {"data": [{"id": narration.SPEECH_FIXTURE_MODEL}]})
         elif self.path == "/n13-narration/events":
             with LOCK:
                 snapshot = {"speech": list(NARRATION_EVENTS), "text": list(NARRATION_TEXT_EVENTS)}
@@ -378,20 +375,20 @@ class Handler(BaseHTTPRequestHandler):
         if identity is None or self.path != "/n13-narration/v1/audio/speech":
             self.respond(404, {"error": "unknown fixture route"})
             return
-        if self.headers.get("Authorization") != f"Bearer {SPEECH_FIXTURE_KEY}":
+        if self.headers.get("Authorization") != f"Bearer {narration.SPEECH_FIXTURE_KEY}":
             self.respond(401, {"error": "synthetic voice credential required"})
             return
         text = body.get("input")
         try:
             if (
                 not isinstance(text, str)
-                or body.get("model") != SPEECH_FIXTURE_MODEL
-                or body.get("voice") != SPEECH_FIXTURE_VOICE
+                or body.get("model") != narration.SPEECH_FIXTURE_MODEL
+                or body.get("voice") != narration.SPEECH_FIXTURE_VOICE
                 or body.get("response_format") != "wav"
                 or body.get("speed") != 1.0
             ):
                 raise ValueError("Unexpected approved speech request")
-            segment, data = speech_wav(text)
+            segment, data = narration.speech_wav(text)
         except ValueError:
             with LOCK:
                 NARRATION_EVENTS.append({"kind": "rejected_voice"})
@@ -399,8 +396,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         with LOCK:
             NARRATION_EVENTS.append({
-                "kind": "voice", "segment_key": segment, "model": SPEECH_FIXTURE_MODEL,
-                "voice": SPEECH_FIXTURE_VOICE, "path": self.path, "speed": body["speed"],
+                "kind": "voice", "segment_key": segment, "model": narration.SPEECH_FIXTURE_MODEL,
+                "voice": narration.SPEECH_FIXTURE_VOICE, "path": self.path, "speed": body["speed"],
                 "input_hash": hashlib.sha256(text.encode()).hexdigest(),
                 "wav_hash": hashlib.sha256(data).hexdigest(),
             })
@@ -418,7 +415,7 @@ class Handler(BaseHTTPRequestHandler):
             if (
                 self.narration_identity() is None
                 or self.path != "/n13-narration-text/v1/chat/completions"
-                or body.get("model") != DIRECTOR_FIXTURE_MODEL
+                or body.get("model") != narration.DIRECTOR_FIXTURE_MODEL
             ):
                 raise ValueError("Unexpected synthetic Director request")
             messages = body["messages"]
@@ -446,13 +443,13 @@ class Handler(BaseHTTPRequestHandler):
                 if (
                     not voice["ok"] or not material["ok"]
                     or voice["data"]["status"] != "configured"
-                    or voice["data"]["model_id"] != SPEECH_FIXTURE_MODEL
-                    or voice["data"]["default_voice"] != SPEECH_FIXTURE_VOICE
+                    or voice["data"]["model_id"] != narration.SPEECH_FIXTURE_MODEL
+                    or voice["data"]["default_voice"] != narration.SPEECH_FIXTURE_VOICE
                     or not voice["data"]["destination_revision_id"]
                 ):
                     raise ValueError("Actual licensed still and local voice reads required")
                 by_key = {}
-                for segment in SEGMENTS:
+                for segment in narration.SEGMENTS:
                     [source] = [
                         item["source"] for item in material["data"]["items"]
                         if item["media_kind"] == "image" and item["name"] == segment.source_title
@@ -462,9 +459,11 @@ class Handler(BaseHTTPRequestHandler):
                     for field in ("asset_id", "asset_version_id", "asset_version_reference_id"):
                         UUID(source[field])
                     by_key[segment.key] = source
-                if len({source["asset_id"] for source in by_key.values()}) != len(SEGMENTS):
+                if len({source["asset_id"] for source in by_key.values()}) != len(
+                    narration.SEGMENTS
+                ):
                     raise ValueError("The two sources must be independently adopted")
-                arguments = complete_narration_proposal(
+                arguments = narration.complete_narration_proposal(
                     by_key, binding_id=str(UUID(voice["data"]["binding_id"])),
                     voice_id=voice["data"]["default_voice"],
                 )
@@ -476,7 +475,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             result = 200, {
                 "id": f"synthetic-narration-{phase}", "object": "chat.completion", "created": 1,
-                "model": DIRECTOR_FIXTURE_MODEL,
+                "model": narration.DIRECTOR_FIXTURE_MODEL,
                 "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
                     "role": "assistant", "content": None,
                     "tool_calls": [{"id": call_id, "type": "function", "function": {
@@ -486,7 +485,9 @@ class Handler(BaseHTTPRequestHandler):
                 "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
             }
         with LOCK:
-            NARRATION_TEXT_EVENTS.append({"phase": phase, "model": DIRECTOR_FIXTURE_MODEL})
+            NARRATION_TEXT_EVENTS.append({
+                "phase": phase, "model": narration.DIRECTOR_FIXTURE_MODEL,
+            })
         self.respond(*result)
 
     def film_completion(self, body: dict[str, Any]) -> None:

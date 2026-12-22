@@ -12,7 +12,7 @@ built out of one immutable version, and the same plan recomputes the same SRT.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 from uuid import UUID
 
@@ -34,6 +34,16 @@ class EditRenderPlan:
     instructions: tuple[TimelineClipInstructions, ...]
     duration_ms: int
     srt_bytes: bytes
+
+    def frozen_instructions(self) -> list[dict[str, Any]]:
+        """Keep the exact historical instruction shape unless the editor opted in."""
+        result = []
+        for clip in self.instructions:
+            item = asdict(clip)
+            if not clip.retain_source_audio:
+                item.pop("retain_source_audio")
+            result.append(item)
+        return result
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -141,6 +151,17 @@ def build_render_plan(
                 visual_kind = (public_visual_kinds or {}).get(artifact_id)
             if visual_kind not in ("image", "video"):
                 raise _invalid("RENDER_PUBLIC_MEDIA_UNVERIFIED", clip_id=clip_id)
+        raw_source_audio = (
+            clip.get("retain_source_audio", False) if document.get("schema_version") == 2 else False
+        )
+        retain_source_audio = raw_source_audio is True
+        if raw_source_audio is not False and (
+            not retain_source_audio or document.get("schema_version") != 2
+            or not isinstance(source, dict) or source.get("kind") != "asset_version"
+            or not source.get("asset_version_reference_id") or visual_kind != "video"
+            or clip.get("muted") or audio_id is not None or clip.get("audio_source")
+        ):
+            raise _invalid("EDIT_SOURCE_AUDIO_CONFLICT", clip_id=clip_id)
         instructions.append(
             TimelineClipInstructions(
                 clip_id=clip_id,
@@ -156,6 +177,7 @@ def build_render_plan(
                 transition_kind=kind,
                 transition_duration_seconds=transition_seconds,
                 visual_media_kind="image" if visual_kind == "image" else "video",
+                retain_source_audio=retain_source_audio,
             )
         )
     try:

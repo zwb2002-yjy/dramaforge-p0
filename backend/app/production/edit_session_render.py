@@ -12,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -157,7 +156,7 @@ async def create_edit_session_render(
             "the requested subtitle export contains no captions",
             details={"code": "EXPORT_SUBTITLES_EMPTY"},
         )
-    instructions = [asdict(item) for item in plan.instructions]
+    instructions = plan.frozen_instructions()
     public_media = await resolve_public_render_inputs(session, project_id, public_inputs)
     private_sources = await freeze_private_render_grants(
         session, project_id, private_render_inputs(document),
@@ -310,6 +309,7 @@ async def execute_edit_session_render(
     from app.production.timeline_renderer import (
         TimelineRenderClip,
         TimelineRenderError,
+        TimelineSourceAudioUnavailable,
         render_timeline,
     )
 
@@ -400,6 +400,23 @@ async def execute_edit_session_render(
             session, run.project_id, private_render_inputs(dict(saved.timeline or {})),
         ))
     await check_private_render_grants(session, run.project_id, private)
+    # Grantee indices follow saved JSON order, while frozen instructions follow
+    # playback order. The signed instruction already fixes the exact artifact.
+    retained_video_ids = {
+        str(item.selection.artifact_id)
+        for item in private
+        if item.selection.media_kind == "video"
+        and item.selection.source.asset_version_reference_id is not None
+    }
+    if any(
+        item.get("retain_source_audio") is True
+        and item["video_artifact_id"] not in retained_video_ids
+        for item in raw_instructions
+    ):
+        raise ValidationAppError(
+            "保留原声需要该项目视频的冻结素材许可。",
+            details={"code": "RENDER_PROVENANCE_UNAVAILABLE"},
+        )
     grants_by_artifact: dict[UUID, list[PublicRenderInput]] = {}
     for item in public_inputs:
         grants_by_artifact.setdefault(item.artifact_id, []).append(item)
@@ -453,6 +470,10 @@ async def execute_edit_session_render(
                 ),
                 local_inputs=bool(private),
             )
+        except TimelineSourceAudioUnavailable as exc:
+            raise ValidationAppError(
+                str(exc), details={"code": "EDIT_SOURCE_AUDIO_UNAVAILABLE"},
+            ) from exc
         except TimelineRenderError as exc:
             raise ValidationAppError(
                 "the frozen timeline could not be rendered",

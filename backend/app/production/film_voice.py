@@ -15,6 +15,7 @@ from app.assets.script_import import script_narration_for_episode
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_facts import ACTIVE_NODE_RUN_STATUSES, IN_FLIGHT_PROVIDER_STATUSES
 from app.contracts.production_film import (
+    CompleteFilmDialogueSpeaker,
     CompleteFilmDraftGeneration,
     CompleteFilmDraftVoiceExecution,
     CompleteFilmGenerationFacts,
@@ -85,6 +86,53 @@ def _stale() -> ConflictError:
     )
 
 
+async def read_dialogue_speakers(
+    session: AsyncSession, *, project_id: UUID, version_ids: set[UUID], lock: bool = False,
+) -> dict[UUID, CompleteFilmDialogueSpeaker]:
+    if not version_ids:
+        return {}
+    query = select(AssetVersion).join(Asset, Asset.id == AssetVersion.asset_id).where(
+        AssetVersion.project_id == project_id, Asset.project_id == project_id,
+        AssetVersion.id.in_(version_ids), AssetVersion.kind == "character",
+        Asset.kind == "character", Asset.status != "recycled",
+        # Historical means formerly Formal, not an unadopted candidate.
+        AssetVersion.status.in_(("formal", "historical")),
+    ).execution_options(populate_existing=True)
+    if lock:
+        query = query.with_for_update(read=True, of=(Asset, AssetVersion))
+    return {
+        version.id: CompleteFilmDialogueSpeaker(
+            asset_id=version.asset_id, asset_version_id=version.id,
+            version_number=version.version_number, display_name=version.name,
+        )
+        for version in await session.scalars(query)
+    }
+
+
+async def saved_shot_dialogue_speaker(
+    session: AsyncSession, shot: Shot, *, lock: bool = False,
+) -> CompleteFilmDialogueSpeaker | None:
+    participants = (shot.director_state or {}).get("production_participations", [])
+    if not isinstance(participants, list) or any(
+        not isinstance(item, dict) for item in participants
+    ):
+        return None
+    speakers = [item for item in participants if item.get("dialogue_role") == "speaking"]
+    if len(speakers) != 1:
+        return None
+    raw_version, raw_asset = speakers[0].get("asset_version_id"), speakers[0].get("asset_id")
+    if not isinstance(raw_version, str) or not isinstance(raw_asset, str):
+        return None
+    try:
+        version_id, asset_id = UUID(raw_version), UUID(raw_asset)
+    except ValueError:
+        return None
+    observed = (await read_dialogue_speakers(
+        session, project_id=shot.project_id, version_ids={version_id}, lock=lock,
+    )).get(version_id)
+    return observed if observed is not None and observed.asset_id == asset_id else None
+
+
 async def preview_film_voice(
     session: AsyncSession, *, project: Project,
     generation: CompleteFilmDraftGeneration, shot_id: UUID | None,
@@ -114,21 +162,12 @@ async def preview_film_voice(
             "此镜头仍有待结束或待核对的原配音任务。",
             details={"code": "COMPLETE_FILM_GENERATION_SLOT_OCCUPIED"},
         )
-    participants = (shot.director_state or {}).get("production_participations", [])
-    if not isinstance(participants, list):
-        raise _stale()
-    speakers = [item for item in participants if isinstance(item, dict)
-                and item.get("dialogue_role") == "speaking"]
-    character = await session.scalar(select(AssetVersion.id).join(
-        Asset, Asset.id == AssetVersion.asset_id,
-    ).where(
-        AssetVersion.id == body.speaker_asset_version_id,
-        Asset.project_id == project.id, Asset.kind == "character",
-    ))
-    if character is None or len(speakers) != 1 or speakers[0].get("asset_version_id") != str(
-        body.speaker_asset_version_id,
-    ):
-        raise ValidationAppError("配音须绑定当前镜头唯一说话角色的已采用版本。")
+    speaker = await saved_shot_dialogue_speaker(session, shot, lock=True)
+    if speaker is None or speaker.asset_version_id != body.speaker_asset_version_id:
+        raise ValidationAppError(
+            "这段对白需要该镜头已保存且唯一的说话角色及其已采用版本；请先确认谁说这句。",
+            details={"code": "COMPLETE_FILM_DIALOGUE_SPEAKER_UNAVAILABLE"},
+        )
     return await _freeze_voice_facts(
         session, project=project, body=body, director_state=dict(shot.director_state or {}),
     )

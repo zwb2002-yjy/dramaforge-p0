@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 from uuid import UUID
 
 from app.access.models import User, Workspace
 from app.api.v1 import knowledge as project_files
 from app.assets import project_files as source_service
 from app.assets.project_files import ProjectFileService
+from app.assets.source_processors import ocr
 from app.shared.security import CSRF_HEADER
 from app.storage.minio_store import InMemoryObjectStore
 from app.workers import project_files as source_worker
 from app.workers.project_files import process_project_files
+from PIL import Image, ImageDraw
 from test_director_turn_api import _csrf, _project, _register
 from test_director_turn_api import api as api
+from test_project_files import _pdf_pages
 
 
 def test_http_upload_background_extract_versions_unlink_and_scope(api, monkeypatch):
@@ -123,6 +127,81 @@ def test_http_upload_background_extract_versions_unlink_and_scope(api, monkeypat
     assert asyncio.run(process_project_files(factory, store=store)) == {"processed": 0, "failed": 0}
 
 
+def test_pdf_without_ocr_language_keeps_readable_text_and_its_source(api, monkeypatch, tmp_path):
+    client, factory = api
+    store = InMemoryObjectStore()
+    monkeypatch.setattr(project_files, "get_object_store", lambda: store)
+    # Keep the real executable installed, but expose no language packs.
+    language_dir = tmp_path / "no-languages"
+    language_dir.mkdir()
+    monkeypatch.setenv("TESSDATA_PREFIX", str(language_dir))
+    assert ocr.executable() is not None
+    workspace = _register(client)
+    project = _project(client, workspace, "PDF coverage")
+    root = f"/api/v1/projects/{project}"
+    capabilities = client.get(f"{root}/source-capabilities").json()["components"]
+    assert capabilities["pdf_text"] is True and capabilities["pdf_ocr"] is False
+
+    text_pdf = tmp_path / "text.pdf"
+    scan_pdf = tmp_path / "scan.pdf"
+    mixed_pdf = tmp_path / "mixed.pdf"
+    text_pdf.write_bytes(_pdf_pages(1))
+    image = Image.new("RGB", (300, 100), "white")
+    ImageDraw.Draw(image).text((10, 30), "Scanned source", fill="black")
+    image.save(scan_pdf)
+    subprocess.run(
+        ["pdfunite", str(text_pdf), str(scan_pdf), str(mixed_pdf)],
+        check=True, capture_output=True, timeout=20,
+    )
+
+    inputs: dict[str, str] = {}
+    for pdf_path in (text_pdf, scan_pdf, mixed_pdf):
+        response = client.post(
+            f"{root}/files",
+            params={"filename": pdf_path.name, "request_key": pdf_path.stem},
+            content=pdf_path.read_bytes(),
+            headers={CSRF_HEADER: _csrf(client), "Content-Type": "application/pdf"},
+        )
+        assert response.status_code == 201, response.text
+        inputs[pdf_path.stem] = response.json()["revision_id"]
+
+    assert asyncio.run(process_project_files(factory, store=store)) == {"processed": 2, "failed": 1}
+    for pdf_path in (text_pdf, scan_pdf, mixed_pdf):
+        revision_id = inputs[pdf_path.stem]
+        path = f"{root}/file-revisions/{revision_id}"
+        assert client.get(path + "/original").content == pdf_path.read_bytes()
+        revision = client.get(path).json()
+        if pdf_path == scan_pdf:
+            assert revision["source"]["status"] == "failed"
+            assert revision["source"]["error_code"] == "source_processor_unavailable"
+            assert revision["extraction"] is None
+            continue
+        assert revision["source"]["status"] == "parsed"
+        extraction = revision["extraction"]
+        assert extraction["file_revision_id"] == revision_id
+        complete = pdf_path == text_pdf
+        assert extraction["coverage"]["complete"] is complete
+        assert extraction["coverage"]["units_total"] == (1 if complete else 2)
+        assert extraction["coverage"]["units_processed"] == 1
+        assert extraction["coverage"]["omitted_units"] == (0 if complete else 1)
+        assert extraction["coverage"]["omitted_reasons"] == (
+            [] if complete else ["page_without_text_layer"]
+        )
+        extracts = f"{root}/extractions/{extraction['id']}"
+        proof = client.get(extracts).json()["processor_evidence"]
+        assert [tool["ref"] for tool in proof["processors"]] == ["pdftotext"]
+        [fragment] = client.get(extracts + "/fragments").json()["items"]
+        assert fragment["file_revision_id"] == revision_id
+        assert fragment["extraction_method"] == "native_text"
+        # Preserve the native Poppler page text (including newlines) and matching offsets.
+        native_text = "Page 1\n\n"
+        assert fragment["text_content"] == native_text
+        assert fragment["locator"] == {
+            "kind": "page_region", "page_start": 0, "page_end": 1,
+            "char_start": 0, "char_end": len(native_text),
+        }
+
+
 def test_storage_failure_is_per_file_retry_is_fenced_and_upload_is_bounded(api, monkeypatch):
     client, factory = api
     store = InMemoryObjectStore()
@@ -208,13 +287,24 @@ def test_storage_failure_is_per_file_retry_is_fenced_and_upload_is_bounded(api, 
     assert client.get(path + "/" + broken["id"]).json()["status"] == "parsed"
     assert client.get(path + "/" + broken["id"]).json()["attempt"] == 2
     monkeypatch.setattr(source_service, "source_upload_limit", lambda _filename: 2)
-    oversized = client.post(
-        path,
-        params={"filename": "large.txt", "request_key": "large"},
-        content=b"too large",
-        headers={CSRF_HEADER: _csrf(client)},
-    )
+    files_before_limit = client.get(path).json()
+    originals_before_limit = store.keys()
+    oversized_request = {"filename": "large.txt", "request_key": "large"}
+    headers = {CSRF_HEADER: _csrf(client)}
+    oversized = client.post(path, params=oversized_request, content=b"too large", headers=headers)
     assert oversized.status_code == 413
+    assert oversized.json()["code"] == "SOURCE_TOO_LARGE"
+    assert client.get(path).json() == files_before_limit
+    assert store.keys() == originals_before_limit
+    assert asyncio.run(process_project_files(factory, store=store)) == {"processed": 0, "failed": 0}
+    # A size refusal did not consume the upload key. Only the accepted original
+    # binds it, after which replay returns its exact revision.
+    accepted = client.post(path, params=oversized_request, content=b"ok", headers=headers)
+    assert accepted.status_code == 201
+    repeated = client.post(path, params=oversized_request, content=b"ok", headers=headers)
+    assert repeated.status_code == 201
+    assert repeated.json()["revision_id"] == accepted.json()["revision_id"]
+    assert len(client.get(path).json()) == len(files_before_limit) + 1
 
 
 def test_blocked_failure_receipt_does_not_starve_later_files(api, monkeypatch):

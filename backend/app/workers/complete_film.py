@@ -32,6 +32,7 @@ from app.contracts.production_film import (
     CompleteFilmNarrationApproval,
     CompleteFilmNarrationGeneration,
     CompleteFilmSavedLastFrameProof,
+    FilmClipTimingTarget,
 )
 from app.director.agent_source_basis import read_source_basis
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
@@ -881,10 +882,11 @@ async def _resolve_generated_clips(
     artifacts = {artifact.id: artifact for artifact in rows}
     clips = [dict(clip) for clip in cast(list[dict[str, object]], frozen["clips"])]
     bound_audio = {}
-    for clip in clips:
+    for clip_ordinal, clip in enumerate(clips):
         audio = clip.get("audio_source")
         if isinstance(audio, dict) and audio.get("kind") == "generated_media":
-            voice = voices.get(str(audio.get("generation_key")))
+            generation_key = str(audio.get("generation_key"))
+            voice = voices.get(generation_key)
             if voice is None:
                 raise _stale("时间线缺少已批准配音的原产物回执。")
             await require_film_voice(session, voice)
@@ -912,6 +914,13 @@ async def _resolve_generated_clips(
                            if isinstance(voice, PlannedVoiceSelection) else {}),
                         "voice_duration_seconds": voice_duration,
                         "clip_duration_seconds": clip_duration,
+                        "clip_timing_target": FilmClipTimingTarget(
+                            clip_ordinal=clip_ordinal, generation_key=generation_key,
+                            audio_kind=(
+                                "narration" if isinstance(voice, PlannedNarrationSelection)
+                                else "shot_voice"
+                            ),
+                        ).model_dump(mode="json"),
                     },
                 )
             clip.pop("audio_source")

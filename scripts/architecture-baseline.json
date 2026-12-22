@@ -3,11 +3,6 @@
   "source_commit": "3ad42b1b",
   "dependencies": [
     {
-      "from": "app.access.projects",
-      "to": "app.execution.models",
-      "reason": "Post-merge boundary debt. Move integration queries behind the scoped authorization interface."
-    },
-    {
       "from": "app.access.work_scopes",
       "to": "app.contracts.director_shot_batch",
       "reason": "Post-merge boundary debt. Move integration queries behind the scoped authorization interface."
@@ -58,29 +53,9 @@
       "reason": "Post-merge boundary debt. Pass verified source or model evidence through a neutral contract."
     },
     {
-      "from": "app.assets.scene_service",
-      "to": "app.production.models",
-      "reason": "ARCHITECTURE_MAPPING 搂4.13: Scene impact reports read ExperimentBranch membership. Remove through a typed impact/facts query preserving project filtering and confirmation."
-    },
-    {
       "from": "app.assets.source_use",
       "to": "app.director.story_media_sources",
       "reason": "Post-merge boundary debt. Pass verified source or model evidence through a neutral contract."
-    },
-    {
-      "from": "app.director.agent_budget",
-      "to": "app.providers.contracts.text",
-      "reason": "Post-merge boundary debt. Move runtime calls behind the Director production or text-model contract."
-    },
-    {
-      "from": "app.director.agent_history",
-      "to": "app.providers.contracts.text",
-      "reason": "Post-merge boundary debt. Move runtime calls behind the Director production or text-model contract."
-    },
-    {
-      "from": "app.director.context_assembler",
-      "to": "app.providers.contracts.text",
-      "reason": "Post-merge boundary debt. Move runtime calls behind the Director production or text-model contract."
     },
     {
       "from": "app.director.context_builder",
@@ -145,11 +120,6 @@
     {
       "from": "app.director.runtime.domain_tools",
       "to": "app.production.application.authorization",
-      "reason": "ARCHITECTURE_MAPPING 搂4.12: Director runtime consumes production authorization, plans and receipts. Remove through injected typed ports preserving one-shot grants, same-lock plan revalidation, compiler consent and unknown-submission protection."
-    },
-    {
-      "from": "app.director.runtime.domain_tools",
-      "to": "app.production.application.facts",
       "reason": "ARCHITECTURE_MAPPING 搂4.12: Director runtime consumes production authorization, plans and receipts. Remove through injected typed ports preserving one-shot grants, same-lock plan revalidation, compiler consent and unknown-submission protection."
     },
     {
@@ -263,11 +233,6 @@
       "reason": "Post-merge boundary debt. Move runtime calls behind the Director production or text-model contract."
     },
     {
-      "from": "app.director.wakeup",
-      "to": "app.production.application.facts",
-      "reason": "ARCHITECTURE_MAPPING 搂4.12: Director reads canonical production facts for context/reconciliation. Remove through typed fact ports preserving exact project/run/artifact identity and recovery; do not create a second fact store."
-    },
-    {
       "from": "app.director.workflows.contracts",
       "to": "app.providers.capabilities",
       "reason": "ARCHITECTURE_MAPPING 搂4.4: Workflow planning/read models consume capability and manifest types, not media execution. Remove after neutral contracts and explicit input conversion preserve serialization, capacity limits and approximation consent."
@@ -278,34 +243,9 @@
       "reason": "ARCHITECTURE_MAPPING 搂4.4: Workflow planning/read models consume capability and manifest types, not media execution. Remove after neutral contracts and explicit input conversion preserve serialization, capacity limits and approximation consent."
     },
     {
-      "from": "app.director.workflows.reference_capability",
-      "to": "app.providers.capabilities",
-      "reason": "ARCHITECTURE_MAPPING 搂4.4: Workflow planning/read models consume capability and manifest types, not media execution. Remove after neutral contracts and explicit input conversion preserve serialization, capacity limits and approximation consent."
-    },
-    {
-      "from": "app.director.workflows.reference_capability",
-      "to": "app.providers.manifest",
-      "reason": "ARCHITECTURE_MAPPING 搂4.4: Workflow planning/read models consume capability and manifest types, not media execution. Remove after neutral contracts and explicit input conversion preserve serialization, capacity limits and approximation consent."
-    },
-    {
-      "from": "app.director.workflows.workflow_read_models",
-      "to": "app.providers.capabilities",
-      "reason": "ARCHITECTURE_MAPPING 搂4.4: Workflow planning/read models consume capability and manifest types, not media execution. Remove after neutral contracts and explicit input conversion preserve serialization, capacity limits and approximation consent."
-    },
-    {
-      "from": "app.director.workflows.workflow_read_models",
-      "to": "app.providers.manifest",
-      "reason": "ARCHITECTURE_MAPPING 搂4.4: Workflow planning/read models consume capability and manifest types, not media execution. Remove after neutral contracts and explicit input conversion preserve serialization, capacity limits and approximation consent."
-    },
-    {
       "from": "app.editing.timeline_builder",
       "to": "app.execution.models",
       "reason": "ARCHITECTURE_MAPPING 搂4.13: Timeline construction validates selected Formal Artifacts without rewriting production truth. Remove through a typed formal-media read boundary preserving availability, project identity and Editing ownership."
-    },
-    {
-      "from": "app.execution.media_submission",
-      "to": "app.director.story_media_sources",
-      "reason": "Post-merge boundary debt. Accept frozen source evidence through the execution contract."
     },
     {
       "from": "app.production.workbench_execution",
@@ -315,7 +255,7 @@
     {
       "from": "app.providers.connection_service",
       "to": "app.execution.models",
-      "reason": "ARCHITECTURE_MAPPING 搂4.8: Connection/evidence management validates Artifact and exact NodeRun/ProviderOperation producer lineage. Remove when a typed execution-facts boundary preserves project, binding and operation checks."
+      "reason": "ARCHITECTURE_MAPPING §4.8: Quality evidence and probe reference validation still directly read execution models. Connection generation evidence now uses an injected Production facts read."
     },
     {
       "from": "app.providers.reference_delivery",

@@ -6,13 +6,17 @@ Planning adapters and production admission consume this single policy.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict
 
 # Reference-role name that carries a subject (identity) image in the manifest.
 SUBJECT_REFERENCE_ROLE = "reference_image"
+
+# Pure read of the selected reference slot, not a model or execution handle.
+# An absent reader is unknown; a reader returning 0 is a known lack of capacity.
+type SubjectReferenceLimitRead = Callable[[], int]
 
 # Known staged strategies that may approximate multi-character control, only with
 # explicit user acceptance.  This is an allowlist, not an automatic fallback.

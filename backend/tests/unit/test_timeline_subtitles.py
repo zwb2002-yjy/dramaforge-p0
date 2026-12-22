@@ -7,7 +7,12 @@ from dataclasses import asdict, replace
 from types import SimpleNamespace
 
 import pytest
-from app.production.timeline_renderer import TimelineRenderClip, _probe, render_timeline
+from app.production.timeline_renderer import (
+    TimelineRenderClip,
+    TimelineSourceAudioUnavailable,
+    _probe,
+    render_timeline,
+)
 from app.production.timeline_subtitles import (
     TimelineClipInstructions,
     TimelineTimingError,
@@ -117,3 +122,39 @@ async def test_real_local_film_records_audio_stream_duration_and_paired_srt(tmp_
     assert result.summary["audio_clip_count"] == 0  # A real stream need not have any speech.
     assert result.summary["timeline_time_map"][1]["start_ms"] == 500
     assert result.subtitle_data == b"1\n00:00:00,500 --> 00:00:01,000\nBridge\n"
+    missing = tmp_path / "cannot-fallback-to-silence.mp4"
+    with pytest.raises(TimelineSourceAudioUnavailable):
+        await render_timeline(
+            [
+                TimelineRenderClip(
+                    **asdict(replace(clips[0], retain_source_audio=True)), video_path=source,
+                ),
+            ],
+            lineage="missing-local-original",
+            local_inputs=True,
+            output_path=missing,
+        )
+    assert not missing.exists()
+
+    ambiguous = tmp_path / "two-voices.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-v", "error", "-i", str(source),
+            "-f", "lavfi", "-i", "sine=frequency=350:duration=1",
+            "-f", "lavfi", "-i", "sine=frequency=700:duration=1",
+            "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+            "-c:v", "copy", "-c:a", "aac", "-shortest", str(ambiguous),
+        ],
+        check=True, timeout=30,
+    )
+    rejected = tmp_path / "no-selection-of-an-ambiguous-track.mp4"
+    with pytest.raises(TimelineSourceAudioUnavailable, match="多条音轨"):
+        await render_timeline(
+            [
+                TimelineRenderClip(
+                    **asdict(replace(clips[0], retain_source_audio=True)), video_path=ambiguous,
+                ),
+            ],
+            lineage="ambiguous-local-original", local_inputs=True, output_path=rejected,
+        )
+    assert not rejected.exists()

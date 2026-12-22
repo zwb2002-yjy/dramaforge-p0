@@ -35,7 +35,7 @@ from app.director.research_discussion import (
 from app.director.submission_review import SubmissionCheck, submission_check
 from app.director.turn_models import DirectorTurn
 from app.director.usage_advisory import UsageAdvisory, usage_advisory
-from app.shared.errors import NotFoundError
+from app.shared.errors import ConflictError, NotFoundError
 from app.shared.vision import (
     MAX_VISION_PARTS,
     ArtifactVisionInput,
@@ -140,11 +140,25 @@ class AgentRequest(BaseModel):
     # The user's clock, minutes ahead of UTC, so a relative date is read in their day.
     utc_offset_minutes: int | None = Field(default=None, ge=-840, le=840, strict=True)
 
+    @property
+    def has_original_excerpts(self) -> bool:
+        return self.research_ref is not None and self.research_ref.excerpts is not None
+
     @classmethod
     def from_stored(cls, raw: object) -> Self:
         if isinstance(raw, dict) and "limits" in raw:
             raw = {**raw, "limits": AgentLimits.from_stored(raw["limits"])}
         return cls.model_validate(raw)
+
+    @classmethod
+    def for_retry(cls, raw: object) -> Self:
+        request = cls.from_stored(raw)
+        if request.has_original_excerpts:
+            raise ConflictError(
+                "原文综合需要重新预览和显式发送。",
+                details={"code": "RESEARCH_EXCERPT_RESELECT_REQUIRED"},
+            )
+        return request
 
     def historical_hash_input(self, stored: object) -> dict[str, Any] | None:
         """Reconstruct the exact accepted legacy identity for an idempotent read."""
@@ -241,6 +255,10 @@ class AgentRequest(BaseModel):
             self.intent not in {"conversation", "create_goal"} or self.media_parts
         ):
             raise ValueError("Research requires a conversation or an explicit new story goal")
+        if self.has_original_excerpts and (
+            self.intent != "conversation" or self.memory_scope is not None or self.skill_ids
+        ):
+            raise ValueError("Exact research excerpts require a standalone research discussion")
         if (self.intent in {"continue_goal", "revise_goal"}) != (self.master_run_id is not None):
             raise ValueError("Existing goals must be bound explicitly")
         if self.delivered_film_base is not None and self.intent != "create_goal":

@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 
-from app.providers.contracts.text import TextContextContract
+from app.shared.text_binding import TextContextContract
 
 DEFAULT_CONTEXT_BYTES = 64_000
 MAX_CONTEXT_BYTES = 512_000

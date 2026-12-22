@@ -21,8 +21,8 @@ from app.director.context_assembler import ContextAssembler
 from app.director.invocation_models import DirectorInvocation
 from app.director.text_admission import ResolvedAgentTextModel
 from app.director.turn_models import DirectorTurn
-from app.providers.contracts.text import TextContextBudgetReceipt
 from app.shared.errors import ValidationAppError
+from app.shared.text_binding import TextContextBudgetReceipt
 from sqlalchemy import select
 from tests.unit.test_director_agent_service import ScriptedModel, accept_turn, execute
 from tests.unit.test_director_agent_service import agent_world as agent_world

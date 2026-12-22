@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project
+from app.contracts.story_media_sources import StoryMediaSourceProof
 from app.director.agent_sources import (
     formal_story_source_basis,
     freeze_media_context_sources,
@@ -18,7 +19,6 @@ from app.director.agent_sources import (
 from app.director.text_transport import content_hash
 from app.shared.errors import ValidationAppError
 from app.shared.production_source_evidence import STORY_MEDIA_SOURCES as STORY_MEDIA_SOURCES
-from app.shared.production_source_evidence import MediaContextSourceGrant
 from app.shared.story_provenance import StoryEntityVersion, StorySourceReadRef
 
 _STORY_READS = TypeAdapter(tuple[StorySourceReadRef, ...])
@@ -57,7 +57,7 @@ async def read_story_media_sources(
 
 async def require_story_media_sources(
     session: AsyncSession, *, project: Project, actor_id: UUID, raw: object,
-) -> tuple[str, tuple[MediaContextSourceGrant, ...]] | None:
+) -> StoryMediaSourceProof | None:
     if raw is None:
         return None
     try:
@@ -87,3 +87,21 @@ async def require_story_media_sources(
         return None
     finally:
         active.discard(identity)
+
+
+async def recheck_workbench_story_media_sources(
+    session: AsyncSession, *, project: Project, actor_id: UUID, shot_id: UUID,
+    semantic: Mapping[str, object],
+) -> StoryMediaSourceProof | None:
+    """Revalidate the evidence already fixed in the plan; do not create new evidence."""
+    frozen_story = semantic.get(STORY_MEDIA_SOURCES)
+    if frozen_story is None and "scene_version" in semantic and await read_story_media_sources(
+        session, project=project, actor_id=actor_id, shot_id=shot_id, semantic=semantic,
+    ):
+        raise ValidationAppError(
+            "本次执行未冻结制作正文来源，请重新预览",
+            details={"code": "CONTEXT_SOURCE_UNPROVEN"},
+        )
+    return await require_story_media_sources(
+        session, project=project, actor_id=actor_id, raw=frozen_story,
+    )

@@ -85,6 +85,17 @@ class CompleteFilmDraftImageExecution(BaseModel):
     output: CompleteFilmDraftImageOutput
 
 
+class CompleteFilmDialogueSpeaker(BaseModel):
+    """A saved shot role's exact, previously adopted character version."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    asset_id: UUID
+    asset_version_id: UUID
+    version_number: int = Field(ge=1)
+    display_name: str
+
+
 class CompleteFilmDraftVoiceExecution(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
     stage: Literal["voice"]
@@ -133,6 +144,16 @@ class CompleteFilmNarrationApproval(BaseModel):
     duration_policy: Literal["fit_fixed_clip"] = "fit_fixed_clip"
 
 
+class FilmClipTimingTarget(BaseModel):
+    """The zero-based plan clip and already generated audio behind a timing failure."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    clip_ordinal: int = Field(strict=True, ge=0, le=2147483647)
+    generation_key: FilmGenerationKey
+    audio_kind: Literal["shot_voice", "narration"]
+
+
 class FilmNarrationTarget(BaseModel):
     """An immutable episode/story-document identity for one adopted narration segment."""
 
@@ -162,7 +183,7 @@ class CompleteFilmImageReference(BaseModel):
     asset_id: UUID
     asset_version_id: UUID
     asset_version_reference_id: UUID
-    purpose: Literal["identity", "generic_reference"]
+    purpose: Literal["identity", "clothing", "generic_reference"]
 
 
 class CompleteFilmPinnedImageReference(BaseModel):
@@ -281,6 +302,11 @@ class CompleteFilmGenerationPreview(BaseModel):
     narration_scope: CompleteFilmNarrationApproval | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    # Display-only: derived from the exact speaker ID in the immutable command,
+    # not a second speaker identity or new authorization in the frozen facts.
+    dialogue_speaker: CompleteFilmDialogueSpeaker | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def validate_compiler_evidence(self) -> Self:
@@ -359,12 +385,17 @@ class ProductionFilmPort(Protocol):
         actor_id: UUID,
         generation: CompleteFilmGenerationInput,
         known_shot_id: UUID | None,
+        require_create_qualification: bool = False,
     ) -> CompleteFilmGenerationFacts: ...
 
     async def preview_narration(
         self, *, project_id: UUID, generation: CompleteFilmNarrationGeneration,
         approval: CompleteFilmNarrationApproval,
     ) -> CompleteFilmGenerationFacts: ...
+
+    async def describe_dialogue_speakers(
+        self, *, project_id: UUID, version_ids: set[UUID],
+    ) -> dict[UUID, CompleteFilmDialogueSpeaker]: ...
 
     async def materialize_generation(
         self,

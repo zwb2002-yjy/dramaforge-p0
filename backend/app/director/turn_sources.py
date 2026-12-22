@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from pydantic import (
     TypeAdapter,
@@ -34,6 +34,7 @@ from app.director.agent_tools import (
 )
 from app.director.asset_sources import asset_reads
 from app.director.assistant_models import DirectorToolCall
+from app.director.film_timing_advice import timing_drafts
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ValidationAppError
 from app.shared.story_provenance import StoryEntityVersion, StorySourceReadRef
@@ -42,9 +43,47 @@ from app.shared.vision import (
 )
 
 
+class TimingAdviceCheck(Protocol):
+    async def __call__(
+        self, session: AsyncSession, *, turn: DirectorTurn, project: Project, data: object,
+    ) -> None: ...
+
+
 class TurnSources:
-    def __init__(self, sessions: AgentSessions) -> None:
+    def __init__(
+        self, sessions: AgentSessions, *, check_timing: TimingAdviceCheck | None = None,
+    ) -> None:
         self._sessions = sessions
+        self._check_timing = check_timing
+
+    async def check_timing_before_proposal(
+        self, session: AsyncSession, *, project: Project, turn: DirectorTurn,
+    ) -> None:
+        if turn.intent_snapshot.get("intent") != "revise_goal":
+            return
+        rows = await session.execute(
+            select(DirectorToolCall.call_id, DirectorToolCall.result).where(
+                DirectorToolCall.project_id == project.id, DirectorToolCall.turn_id == turn.id,
+                DirectorToolCall.tool_name == "goal_execution_get",
+                DirectorToolCall.status == "completed",
+            ),
+        )
+        for call_id, receipt in rows:
+            if receipt.get("ok") is True and timing_drafts(receipt.get("data")):
+                await self.checked_tool_sources(
+                    session, project=project, turn=turn, name="goal_execution_get",
+                    call_id=call_id, receipt=receipt, require_current=True,
+                )
+
+    async def _check_timing_result(
+        self, session: AsyncSession, *, project: Project, turn: DirectorTurn,
+        receipt: dict[str, object],
+    ) -> None:
+        data = receipt.get("data")
+        if receipt.get("ok") is True and timing_drafts(data):
+            if self._check_timing is None:
+                raise self.unproven_tool_source()
+            await self._check_timing(session, turn=turn, project=project, data=data)
 
     async def vision_revisions(
         self, session: AsyncSession, parts: list[SourceMediaInput],
@@ -127,6 +166,8 @@ class TurnSources:
             origin_turn_id=turn.id, call_id=call_id, result_hash=receipt["result_hash"],
         ) not in basis.material_reads:
             raise self.unproven_tool_source()
+        if name == "goal_execution_get":
+            await self._check_timing_result(session, project=project, turn=turn, receipt=receipt)
         if name not in FORMAL_STORY_READ_TOOLS:
             return basis
         data, versions = receipt.get("data"), receipt.get("observed_versions")

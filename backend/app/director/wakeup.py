@@ -1,6 +1,8 @@
 """Process a persisted notice in a director-owned, retryable transaction."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Protocol
 from uuid import UUID
 
 from sqlalchemy import select, text
@@ -18,18 +20,34 @@ from app.contracts.domain_events import (
     ProposalDecided,
     ResearchAnalysisSettled,
 )
+from app.contracts.production_facts import ExecutionTrackingFact, FlowExecutionObservation
 from app.director.inbox_models import DirectorInbox, DirectorWakeup
 from app.director.runtime.wakeups import DirectorRuntimeWakeupService
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
-from app.production.application.facts import ProductionFacts
 from app.shared.errors import NotFoundError
+
+
+class WakeupProductionReadPort(Protocol):
+    """Use the canonical production facts in this wakeup's scoped session."""
+
+    async def flow_observation(
+        self, project_id: UUID, node_run_id: UUID,
+    ) -> FlowExecutionObservation | None: ...
+
+    async def tracking(
+        self, *, project_id: UUID, run_id: UUID,
+    ) -> ExecutionTrackingFact: ...
+
+
+WakeupProductionReadFactory = Callable[[AsyncSession], WakeupProductionReadPort]
 
 
 async def process_director_wakeup(
     factory: async_sessionmaker[AsyncSession],
     *,
     inbox_id: UUID,
+    production_read_factory: WakeupProductionReadFactory,
 ) -> bool:
     async with factory() as session:
         scopes = await session.execute(
@@ -44,12 +62,17 @@ async def process_director_wakeup(
             workspace_id=scope["workspace_id"],
             project_id=scope["project_id"],
         )
-        processed = await apply_director_wakeup(session, inbox_id=inbox_id)
+        processed = await apply_director_wakeup(
+            session, inbox_id=inbox_id, production_read_factory=production_read_factory,
+        )
         await session.commit()
         return processed
 
 
-async def apply_director_wakeup(session: AsyncSession, *, inbox_id: UUID) -> bool:
+async def apply_director_wakeup(
+    session: AsyncSession, *, inbox_id: UUID,
+    production_read_factory: WakeupProductionReadFactory,
+) -> bool:
     """Apply within an already scoped director transaction; caller commits."""
     wakeup = await session.scalar(
         select(DirectorWakeup)
@@ -67,7 +90,9 @@ async def apply_director_wakeup(session: AsyncSession, *, inbox_id: UUID) -> boo
     await session.flush()
     try:
         async with session.begin_nested():
-            await _update_checkpoint(session, wakeup=wakeup)
+            await _update_checkpoint(
+                session, wakeup=wakeup, production_read_factory=production_read_factory,
+            )
         return True
     except Exception as exc:
         await session.refresh(wakeup)
@@ -81,7 +106,10 @@ async def apply_director_wakeup(session: AsyncSession, *, inbox_id: UUID) -> boo
         return False
 
 
-async def _update_checkpoint(session: AsyncSession, *, wakeup: DirectorWakeup) -> None:
+async def _update_checkpoint(
+    session: AsyncSession, *, wakeup: DirectorWakeup,
+    production_read_factory: WakeupProductionReadFactory,
+) -> None:
     inbox_id = wakeup.inbox_id
     inbox = await session.get(DirectorInbox, inbox_id)
     if inbox is None:
@@ -110,13 +138,20 @@ async def _update_checkpoint(session: AsyncSession, *, wakeup: DirectorWakeup) -
             session, project_id=event.project_id, actor_id=event.actor_id, notice=event.payload,
         )
     else:
-        await _observe_production(session, event=event)
-        await _enqueue_runtime_event(session, event=event)
+        await _observe_production(
+            session, event=event, production_read_factory=production_read_factory,
+        )
+        await _enqueue_runtime_event(
+            session, event=event, production_read_factory=production_read_factory,
+        )
     wakeup.completed_at = datetime.now(UTC)
     await session.flush()
 
 
-async def _observe_production(session: AsyncSession, *, event: ProductionEvent) -> None:
+async def _observe_production(
+    session: AsyncSession, *, event: ProductionEvent,
+    production_read_factory: WakeupProductionReadFactory,
+) -> None:
     from app.director.flow_production import observe_production_flow, observe_resumed_production
 
     payload = event.payload
@@ -128,7 +163,7 @@ async def _observe_production(session: AsyncSession, *, event: ProductionEvent) 
     ).where(Project.id == event.project_id, Project.deleted_at.is_(None)))
     if actor_id is None:
         return
-    read_execution = ProductionFacts(session).flow_observation
+    read_execution = production_read_factory(session).flow_observation
     if isinstance(payload, (ExecutionChanged, FilmCandidateChanged)):
         await observe_production_flow(
             session, project_id=event.project_id, node_run_id=payload.node_run_id,
@@ -143,6 +178,7 @@ async def _observe_production(session: AsyncSession, *, event: ProductionEvent) 
 
 async def _enqueue_runtime_event(
     session: AsyncSession, *, event: ProductionEvent,
+    production_read_factory: WakeupProductionReadFactory,
 ) -> None:
     payload = event.payload
     if not isinstance(payload, (ExecutionChanged, FormalSelected, ProposalDecided)):
@@ -176,7 +212,7 @@ async def _enqueue_runtime_event(
         if isinstance(payload, FormalSelected):
             if len(turn.node_run_ids or []) != 1:
                 continue
-            tracking = await ProductionFacts(session).tracking(
+            tracking = await production_read_factory(session).tracking(
                 project_id=turn.project_id,
                 run_id=UUID(str(turn.node_run_ids[0])),
             )

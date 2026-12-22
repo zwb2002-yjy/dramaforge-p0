@@ -20,7 +20,10 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 if TYPE_CHECKING:
-    from app.contracts.production_film import CompleteFilmSavedLastFrame
+    from app.contracts.production_film import (
+        CompleteFilmDialogueSpeaker,
+        CompleteFilmSavedLastFrame,
+    )
 
 NodeRunStatus = Literal[
     "queued",
@@ -278,6 +281,10 @@ class ShotMediaCandidateReadPort(Protocol):
 
 
 class ProductionRunPort(ShotMediaCandidateReadPort, Protocol):
+    async def saved_dialogue_speaker(
+        self, *, project_id: UUID, actor_id: UUID, shot_id: UUID, shot_version: int,
+    ) -> CompleteFilmDialogueSpeaker | None: ...
+
     async def saved_video_last_frame(
         self, *, project_id: UUID, actor_id: UUID, shot_id: UUID,
     ) -> CompleteFilmSavedLastFrame | None: ...

@@ -788,7 +788,7 @@ async def unlink_source(
     return _file_read(item, revision)
 
 
-def _citation_read(view: CitationSourceView) -> CitationRead:
+def _citation_read(view: CitationSourceView, *, event: bool) -> CitationRead:
     override, limitations = view.location_override()
     return CitationRead(
         id=view.citation.id,
@@ -796,7 +796,10 @@ def _citation_read(view: CitationSourceView) -> CitationRead:
         file_revision_id=view.citation.file_revision_id,
         claim_key=view.citation.claim_key,
         locator_override=override,
-        quoted_text=view.citation.quoted_text,
+        quoted_text=(
+            view.citation.quoted_text
+            if view.source_available or not (event or view.citation.claim_key == "identity") else ""
+        ),
         source_available=view.source_available,
         extraction_method=view.fragment.extraction_method,
         limitations=limitations,
@@ -973,7 +976,7 @@ async def read_research_revision(
         restores_revision_id=revision.restores_revision_id,
         accepts_revision_id=revision.accepts_revision_id,
         applied_result_version=revision.applied_result_version,
-        citations=[_citation_read(view) for view in views],
+        citations=[_citation_read(view, event=result.kind == "event") for view in views],
     )
 
 

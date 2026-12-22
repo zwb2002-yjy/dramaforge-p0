@@ -1,5 +1,6 @@
 import { servePlaybackFixture } from "./playback-fixture";
 import { expect, test } from "@playwright/test";
+import type { components } from "../../src/shared/api/generated";
 import { installProfessionalMock, PROJECT_ID } from "./professional-mocks";
 
 for (const video of [false, true]) {
@@ -116,25 +117,42 @@ for (const video of [false, true]) {
       expected_content_hash: hash,
       transform: { max_edge: 1024, frame_time_ms: video ? 600 : null },
     };
+    type Schema = components["schemas"];
     const goal = {
       id: "visual-goal",
+      project_id: PROJECT_ID,
+      source_thread_id: "thread",
+      origin_turn_id: "visual-goal-origin",
       goal: "核对灯会画面",
       status: "waiting",
       desired_state: "run",
+      revision: 1,
+      control_epoch: 0,
       current_plan_id: null,
-      source_thread_id: "thread",
-    };
+      current_plan_revision: null,
+      wait_reason: null,
+      deadline_at: null,
+      finished_at: null,
+      archived_at: null,
+      progress: {},
+      unresolved_external_count: 0,
+      available_actions: ["pause", "cancel"],
+    } satisfies Schema["RunRead"];
     if (video) {
-      await page.route(`**/projects/${PROJECT_ID}/director/master-runs**`, (route) => {
-        const path = new URL(route.request().url()).pathname;
-        return route.fulfill({
-          json: path.endsWith("/plans")
-            ? []
-            : path.endsWith("/visual-goal")
-              ? goal
-              : { items: [goal], next_offset: null },
-        });
-      });
+      const goalBase = `/api/v1/projects/${PROJECT_ID}/director/master-runs`;
+      const goalPage = { items: [goal], next_offset: null } satisfies Schema["RunPage"];
+      await page.route(
+        (url) => url.pathname === goalBase || url.pathname.startsWith(goalBase + "/"),
+        (route) => {
+          const request = route.request();
+          const path = new URL(request.url()).pathname;
+          expect(request.method()).toBe("GET");
+          if (path === goalBase) return route.fulfill({ json: goalPage });
+          if (path === `${goalBase}/${goal.id}`) return route.fulfill({ json: goal });
+          if (path === `${goalBase}/${goal.id}/plans`) return route.fulfill({ json: [] });
+          throw new Error(`Unexpected goal read: ${path}`);
+        },
+      );
     }
     let messages = 0;
     await page.route(

@@ -2,7 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DirectorAgentPanel } from "../../src/features/director/DirectorAgentPanel";
+import {
+  AgentProposalCard,
+  DirectorAgentPanel,
+} from "../../src/features/director/DirectorAgentPanel";
 import { getDirectorAgentRequest, type AgentTurnResult } from "../../src/features/director/api";
 import { agentPanelStorageKey } from "../../src/features/director/agentPanelStorage";
 import type { ShotLite } from "../../src/features/shots/api";
@@ -590,6 +593,85 @@ describe("DirectorAgentPanel", () => {
       decisions: [{ item_id: "item-1", decision: "accepted" }],
       continue_after_apply: false,
     });
+  });
+
+  it("shows exact before and after speakers without applying on read", async () => {
+    const world = setup({
+      restored: true,
+      items: [
+        {
+          id: "item-1",
+          command: "shot.update_director_state",
+          expected_target_version: 5,
+          payload: {
+            shot_id: "shot-1",
+            dialogue_speaker_change: {
+              before: [{ display_name: "小舟", version_number: 1 }],
+              after: { display_name: "阿岚", version_number: 2 },
+              dialogue: "灯已经挂好了。",
+            },
+          },
+        },
+      ],
+    });
+    render(world.view());
+    await screen.findByTestId("director-agent-proposal");
+    expect(screen.getByText("安排对白说话人")).toBeVisible();
+    expect(screen.getByText("现在：小舟（角色版本 1）")).toBeVisible();
+    expect(screen.getByText("建议改为：阿岚（角色版本 2）")).toBeVisible();
+    expect(world.calls.some((call) => call.method === "POST")).toBe(false);
+    fireEvent.click(screen.getByTestId("director-agent-apply"));
+    await waitFor(() =>
+      expect(world.calls.find((call) => call.path.endsWith("/apply"))?.body).toEqual({
+        decisions: [{ item_id: "item-1", decision: "accepted" }],
+        continue_after_apply: false,
+      }),
+    );
+  });
+
+  it("keeps a stale speaker choice on the current shot without requesting a new suggestion", async () => {
+    const world = setup({
+      items: [
+        {
+          id: "item-1",
+          command: "shot.update_director_state",
+          expected_target_version: 4,
+          payload: {
+            shot_id: "shot-1",
+            dialogue_speaker_change: {
+              before: [{ display_name: "小舟", version_number: 1 }],
+              after: { display_name: "阿岚", version_number: 2 },
+              dialogue: "灯已经挂好了。",
+            },
+          },
+        },
+      ],
+    });
+    const proposeAgain = vi.fn();
+    render(
+      <QueryClientProvider client={world.client}>
+        <AgentProposalCard
+          projectId="project-1"
+          threadId="thread-1"
+          proposalId="proposal-1"
+          shot={shot}
+          dirty={false}
+          enabled
+          queryPrefix={["speaker-approval-test"]}
+          onReadRefresh={async () => {}}
+          onApplied={world.applied}
+          onRegenerate={proposeAgain}
+        />
+      </QueryClientProvider>,
+    );
+    await screen.findByTestId("director-agent-proposal");
+    expect(screen.getByTestId("director-agent-apply")).toBeDisabled();
+    expect(screen.getByTestId("director-agent-stale")).toHaveTextContent(
+      "请在当前镜头重新选择说话人",
+    );
+    expect(screen.queryByRole("button", { name: "基于最新版本重新生成" })).not.toBeInTheDocument();
+    expect(proposeAgain).not.toHaveBeenCalled();
+    expect(world.calls.some((call) => call.method === "POST")).toBe(false);
   });
 
   it("keeps a stale shot-targeted item blocked until the shot is re-read", async () => {

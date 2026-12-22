@@ -70,26 +70,36 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
    `contracts/reference_capability.py`，规划输入转换保留在 Director；Production 不再经
    Director 获取该能力。Shot Save 已从 API/Worker 装配面注入同事务失效端口，
    已移除 `workbench.shot_service → director.turn_service`；保留 ownership、expected version、revision 和失败回滚。
+   手工制作首次发送前由 Worker 与受控 Tick 注入同事务的正文来源核验端口，保留原证明和拒绝语义；
+   预览/受理阶段 Workbench 正文来源冻结仍依赖 Director，尚未收口。
    剩余调用边违反 MODULE_BOUNDARIES §4.4，按既定顺序优先收敛，不以静态改名隐藏。
 3. **Director 文本推理直连 Provider adapter（部分收敛）**：已通过既有 TextModelPort 和中立 TextBindingFacts 注入
    锁定模型，Provider 层仍走唯一 CapabilityRouter；精确身份、冻结上下文、错误语义保持。
-   其余 Provider 共用请求/响应 DTO、ModelSlot 和 Resolver 依赖仍待收敛。
-4. **workflows 跨 creative/production 职责**：执行模板、参与计划与引用能力跨域；
-   是否拆分物理路径需结合实际调用，不先大搬文件。
+   窗口合同、计数回执和预检错误码由 TextBinding 共享事实定义，Director 普通上下文预算及历史
+   选择不再依赖 Provider 的请求层；协议格式化、请求哈希及实际预检仍归 Provider。
+   其余 Provider 共用请求/响应 DTO、指标协议渲染、ModelSlot 和 Resolver/目的地依赖仍待收敛。
+4. **workflows 跨 creative/production 职责（部分收敛）**：镜头和项目工作流只读视图
+   经 API 消费 Production 从精确项目关键帧合同提取的人物参考容量，不再读取 Provider
+   Manifest 或模式结构。缺解析、无该槽、无上限仍为不同事实，不把展示当制作授权。
+   执行模板及其能力标签仍跨域；不先搬目录或另建执行图。
 5. **（已解决，编号保留）Workflow 规划与执行图分离**：Workflow registry 只保留版本化
    规划元数据、资格判断及只读展示；无运行时消费者的图构造器及其强制注册要求已移除。
    模板 key/version/contract hash 不变，真实 Shot 图仍由 `execution/shot_pipeline.py`
    唯一定义，FinalFilm 内部图只负责成片渲染。不再维护未执行的平行图定义。
-6. **creative_capabilities 与 access → creative 初始化依赖（初始化边已收敛）**：
-   `app/api/project_creation.py` 装配原 creative compiler，Access 在原事务内保存唯一 Profile；
-   三条原依赖已移除。Creative 目录不搬迁，项目列表读取执行事实的独立债务仍保留。
+6. **（已解决，编号保留）项目初始化与列表的域外依赖**：
+   `app/api/project_creation.py` 装配原 creative compiler，Access 在原事务内保存唯一 Profile。
+   项目列表由 API 注入 `ProductionFacts.project_list_media`，原 Formal 封面与计数查询部件仍合入
+   Access 鉴权后的一条列表 SELECT。Access 不再读取执行 ORM，工作区归属、项目排序及可用媒体条件不变。
+   Creative 目录不搬迁。
 7. **（已解决，编号保留）ShotReferenceIntent 旧导入入口已清退**：唯一类型定义与唯一导入
    入口均为 `contracts/shot_reference.py`；`production/reference_intents.py` 只保留
    `PURPOSE_TO_ROLE` 与 `compile_references` 实现，不再重新导出该类型；
    `production/workbench_execution.py` 与全部测试直接引用 contracts，不再保留旧入口等价性断言。
    编号保留以维持其他文档的交叉引用，它不再计入未解决债务或 Owner 收敛顺序。
-8. **Provider 对 execution/models 的事实依赖**：与对 production/runtime 业务的
-   依赖应分别判断；在修改 MODULE_BOUNDARIES 规则前，不把现状自动宣告合规。
+8. **Provider 对 execution/models 的事实依赖**：模型绑定列表的生成证据已由 API 在同一
+   请求会话中向连接服务注入 Production 事实读取；连接服务仍核准工作空间及当前连接修订，
+   由 Production 查询确切操作、模型绑定和可用产物。质量签收、探测引用校验及公开引用投递
+   仍有直接执行模型依赖。本项未闭合，不放宽 MODULE_BOUNDARIES。
 9. **shared 组合根（ORM 注册边已收敛）**：`shared/db` 只提供引擎/会话，
    归属发现由 `access/work_scopes.py` 持有；有效 Owner / Workspace / Project 及相关 actor 条件由
    应用授权与领域查询核对。ORM 注册仅在 `app/model_registry.py` 装配根；扫描器精确限制四个启动入口
@@ -98,15 +108,19 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
     `backend/tests/golden_project.py`，测试资产保留。测试种子显式建立审片事实再通过正式门，
     不再从生产模块提供绕门 fixture；两条 production → director 豁免随迁移移除。
 11. **实验分支身份**：当前 DTO/ORM/计划统一为 `experiment_branch_id`，不保留旧字段别名。
-12. **Director 对生产应用与事实的依赖**：assistant context、proposal Apply、runtime
-    delegation/domain_tools/start 和 wakeup 仍直接消费 Production 的授权、计划、
-    receipt、facts 或 ORM；reconcile 已由 Worker 注入既有只读 ExecutionTrackingFact 查询。
+12. **Director 对生产应用与事实的依赖（部分收敛）**：Worker 为 inbox wakeup 注入
+    既有 Production 执行观察和跟踪查询，使用同一已选定项目范围的事务，不改变事件顺序、
+    Formal 匹配或恢复。reconcile 仍使用由 Worker 注入的只读 ExecutionTrackingFact 查询。
+    assistant context、proposal Apply、runtime delegation/domain_tools/start 及 shot batch
+    仍存在 Production 授权、计划、receipt、facts 或 ORM 直接依赖。
     其余应由 typed application/fact ports 收敛，保留单次授权、
     同锁计划复核、显式 Apply、事务与恢复；不能另建 Director 生产事实库。
-13. **领域应用服务读取生产事实**：`assets/from_artifact_service → execution.models`、
-    `assets/scene_service → production.models`、`editing/timeline_builder → execution.models`
-    分别验证 Artifact、读取影响的 ExperimentBranch、读取 Formal 媒体。需明确应用/事实
-    查询边界，保留归属、可用性、幂等和 Editing 不改写生产事实的约束，不能放宽 domain 方向。
+13. **领域应用服务读取生产事实（部分收敛）**：场景结构服务经 API 在同一事务注入
+    `ProductionFacts.lock_experiment_ids_for_shots`，移除对 Production ORM 的直接依赖；
+    仍按项目及被移动镜头锁定实验身份，用同一影响数据重验确认指纹。
+    `assets/from_artifact_service → execution.models`、`editing/timeline_builder → execution.models`
+    分别验证 Artifact、读取 Formal 媒体。其查询边界仍需收敛，保留归属、可用性、幂等和
+    Editing 不改写生产事实的约束，不能放宽 domain 方向。
 
 上述是物理包中的真实差距。Backend API / Worker 标签拆分仅纠正入站分类，未扩大 import
 允许集，也不能证明应用职责已全部分离。`api/v1/maintenance.py` 的 `/worker/tick` 仍是

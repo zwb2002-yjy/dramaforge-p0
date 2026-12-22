@@ -45,7 +45,7 @@ from app.contracts.production_facts import (
     ExecutionDiagnosticsRead,
     ProductionRunPort,
 )
-from app.contracts.production_film import CompleteFilmSavedLastFrame
+from app.contracts.production_film import CompleteFilmDialogueSpeaker, CompleteFilmSavedLastFrame
 from app.director.agent_facts import (
     DirectorLedgerRead,
     GoalExecutionRead,
@@ -69,6 +69,7 @@ from app.director.agent_proposals import (
     DeliveryPlanProposalInput,
     DeliveryPlanProposalRead,
     ShotPromptProposalInput,
+    StoryCastProposalRead,
 )
 from app.director.agent_sources import formal_story_source_basis, read_formal_story_refs
 from app.director.creative_capabilities.agent_skills import (
@@ -80,6 +81,7 @@ from app.director.creative_capabilities.agent_skills import (
     SkillProductTooLarge,
     compile_skill_product,
 )
+from app.director.dialogue_casting import SHOT_SPEAKER_TOOL, ShotSpeakerProposalInput
 from app.director.film_materials import FilmMaterialsInput, FilmMaterialsRead, read_film_materials
 from app.director.film_revision import FilmPlanSectionInput, FilmPlanSectionRead
 from app.director.history_pages import HistoryRangeInput, HistoryRangeRead, history_page
@@ -93,6 +95,7 @@ from app.director.library_tools import (
     LibraryRequest,
     ReferenceListInput,
 )
+from app.director.story_cast_setup import STORY_CAST_TOOL, StoryCastProposalInput
 from app.shared.errors import AppError
 from app.shared.story_provenance import StoryEntityVersion, StorySourceReadRef
 
@@ -182,6 +185,7 @@ class ToolContext(_Strict):
     goal_revision: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     typed_result_limits: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     external_materials: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+    dialogue_casting: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
 
 
 class GoalFilmPlanInput(_Strict):
@@ -222,6 +226,9 @@ GoalFilmPlanReader = Callable[
 ]
 ExecutionDiagnosticsReader = Callable[
     [AsyncSession, ToolContext, ExecutionDiagnosticsInput], Awaitable[ExecutionDiagnosticsRead]
+]
+GoalExecutionAdvisor = Callable[
+    [AsyncSession, ToolContext, GoalExecutionRead, PageFits], Awaitable[GoalExecutionRead]
 ]
 FormalStoryReader = Callable[
     [AsyncSession, ToolContext, Project, tuple[StorySourceReadRef, ...]], Awaitable[None]
@@ -291,6 +298,10 @@ class EpisodeInput(_Strict):
     episode_id: UUID
 
 
+class EpisodeNumberInput(_Strict):
+    episode_number: int = Field(ge=1, le=2147483647, strict=True)
+
+
 class ShotsInput(PageInput):
     scene_id: UUID
 
@@ -352,6 +363,9 @@ class SceneRead(_Strict):
 
 
 class ShotRead(_Strict):
+    saved_dialogue_speaker: CompleteFilmDialogueSpeaker | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     saved_last_frame: CompleteFilmSavedLastFrame | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
@@ -477,7 +491,7 @@ _DEFINITIONS = (
     ),
     _Definition(
         "shot_get",
-        "Read one authorized shot and its exact saved video tail if uniquely resolved.",
+        "Read an authorized shot, its uniquely saved speaker version and video tail, if present.",
         ShotInput,
         ShotRead,
     ),
@@ -577,27 +591,59 @@ _DEFINITIONS = (
     ),
 )
 
+_STORY_CAST = _Definition(
+    STORY_CAST_TOOL,
+    "For a new project with character dialogue and no saved story, first propose the full story "
+    "and its cast for one explicit approval. Map every exact spoken line to one logical role and "
+    "numbered shot. Narration has no character. Offer distinct new role descriptions based on "
+    "direct creative intent only, or exact adopted existing versions. No media is generated; "
+    "confirm this package before planning speech in the complete film.",
+    StoryCastProposalInput,
+    StoryCastProposalRead,
+    ("project",),
+    risk="PROPOSE",
+)
+
+_SPEAKER_PROPOSAL = _Definition(
+    SHOT_SPEAKER_TOOL,
+    "Prepare the user's explicitly selected existing shot speaker for confirmation. "
+    "Use no arguments; the user's selected shot and character are already bound. "
+    "Never claim it is saved or produce media before approval.",
+    ShotSpeakerProposalInput,
+    AgentProposalRead,
+    ("project", "scene", "shot"),
+    risk="PROPOSE",
+)
+
 _DELIVERY_PLAN = _Definition(
     "project_delivery_plan_propose",
-    "Draft a plan for explicit confirmation. Choose complete_film (episodes, story, exact "
-    "media, edited clips, MP4 and available subtitles) or revision. Give each generation a "
-    "stable key and after list; clips cite their episode's generation_key. Use numbered draft "
-    "shots and exact output options. First-frame video uses the keyframe's draft shot and key "
-    "in first_frame. The keyframe may be intermediate. For first_last_frame on an already "
-    "saved shot, also copy its exact saved_last_frame from shot_get into last_frame. If missing, "
-    "tell the user to save the story and one eligible video tail on that shot before proposing; "
-    "do not substitute a reference or silently downgrade. For supported draft omni_reference, "
-    "copy exact asset_version sources from film_materials_list into image_references and verify "
-    "asset kind with asset_get: purpose identity for character, generic_reference for scene. "
-    "Do not drop unsupported inputs or switch bindings silently. "
-    "For Chinese narration, add one "
-    "'旁白[key]：exact text' line after the episode heading, before scenes. Bind its unique clip "
-    "audio_source and exact subtitle to a generation with the same key, stage voice, mode_id "
-    "narration, language zh-CN, and the binding and voice from voice_capabilities. Do not invent a "
-    "speaker or shot for narration. Use a fixed clip starting at zero. Set max_provider_calls to "
-    "the "
-    "allowed new media requests, or zero. The approved flow needs no further model or tool calls. "
-    "For revision, change selected content using exact hashes from project_film_plan_section_get. "
+    "Draft complete_film (episodes, story, exact media, edited clips, MP4 and available "
+    "subtitles) or revision for explicit confirmation. Give generations stable keys and after "
+    "lists; clips cite their episode's generation_key. Use numbered draft shots and exact output "
+    "options. First-frame video: first_frame uses the keyframe's draft shot and key. Intermediate "
+    "keyframes are allowed. On a saved shot, first_last_frame requires the exact "
+    "shot_get.saved_last_frame in last_frame. If missing, ask the user to save the story and one "
+    "eligible tail on that shot before proposing. Do not substitute or silently downgrade. For "
+    "supported draft omni_reference, "
+    "copy exact asset_version sources from film_materials_list into image_references. Verify "
+    "asset kind via asset_get: purpose identity for character, generic_reference for scene. "
+    "For a chosen outfit, set outfits_for_asset_id in film_materials_list; copy the exact member "
+    "as purpose clothing plus a separate identity image of the same adopted version. Outfits "
+    "guide; never promise consistency or change other episodes without approval. Do not drop "
+    "unsupported inputs or silently switch bindings. For character dialogue without a saved "
+    "story, first propose reviewed story and roles via project_story_cast_propose. For saved "
+    "dialogue, use shot_get: copy exact dialogue and saved_dialogue_speaker.asset_version_id "
+    "into a speech generation on that shot. Get voice and binding from voice_capabilities. If "
+    "speaker is missing or ambiguous, ask the user to select an existing character for that "
+    "saved shot; never guess. For Chinese narration, add one '旁白[key]：exact text' line after "
+    "the episode heading, before scenes. Use a fixed clip from zero with exact subtitle and "
+    "unique audio_source tied to the same generation key: stage voice, mode_id narration, "
+    "language zh-CN, binding and voice from voice_capabilities. No narration speaker or shot. Set "
+    "max_provider_calls to allowed new media requests or zero. The approved flow needs no "
+    "further model or tool calls. For revision, edit selected content using exact "
+    "project_film_plan_section_get hashes. For visual-only reuse, set replace_clip.clip.source "
+    "to the exact visual from film_materials_list. Keep other clips, audio and subtitles; "
+    "no new generation for that visual. "
     "For formal story edits, copy formal_story_member from episode_get, scene_get or shot_get "
     "into update_formal_story.before; change only intended after text. Use verified identities.",
     DeliveryPlanProposalInput,
@@ -634,9 +680,19 @@ _EPISODE_GET = _Definition(
     EpisodeInput, EpisodeRead, ("project",),
 )
 
+# Ordinary project discussion has no revision target UUID yet. Keep the
+# previously frozen UUID spec unchanged for actual revision requests.
+_EPISODE_BY_NUMBER = _Definition(
+    "episode_get",
+    "Read a saved episode in this project by its exact number to check story continuity. "
+    "Use the returned identity and version. Episode-only decisions do not apply to other episodes.",
+    EpisodeNumberInput, EpisodeRead, ("project",),
+)
+
 _FILM_MATERIALS = _Definition(
     "film_materials_list", "Read only fixed project pictures/video eligible for this film draft. "
-    "Follow next_cursor with unchanged limit for [start,end). Restart if content changes. "
+    "Follow next_cursor with unchanged limit and outfit filter. Restart if content changes. "
+    "Use outfits_for_asset_id for an adopted character's outfit pictures only. "
     "Copy the exact source into the plan. Never guess a member ID.",
     FilmMaterialsInput, FilmMaterialsRead, ("project",),
 )
@@ -699,10 +755,17 @@ class ToolRegistry:
         )
 
     def _available(self, context: ToolContext | None) -> tuple[_Definition, ...]:
+        if context is not None and context.dialogue_casting:
+            return (
+                *(item for item in self._definitions if item.name == "shot_get"),
+                _SPEAKER_PROPOSAL,
+            )
         if context is not None and context.goal_planning:
             revision = (_FILM_PLAN_SECTION, _EPISODE_GET) if context.goal_revision else ()
-            batch = () if context.goal_revision else (_SHOT_BATCH,)
+            batch = () if context.goal_revision else (_SHOT_BATCH, _STORY_CAST)
             return (*self._definitions, _FILM_MATERIALS, *revision, _DELIVERY_PLAN, *batch)
+        if context is not None and context.scope_type == "project":
+            return (*self._definitions, _EPISODE_BY_NUMBER)
         return self._definitions
 
     def fingerprint(self, context: ToolContext | None = None) -> str:
@@ -804,7 +867,7 @@ def _shot_read(row: Shot, episode_id: UUID) -> ShotRead:
     return ShotRead.model_validate({
         **{
             key: getattr(row, key) for key in ShotRead.model_fields
-            if key not in {"formal_story_member", "saved_last_frame"}
+            if key not in {"formal_story_member", "saved_last_frame", "saved_dialogue_speaker"}
         },
         "formal_story_member": FilmStoryMember(
             kind="shot", episode_id=episode_id, scene_id=row.scene_id, shot_id=row.id,
@@ -832,6 +895,7 @@ class ToolExecutor:
         formal_story_reader: FormalStoryReader | None = None,
         execution_diagnostics_reader: ExecutionDiagnosticsReader | None = None,
         goal_film_plan_reader: GoalFilmPlanReader | None = None,
+        goal_execution_advisor: GoalExecutionAdvisor | None = None,
         library_reader: Callable[
             [AsyncSession, ToolContext, LibraryRequest, str, PageFits], Awaitable[LibraryRead],
         ] | None = None,
@@ -847,6 +911,7 @@ class ToolExecutor:
         self._formal_story_reader = formal_story_reader
         self._execution_diagnostics_reader = execution_diagnostics_reader
         self._goal_film_plan_reader = goal_film_plan_reader
+        self._goal_execution_advisor = goal_execution_advisor
         self._library_reader = library_reader
 
     async def execute(
@@ -1127,7 +1192,7 @@ class ToolExecutor:
                 )
                 return goal.model_copy(update={"confirmed_objective": None})
             if isinstance(inputs, GoalExecutionInput):
-                return await read_goal_execution(
+                execution = await read_goal_execution(
                     session,
                     project_id=project.id,
                     actor_id=context.actor_id,
@@ -1137,6 +1202,13 @@ class ToolExecutor:
                     limit=inputs.limit,
                     offset=inputs.offset,
                 )
+                if (
+                    self._goal_execution_advisor is not None and context.goal_revision
+                    and not inputs.delivery_only and inputs.offset == 0
+                    and "project_delivery_plan_propose" in self._allowed_tools
+                ):
+                    return await self._goal_execution_advisor(session, context, execution, fits)
+                return execution
             if isinstance(inputs, ExecutionDiagnosticsInput):
                 if self._execution_diagnostics_reader is None:
                     raise _failure("ToolPermissionDenied", "Execution diagnostics are unavailable.")
@@ -1243,8 +1315,13 @@ class ToolExecutor:
                     if len(scenes) > inputs.limit
                     else None,
                 )
-            if definition.name == "episode_get" and isinstance(inputs, EpisodeInput):
-                episode = await reader.episode(inputs.episode_id)
+            if definition.name == "episode_get" and isinstance(
+                inputs, (EpisodeInput, EpisodeNumberInput),
+            ):
+                episode = (
+                    await reader.episode(inputs.episode_id) if isinstance(inputs, EpisodeInput)
+                    else await reader.episode_by_number(inputs.episode_number)
+                )
                 observe("episode", episode.id, episode.version)
                 await self._authorize_story_read(session, context, project, "episode", [episode])
                 text = EpisodeStoryText(
@@ -1290,11 +1367,23 @@ class ToolExecutor:
                 observe("scene", containing_scene.id, containing_scene.version)
                 result = _shot_read(shot, containing_scene.episode_id)
                 if self._run_production_factory is not None:
-                    saved = await self._run_production_factory(session).saved_video_last_frame(
+                    production = self._run_production_factory(session)
+                    saved = await production.saved_video_last_frame(
                         project_id=project.id, shot_id=shot.id, actor_id=context.actor_id,
                     )
-                    if saved is not None:
-                        return result.model_copy(update={"saved_last_frame": saved})
+                    speaker = await production.saved_dialogue_speaker(
+                        project_id=project.id, shot_id=result.id, shot_version=result.version,
+                        actor_id=context.actor_id,
+                    )
+                    if speaker is not None:
+                        asset_version = await reader.visible_asset_version(speaker.asset_id)
+                        if asset_version is None:
+                            speaker = None
+                        else:
+                            observe("asset", speaker.asset_id, asset_version)
+                    return result.model_copy(update={
+                        "saved_last_frame": saved, "saved_dialogue_speaker": speaker,
+                    })
                 return result
             if definition.name == "assets_list" and isinstance(inputs, PageInput):
                 assets = await reader.assets(limit=inputs.limit + 1, offset=inputs.offset)

@@ -19,6 +19,7 @@ import {
 } from "./api";
 
 import { locatorText } from "./locatorText";
+import { sourceCoverageCopy, sourceFailureGuidance } from "./sourceStatusCopy";
 
 const STATUS_LABELS: Record<string, string> = {
   pending: "等待本地解析",
@@ -28,9 +29,9 @@ const STATUS_LABELS: Record<string, string> = {
 
 const COMPONENT_LABELS: Record<string, string> = {
   pdf_text: "PDF 文本层",
-  pdf_ocr: "PDF 扫描页 OCR",
+  pdf_ocr: "PDF 扫描页文字识别",
   xlsx: "XLSX 表格",
-  image_ocr: "图片 OCR",
+  image_ocr: "图片文字识别",
   audio_transcript: "音频转写",
   video_transcript: "视频音轨转写",
   video_frames: "视频画面取样",
@@ -91,9 +92,9 @@ export function ProjectFilesPanel({
   });
   const [page, setPage] = useState<{ extraction: string; offset: number } | null>(null);
   const extractionId = revision.data?.extraction?.id ?? null;
-  const extractionLimitations = revision.data?.extraction?.coverage.limitations;
-  const speechNotDetected =
-    Array.isArray(extractionLimitations) && extractionLimitations.includes("no_speech_detected");
+  const extraction = revision.data?.extraction;
+  const coverage =
+    extraction && sourceCoverageCopy(extraction.coverage, capabilities.data?.components.pdf_ocr);
   const attachToDirector = useContext(AttachToProjectDirector);
   const offset = page?.extraction === extractionId ? page.offset : 0;
   const fragments = useQuery({
@@ -161,7 +162,7 @@ export function ProjectFilesPanel({
     <section className="df-resource-page" aria-label="项目资料">
       {missingComponents.length > 0 && (
         <p className="muted" role="status">
-          本机缺少处理组件：{missingComponents.join("、")}。相应格式当前不可识别。
+          本机当前不可用的处理功能：{missingComponents.join("、")}。
         </p>
       )}
 
@@ -210,7 +211,9 @@ export function ProjectFilesPanel({
               ]}
             />
             {selected.status === "failed" && (
-              <p role="status">解析失败：{selected.error_code ?? "未知原因"}。原件仍保留。</p>
+              <p role="status">
+                解析失败：{sourceFailureGuidance(selected.error_code)}原件仍保留。
+              </p>
             )}
             {selected.source_available ? (
               <div className="df-resource-actions">
@@ -257,23 +260,18 @@ export function ProjectFilesPanel({
                   : "尚未产生解析结果。"}
               </p>
             )}
-            {revision.data?.extraction && (
+            {extraction && coverage && (
               <div className="df-resource-divider">
                 <SectionHeader title="证据片段" />
                 <p className="muted">
-                  {revision.data.extraction.parser_key} · 定位版本{" "}
-                  {revision.data.extraction.extraction_schema_version}· 覆盖{" "}
-                  {revision.data.extraction.coverage.complete ? "完整" : "部分"} · 尝试{" "}
-                  {revision.data.extraction.attempt}
+                  {extraction.parser_key} · 定位版本 {extraction.extraction_schema_version} · 覆盖{" "}
+                  {coverage.label} · 尝试 {extraction.attempt}
                 </p>
-                {revision.data.extraction.coverage.complete === false &&
-                  typeof revision.data.extraction.coverage.omitted_units === "number" && (
-                    <p role="status">
-                      {revision.data.extraction.coverage.omitted_units}{" "}
-                      个处理单元未覆盖，原件仍可查看。
-                    </p>
-                  )}
-                {speechNotDetected && <p role="status">未识别到语音，未生成转写文本。</p>}
+                {coverage.notices.map((message) => (
+                  <p role="status" key={message}>
+                    {message}
+                  </p>
+                ))}
                 {selected.source_available &&
                   selected.status === "parsed" &&
                   capabilities.data?.auto_analysis?.enabled === true &&

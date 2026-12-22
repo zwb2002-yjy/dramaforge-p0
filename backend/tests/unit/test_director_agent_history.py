@@ -26,8 +26,8 @@ from app.director.agent_sources import AgentSourceBasis
 from app.director.assistant_models import DirectorMessage
 from app.director.interjections import DirectorInterjectionBody, consume_interjections
 from app.director.turn_models import DirectorTurn
-from app.providers.contracts.text import TextContextContract
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
+from app.shared.text_binding import TextContextContract
 from sqlalchemy import select
 from tests.unit.test_director_agent_service import AgentWorld
 from tests.unit.test_director_agent_service import agent_world as agent_world

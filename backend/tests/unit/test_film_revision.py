@@ -400,6 +400,76 @@ def test_clip_layout_changes_bind_original_order_and_keep_generation_dependencie
         apply(remove, {**insert, "before_clip_ordinal": 1})
 
 
+@pytest.mark.parametrize("retained_key", [None, "frame", "video"])
+def test_reuse_fixed_visual_prunes_only_unneeded_generation(film, base, retained_key):
+    earlier, target = film.episodes
+    generated = CompleteFilmClip.model_validate({
+        **target.clips[0].model_dump(mode="json"),
+        "audio_source": {
+            "kind": "asset_version", "asset_id": str(uuid4()),
+            "asset_version_id": str(uuid4()), "asset_version_reference_id": str(uuid4()),
+        },
+    })
+    clips = [generated]
+    if retained_key:
+        clips.append(CompleteFilmClip.model_validate({
+            **generated.model_dump(mode="json"),
+            "source": {"kind": "generated_media", "generation_key": retained_key},
+        }))
+    target = target.model_copy(update={"clips": clips})
+    film = film.model_copy(update={"episodes": [earlier, target]})
+    [clip] = read_film_plan_section(film, request=FilmPlanSectionInput(
+        base=base, section="clips", episode_number=target.episode_number, clip_ordinal=0,
+    )).items
+    selection = {
+        **generated.model_dump(mode="json"),
+        "source": {
+            "kind": "asset_version", "asset_id": str(uuid4()),
+            "asset_version_id": str(uuid4()), "asset_version_reference_id": str(uuid4()),
+        },
+    }
+    change = {
+        "kind": "replace_clip", "episode_number": target.episode_number, "clip_ordinal": 0,
+        "expected_hash": clip.item_hash, "clip": selection,
+    }
+    revision = FilmRevisionInput.model_validate({"base": base, "changes": [change]})
+    revised, [diff], affected, preserved = revise_film_plan(film, revision)
+    assert revised.episodes[0] == earlier and preserved == [earlier.episode_number]
+    assert revised.episodes[1].story_markdown == target.story_markdown
+    assert revised.episodes[1].clips[0] == CompleteFilmClip.model_validate(selection)
+    assert revised.episodes[1].clips[1:] == target.clips[1:]
+    assert affected == {str(target.episode_number): []}
+    assert revised.episodes[1].clips[0].audio_source == generated.audio_source
+    assert film.episodes[1] == target and len(target.generations) == 2
+    if retained_key == "video":
+        assert revised.episodes[1].generations == target.generations
+        assert diff.clip_impact is None
+    elif retained_key == "frame":
+        assert revised.episodes[1].generations == target.generations[:1]
+        assert diff.clip_impact.removed_generation_keys == ["video"]
+    else:
+        assert revised.episodes[1].generations == []
+        assert diff.clip_impact.model_dump() == {
+            "before_count": 1, "after_count": 1, "added_count": 0, "removed_count": 0,
+            "reordered_count": 0, "removed_generation_keys": ["frame", "video"],
+        }
+        [video] = read_film_plan_section(film, request=FilmPlanSectionInput(
+            base=base, section="generations", episode_number=target.episode_number,
+            generation_key="video",
+        )).items
+        command = json.loads(video.fragment)
+        command["execution"]["prompt"] = "用户仍要制作此片段"
+        contradictory = FilmRevisionInput.model_validate({"base": base, "changes": [
+            change, {
+                "kind": "replace_generation", "episode_number": target.episode_number,
+                "generation_key": "video", "expected_hash": video.item_hash,
+                "generation": command,
+            },
+        ]})
+        with pytest.raises(ValidationAppError, match="不能同时编辑"):
+            revise_film_plan(film, contradictory)
+
+
 def test_additive_story_and_generation_can_be_planned_without_rewriting_siblings(film, base):
     episode = film.episodes[0]
     frozen_episode = {"kind": "episode", "episode_id": str(uuid4()),

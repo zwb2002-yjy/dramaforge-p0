@@ -74,6 +74,7 @@ from app.assets.from_artifact_service import (
     AssetFromArtifactService,
     scene_dialogue_tracks,
 )
+from app.assets.initial_asset import InitialAssetRegistration, insert_initial_asset
 from app.assets.models import (
     Asset,
     AssetTag,
@@ -103,6 +104,7 @@ from app.director.story_expression_read import read_applied_story_expressions
 from app.director.story_generation import StoryGenerationRequest, StoryGenerationService
 from app.director.story_proposal import create_story_proposal
 from app.production.application.events import append_delivery_facts_changed
+from app.production.application.facts import ProductionFacts
 from app.production.asset_commands import (
     AssetExecutionRead,
     list_asset_executions,
@@ -914,6 +916,12 @@ async def get_scene_workspace(
     return SceneWorkspaceRead.model_validate(workspace)
 
 
+def _scene_structure_service(session: SessionDep) -> SceneStructureService:
+    return SceneStructureService(
+        session, lock_experiment_ids=ProductionFacts(session).lock_experiment_ids_for_shots,
+    )
+
+
 @router.post(
     "/projects/{project_id}/scenes/{scene_id}/reorder-preview",
     response_model=SceneOperationPreviewRead,
@@ -921,7 +929,7 @@ async def get_scene_workspace(
 async def reorder_scene_preview(
     project_id: UUID, scene_id: UUID, body: SceneReorderBody, user: CurrentUser, session: SessionDep
 ) -> SceneOperationPreviewRead:
-    preview = await SceneStructureService(session).preview(
+    preview = await _scene_structure_service(session).preview(
         project_id=project_id,
         scene_id=scene_id,
         actor=user,
@@ -944,7 +952,7 @@ async def reorder_scene(
     session: SessionDep,
     _csrf: CsrfDep,
 ) -> SceneActionRead:
-    scene = await SceneStructureService(session).reorder(
+    scene = await _scene_structure_service(session).reorder(
         project_id=project_id,
         scene_id=scene_id,
         actor=user,
@@ -968,7 +976,7 @@ async def copy_scene(
     session: SessionDep,
     _csrf: CsrfDep,
 ) -> SceneActionRead:
-    scene = await SceneStructureService(session).copy(
+    scene = await _scene_structure_service(session).copy(
         project_id=project_id, scene_id=scene_id, actor=user
     )
     await session.commit()
@@ -986,7 +994,7 @@ async def split_scene_preview(
     user: CurrentUser,
     session: SessionDep,
 ) -> SceneOperationPreviewRead:
-    preview = await SceneStructureService(session).preview(
+    preview = await _scene_structure_service(session).preview(
         project_id=project_id,
         scene_id=scene_id,
         actor=user,
@@ -1009,7 +1017,7 @@ async def split_scene(
     session: SessionDep,
     _csrf: CsrfDep,
 ) -> SceneActionRead:
-    scene = await SceneStructureService(session).split(
+    scene = await _scene_structure_service(session).split(
         project_id=project_id,
         scene_id=scene_id,
         actor=user,
@@ -1034,7 +1042,7 @@ async def merge_scene_preview(
     user: CurrentUser,
     session: SessionDep,
 ) -> SceneOperationPreviewRead:
-    preview = await SceneStructureService(session).preview(
+    preview = await _scene_structure_service(session).preview(
         project_id=project_id,
         scene_id=scene_id,
         operation="merge",
@@ -1057,7 +1065,7 @@ async def merge_scene(
     session: SessionDep,
     _csrf: CsrfDep,
 ) -> SceneActionRead:
-    scene, history_id = await SceneStructureService(session).merge(
+    scene, history_id = await _scene_structure_service(session).merge(
         project_id=project_id,
         scene_id=scene_id,
         target_scene_id=body.target_scene_id,
@@ -1206,36 +1214,14 @@ async def create_project_asset(
         actor=user,
         link_id=link_id,
     )
-    asset = Asset(
-        project_id=project_id,
-        kind=body.kind,
-        name=body.name,
-        description=body.description,
-        metadata_json=dict(body.metadata),
-        status="draft" if link_id else body.status,
-        creation_request_key=key,
-        creation_request_hash=digest,
-        version=1,
+    asset, _ = await insert_initial_asset(
+        session, project_id=project_id, actor_id=user.id,
+        registration=InitialAssetRegistration(
+            kind=body.kind, name=body.name, description=body.description, status=body.status,
+            metadata=dict(body.metadata), key=key, request_hash=digest,
+            publication_id=publication_id, public_link_id=link_id,
+        ),
     )
-    session.add(asset)
-    await session.flush()
-    version = AssetVersion(
-        project_id=project_id,
-        asset_id=asset.id,
-        version_number=1,
-        kind=body.kind,
-        name=body.name,
-        description=body.description,
-        metadata_json=dict(body.metadata),
-        status="candidate" if link_id or body.status == "draft" else "formal",
-        base_public_asset_link_id=link_id,
-        base_publication_id=publication_id,
-        created_by=user.id,
-    )
-    session.add(version)
-    await session.flush()
-    if version.status == "formal":
-        asset.current_version_id = version.id
     tags = await AssetTagService(session).set_asset_tags(
         project_id=project_id,
         asset_id=asset.id,
@@ -1624,8 +1610,9 @@ async def read_asset_adoption_eligibility(
     preview = AssetAdoptionEligibilityRead.model_validate(eligibility)
     if asset_version_id is None:
         return preview
+    from app.contracts.film_character_impact import FilmCharacterVersionImpact
     from app.director.business_flows import BusinessFlowService
-    from app.director.film_character_impact import FilmCharacterImpactReader
+    from app.director.film_character_impact import FilmReferenceImpactReader
     from app.director.master_run_plan_catalog import MasterRunPlanCatalog
     from app.production.film_port import FilmProduction
 
@@ -1635,10 +1622,14 @@ async def read_asset_adoption_eligibility(
     catalog = MasterRunPlanCatalog(
         session, project=project, actor=user, flows=flows, film_production=production,
     )
-    impact = await FilmCharacterImpactReader(
+    impact = await FilmReferenceImpactReader(
         session, project=project, actor=user, catalog=catalog, flows=flows, production=production,
     ).adoption(asset_version_id)
-    return preview.model_copy(update={"character_version_impact": impact})
+    if impact is None:
+        return preview
+    if isinstance(impact, FilmCharacterVersionImpact):
+        return preview.model_copy(update={"character_version_impact": impact})
+    return preview.model_copy(update={"scene_version_impact": impact})
 
 
 @router.get("/projects/{project_id}/assets/{asset_id}/card", response_model=AssetCardRead)

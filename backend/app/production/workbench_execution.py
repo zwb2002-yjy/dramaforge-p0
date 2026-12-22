@@ -1438,7 +1438,10 @@ class WorkbenchExecutionService:
                     shot_id=execution_input.shot_id,
                 )
             except ValidationAppError as exc:
-                raise WorkbenchExecutionError(str(exc)) from exc
+                details = (
+                    exc.details if exc.details.get("reason") == "REVIEW_DECISION_REJECTED" else None
+                )
+                raise WorkbenchExecutionError(str(exc), details=details) from exc
             requested_frames = [ref for ref in references if ref.purpose == "first_frame"]
             if any(ref.artifact_id != formal.id for ref in requested_frames):
                 raise WorkbenchExecutionError(

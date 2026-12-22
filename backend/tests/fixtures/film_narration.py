@@ -100,7 +100,7 @@ def institutional_narration_proposal(
 
 async def seed_narration_still(
     session, project, actor, store, *, key="lantern", name="合成灯会静图",
-    color=(122, 66, 20), grant_model_processing=False,
+    color=(122, 66, 20), grant_model_processing=False, kind="image",
 ):
     from app.assets.from_artifact_service import AssetFromArtifactRequest, AssetFromArtifactService
     from app.assets.models import AssetVersionReference
@@ -133,7 +133,10 @@ async def seed_narration_still(
     )
     receipt = await AssetFromArtifactService(session).create_with_receipt(
         project_id=project.id, actor=actor, request_key=f"narration-picture-adopt:{key}",
-        request=AssetFromArtifactRequest(kind="image", name=name, artifact_id=artifact.id),
+        request=AssetFromArtifactRequest(
+            kind=kind, name=name, artifact_id=artifact.id,
+            reference_role="front_face" if kind == "character" else "primary",
+        ),
     )
     reference = (await session.scalars(select(AssetVersionReference).where(
         AssetVersionReference.asset_version_id == receipt.asset_version_id,

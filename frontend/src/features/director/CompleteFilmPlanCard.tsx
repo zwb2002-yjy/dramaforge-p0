@@ -240,8 +240,12 @@ function FilmImageReferences({
           <ol>
             {references.map((reference) => (
               <li key={reference.source.asset_version_reference_id}>
-                {reference.source.purpose === "identity" ? "角色参考图" : "场景参考图"}：
-                {reference.display_name}
+                {reference.source.purpose === "identity"
+                  ? "角色参考图"
+                  : reference.source.purpose === "clothing"
+                    ? "服装参考图"
+                    : "场景参考图"}
+                ：{reference.display_name}
                 {reference.member_label && reference.member_label !== reference.display_name
                   ? ` · ${reference.member_label}`
                   : ""}
@@ -252,6 +256,9 @@ function FilmImageReferences({
               </li>
             ))}
           </ol>
+          {references.some((reference) => reference.source.purpose === "clothing") && (
+            <p>服装图会作为生成参考，实际造型仍需审片确认。</p>
+          )}
         </div>
       ))}
     </section>
@@ -441,6 +448,16 @@ export function CompleteFilmPlanCard({
               typeof savedTail.label === "string"
                 ? savedTail.label
                 : null;
+            const speaker = "dialogue_speaker" in facts ? facts.dialogue_speaker : null;
+            const speakerLabel =
+              speaker &&
+              typeof speaker === "object" &&
+              "display_name" in speaker &&
+              typeof speaker.display_name === "string" &&
+              "version_number" in speaker &&
+              typeof speaker.version_number === "number"
+                ? `${speaker.display_name}（角色版本 ${speaker.version_number}）`
+                : null;
             return (
               <Disclosure
                 key={generation.key}
@@ -456,10 +473,13 @@ export function CompleteFilmPlanCard({
                       </p>
                     ) : (
                       "draft_shot" in generation && (
-                        <p>
-                          第 {generation.draft_shot.scene_number} 场 · 第{" "}
-                          {generation.draft_shot.shot_number} 镜配音
-                        </p>
+                        <>
+                          <p>
+                            第 {generation.draft_shot.scene_number} 场 · 第{" "}
+                            {generation.draft_shot.shot_number} 镜配音
+                          </p>
+                          {speakerLabel && <p>说话人：{speakerLabel}</p>}
+                        </>
                       )
                     )}
                     <p>

@@ -213,14 +213,17 @@ async def parse_pdf_with_blocks(
         for index, (start, end) in enumerate(page_spans)
     )
     uses = [await to_thread.run_sync(pdf.pdftotext_use)]
-    if ocr.executable() is not None:
-        language = await to_thread.run_sync(ocr.selected_language)
+    language = await to_thread.run_sync(pdf.optional_ocr_language)
+    if language is not None:
         uses.append(await to_thread.run_sync(ocr.processor_use, language))
 
     def parse(span: BlockSpan, raster_budget: int) -> tuple[str, ParsedBlock]:
         part = pdf.parse_pdf_part(
             original, page_start=span.start, page_end=span.end, raster_budget=raster_budget,
         )
+        if part.processors != tuple(uses):
+            # A changing installation cannot publish under a different receipt identity.
+            raise SourceParseError("source_block_receipt_invalid")
         return source.content_hash, ParsedBlock(
             part.fragments, part.processors, {
                 "pages_with_text": part.pages_with_text,

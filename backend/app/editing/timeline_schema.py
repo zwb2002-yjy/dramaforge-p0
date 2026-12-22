@@ -85,6 +85,7 @@ class TimelineClip(BaseModel):
     # An explicitly selected project-private voice uses the existing local audio identity.
     audio_id: UUID | None = None
     audio_source: ClipSource | None = None
+    retain_source_audio: bool = Field(default=False, strict=True)
     # Server-written observation of the source at Save; never client-authoritative.
     selection_snapshot: dict[str, Any] | None = None
     audio_selection_snapshot: dict[str, Any] | None = None
@@ -720,6 +721,7 @@ async def _preserve_clip_edits(
                 raise _invalid("original shot is unavailable")
             need_voice = (
                 not clip.get("muted") and not clip.get("audio_id") and not clip.get("audio_source")
+                and clip.get("retain_source_audio") is not True
             )
             need_caption = (
                 clip.get("subtitle_enabled") is not False and clip.get("subtitle") is None
@@ -814,6 +816,14 @@ async def normalize_timeline_for_save(
     )
     stored: list[dict[str, Any]] = []
     for index, clip in enumerate(document.clips):
+        if clip.retain_source_audio and (
+            clip.source.kind != "asset_version" or clip.source.asset_version_reference_id is None
+            or clip.muted or clip.audio_id is not None or clip.audio_source is not None
+        ):
+            raise _invalid(
+                "只能为固定的项目视频选择原声，不能同时静音或另用配音。",
+                code="EDIT_SOURCE_AUDIO_CONFLICT", clip_index=index,
+            )
         payload = clip.model_dump(mode="json", exclude_unset=True)
         old = previous_by_clip.get(clip.id, {})
         for source, media_kind, field in (
@@ -833,6 +843,13 @@ async def normalize_timeline_for_save(
                 media_kind=media_kind,
                 previous=previous,
             )
+            if clip.retain_source_audio and (
+                verified is None or verified.artifact_type != "video"
+            ):
+                raise _invalid(
+                    "只有可用的已采用视频才能保留原声。",
+                    code="EDIT_SOURCE_AUDIO_CONFLICT", clip_index=index,
+                )
             old_source_field = "audio_source" if field == "audio_selection_snapshot" else "source"
             old_source = old.get(old_source_field)
             if (

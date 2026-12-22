@@ -1,12 +1,15 @@
-"""Workspace settings read generation facts through ordinary project RLS."""
+"""Workspace settings read PostgreSQL generation facts through application scope."""
 
 from uuid import uuid4
 
+import pytest
 from app.access.guard import current_access_scope, select_access_scope
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
+from app.production.application.provider_generation_facts import ProviderGenerationFacts
 from app.production.models import GraphVersion, ProductionGraph, definition_hash
 from app.providers.connection_service import ProviderConnectionService
 from app.providers.models import ProviderConnection
+from app.shared.errors import NotFoundError
 from pg_support import _alembic, _async_url, _create_database, _drop_database
 from pg_support import pytestmark as pytestmark
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -22,6 +25,7 @@ async def test_generation_projection_preserves_workspace_request_scope():
     try:
         async with async_sessionmaker(admin, expire_on_commit=False)() as db:
             project, binding, user = await _seed(db)
+            other_project, _, other_user = await _seed(db)
             service = ProviderConnectionService(db)
             connection = await db.get(ProviderConnection, binding.connection_id)
             revision = await service.current_connection_revision(connection=connection)
@@ -100,13 +104,37 @@ async def test_generation_projection_preserves_workspace_request_scope():
             await db.commit()
         async with async_sessionmaker(app, expire_on_commit=False)() as db:
             await select_access_scope(db, user_id=user.id, workspace_id=project.workspace_id)
+            access_scope = current_access_scope(db)
+            assert access_scope is not None and access_scope.project_id is None
             revision_id, ids = await ProviderConnectionService(db).generation_verified_bindings(
-                workspace_id=project.workspace_id, connection_id=connection.id
+                workspace_id=project.workspace_id,
+                connection_id=connection.id,
+                evidence_reader=ProviderGenerationFacts(db),
             )
             assert revision_id == revision.id and ids == {binding.id}
-            assert (
-                current_access_scope(db).project_id is None
+            assert current_access_scope(db) == access_scope
+            assert not db.new and not db.dirty and not db.deleted
+        async with async_sessionmaker(app, expire_on_commit=False)() as db:
+            await select_access_scope(
+                db, user_id=other_user.id, workspace_id=other_project.workspace_id
             )
+            other_scope = current_access_scope(db)
+            assert other_scope is not None and other_scope.project_id is None
+            service = ProviderConnectionService(db)
+            evidence_reader = ProviderGenerationFacts(db)
+            with pytest.raises(NotFoundError, match="workspace not found"):
+                await service.generation_verified_bindings(
+                    workspace_id=project.workspace_id,
+                    connection_id=connection.id,
+                    evidence_reader=evidence_reader,
+                )
+            with pytest.raises(NotFoundError, match="provider connection not found"):
+                await service.generation_verified_bindings(
+                    workspace_id=other_project.workspace_id,
+                    connection_id=connection.id,
+                    evidence_reader=evidence_reader,
+                )
+            assert current_access_scope(db) == other_scope
             assert not db.new and not db.dirty and not db.deleted
     finally:
         await app.dispose()

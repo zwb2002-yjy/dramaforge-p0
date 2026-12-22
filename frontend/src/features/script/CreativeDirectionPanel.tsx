@@ -58,12 +58,19 @@ import {
 import { useDeliveryGoal, useProjectDirectorThread } from "../director/deliveryGoalQueries";
 import { AgentProposalCard, DirectorAgentPanel } from "../director/DirectorAgentPanel";
 import { discussionTarget, questionTarget, sameTarget } from "../director/discussionTarget";
+import { ShotSpeakerChooser } from "../director/ShotSpeakerChooser";
+import {
+  SHOT_SPEAKER_REQUEST,
+  savedSpeakerChoices,
+  type SavedSpeakerChoice,
+} from "../director/savedDialogueSpeaker";
 import {
   DirectorMemoryNotes,
   DirectorMemoryOutcome,
   DirectorMemoryScope,
 } from "../director/DirectorMemory";
 import { DirectorQuestionChoices } from "../director/DirectorQuestionChoices";
+import { StoryCastProposalCard } from "../director/StoryCastProposalCard";
 import { DirectorTurnUsage, DirectorWorkTrace } from "../director/DirectorWorkTrace";
 import { useDirectorTurnStream } from "../director/useDirectorTurnStream";
 import { CitationLinks } from "../knowledge/SourceExcerptDrawer";
@@ -96,6 +103,7 @@ import {
   type DirectionComparison,
   type StoryDirectionOption,
 } from "./api";
+import { ResearchExcerptPreviewCard } from "../research/ResearchExcerptPreviewCard";
 import { StoryDirectionComparison, DirectionDiscussionSource } from "./StoryDirectionComparison";
 import {
   compareDirectionPrompt,
@@ -146,6 +154,14 @@ function readDeliveryDraft(key: string | null): GoalDeliveryRevision | null {
     )
       return null;
     return draft;
+  } catch {
+    return null;
+  }
+}
+
+function readGoalDraftId(key: string | null): string | null {
+  try {
+    return key ? sessionStorage.getItem(key) || null : null;
   } catch {
     return null;
   }
@@ -361,6 +377,7 @@ function ProjectDiscussion({
     selection && ("research_ref" in selection || "knowledge_ref" in selection) ? selection : null;
   const knowledge = discussion && "knowledge_ref" in discussion ? discussion : null;
   const research = discussion && "research_ref" in discussion ? discussion : null;
+  const excerptPreview = research?.excerptPreview;
   const subject = workspaceMatches ? selectedSubject : null;
   const scopedShot = subject?.context.selected_refs?.find((ref) => ref.kind === "shot")?.id;
   const media =
@@ -499,22 +516,57 @@ function ProjectDiscussion({
   useEffect(() => {
     if (goalFocus) setGoalsOpen(false);
   }, [goalFocus]);
-  const [goalDiscussion, setGoalDiscussion] = useState<{
-    projectId: string;
-    target: GoalDiscussion;
-  } | null>(null);
-  const selectedGoal = goalDiscussion?.projectId === projectId ? goalDiscussion.target : null;
-  const currentGoalRead = useDeliveryGoal(projectId, selectedGoal?.id, workspaceMatches);
-  const goalFinished = Boolean(
-    currentGoalRead.data &&
-    ["succeeded", "failed", "cancelled"].includes(currentGoalRead.data.status),
+  // Keep the user's explicit discussion target alongside the existing scoped draft.
+  // Only the opaque ID survives reload; the current server read grants no new authority.
+  const goalDraftKey = draftKey ? draftKey + ".goal-discussion" : null;
+  const restoredGoalId = useMemo(() => readGoalDraftId(goalDraftKey), [goalDraftKey]);
+  const [goalDraft, setGoalDraft] = useState<{ key: string | null; id: string | null } | null>(
+    null,
   );
-  const currentGoal = goalFinished || selectedReview ? null : selectedGoal;
-  const currentGoalReady =
-    currentGoalRead.data &&
-    currentGoalRead.data.id === currentGoal?.id &&
-    ["planning", "waiting", "running", "paused"].includes(currentGoalRead.data.status) &&
-    currentGoalRead.data.source_thread_id === threadId;
+  const selectedGoalId = !workspaceMatches
+    ? null
+    : goalDraft?.key === goalDraftKey
+      ? goalDraft.id
+      : restoredGoalId;
+  function selectGoalDiscussion(id: string | null) {
+    setGoalDraft({ key: goalDraftKey, id });
+    if (!goalDraftKey) return;
+    try {
+      if (id) sessionStorage.setItem(goalDraftKey, id);
+      else sessionStorage.removeItem(goalDraftKey);
+    } catch {
+      // An unavailable storage backend must not invalidate this live selection.
+    }
+  }
+  const goalIdForRead =
+    selectedGoalId && /^[a-z0-9_-]{1,128}$/i.test(selectedGoalId) ? selectedGoalId : null;
+  const currentGoalRead = useDeliveryGoal(projectId, goalIdForRead, workspaceMatches);
+  const currentGoalId = selectedReview ? null : selectedGoalId;
+  const currentGoal =
+    currentGoalRead.isSuccess &&
+    currentGoalRead.data?.id === currentGoalId &&
+    currentGoalRead.data.project_id === projectId &&
+    threadId &&
+    currentGoalRead.data.source_thread_id === threadId
+      ? currentGoalRead.data
+      : null;
+  const goalFinished = Boolean(
+    currentGoal && ["succeeded", "failed", "cancelled"].includes(currentGoal.status),
+  );
+  const goalReadPending = Boolean(
+    goalIdForRead &&
+    (currentGoalRead.isPending || currentGoalRead.isFetching || discovery.isPending),
+  );
+  const goalReadError = currentGoalRead.isError || discovery.isError;
+  const currentGoalReady = Boolean(
+    currentGoal &&
+    !goalReadPending &&
+    !goalReadError &&
+    (currentGoal.desired_state === "pause"
+      ? currentGoal.status === "paused"
+      : currentGoal.desired_state === "run" &&
+        ["planning", "waiting", "running"].includes(currentGoal.status)),
+  );
   const target =
     selectedReview && selectedReview.parts[0]
       ? {
@@ -527,7 +579,7 @@ function ProjectDiscussion({
           expected_versions: { [`shot:${selectedReview.shotId}`]: selectedReview.shotVersion },
         }
       : discussionTarget(subject, media);
-  const scopeKey = JSON.stringify([draftKey, target, currentGoal?.id, deliveredRevision?.base]);
+  const scopeKey = JSON.stringify([draftKey, target, currentGoalId, deliveredRevision?.base]);
   const [memoryChoice, setMemoryChoice] = useState<{
     key: string;
     scope: NonNullable<ConversationInput["memory_scope"]>;
@@ -741,7 +793,8 @@ function ProjectDiscussion({
     ? null
     : (observedTurn?.master_run_id ?? observed?.output_snapshot?.master_run_id);
   const visibleGoalId =
-    focusedGoal?.goalId ?? selectedGoal?.id ?? (typeof rawGoalId === "string" ? rawGoalId : null);
+    focusedGoal?.goalId ??
+    (selectedGoalId ? goalIdForRead : typeof rawGoalId === "string" ? rawGoalId : null);
   const shotProposalIds = Array.isArray(rawProposalIds)
     ? rawProposalIds.filter((id): id is string => typeof id === "string")
     : [];
@@ -758,7 +811,7 @@ function ProjectDiscussion({
       setError("无法核对这版成片所在的项目对话，请重新选择。");
       return;
     }
-    setGoalDiscussion(null);
+    selectGoalDiscussion(null);
     setDeliveredRevision(target);
     setGoalsOpen(false);
     setError(null);
@@ -766,14 +819,14 @@ function ProjectDiscussion({
   }
 
   function beginGoalDiscussion(target: GoalDiscussion, episodeNumber?: number) {
-    if (deliveredRevision && (awaitingReply || submitLock.current)) return;
+    if (!composerReady || (deliveredRevision && (awaitingReply || submitLock.current))) return;
     if (target.source_thread_id !== threadId) {
       setError("当前对话无法继续此目标，请刷新后重新选择。");
       return;
     }
     setDeliveredRevision(null);
     setDismissedGoalFocus(goalFocus ?? null);
-    setGoalDiscussion({ projectId, target });
+    selectGoalDiscussion(target.id);
     setGoalsOpen(false);
     setError(null);
     if (episodeNumber !== undefined) {
@@ -856,6 +909,8 @@ function ProjectDiscussion({
         if (original) setQuestion((current) => (current.trim() === original.trim() ? "" : current));
       } else if (state === "failed") {
         setError(agentTurnFailureMessage(receipt.data?.turn.stop_reason));
+      } else if (state === "stale" && receipt.data?.turn.stop_reason === "context_stale") {
+        setError(agentTurnFailureMessage("context_stale"));
       } else if (state === "stale" || state === "cancelled" || state === "rejected") {
         setError(
           state === "stale"
@@ -992,20 +1047,9 @@ function ProjectDiscussion({
         return;
       }
       if (input.memory_scope) setMemoryChoice(null);
-      if (accepted.master_run_id) {
+      if (input.intent === "create_goal" && accepted.master_run_id && !selectedGoalId) {
         setDismissedGoalFocus(goalFocus ?? null);
-        const goalId = accepted.master_run_id;
-        setGoalDiscussion((current) => ({
-          projectId,
-          target:
-            current?.projectId === projectId && current.target.id === goalId
-              ? current.target
-              : {
-                  id: goalId,
-                  source_thread_id: accepted.thread_id,
-                  goal: input.content,
-                },
-        }));
+        selectGoalDiscussion(accepted.master_run_id);
       }
       if (
         input.delivered_film_base &&
@@ -1070,15 +1114,6 @@ function ProjectDiscussion({
         ? send.data
         : null;
   const predecessorTurnId = acceptedPending?.turn_id ?? (awaitingReply ? observed?.id : null);
-  const canReviseGoal = Boolean(
-    !pendingAnswer &&
-    currentGoalReady &&
-    currentGoalRead.data &&
-    !currentGoalRead.isFetching &&
-    (currentGoalRead.data.current_plan_id
-      ? currentGoalRead.data.available_actions?.includes("replan")
-      : currentGoalRead.data.status === "planning" && currentGoalRead.data.desired_state === "run"),
-  );
   const turnSummary = pendingRequest
     ? receiptMismatch
       ? undefined
@@ -1087,6 +1122,19 @@ function ProjectDiscussion({
   const activeTurn = turnSummary ?? (pendingRequest ? null : observed);
   const activityTurnId =
     activeTurn && ("turn_id" in activeTurn ? activeTurn.turn_id : activeTurn.id);
+  const activeTurnGoalId = turnSummary?.master_run_id ?? acceptedPending?.master_run_id;
+  const goalTurnMismatch = Boolean(
+    currentGoalId && awaitingReply && activeTurnGoalId !== currentGoalId,
+  );
+  const canReviseGoal = Boolean(
+    !pendingAnswer &&
+    !goalTurnMismatch &&
+    currentGoalReady &&
+    currentGoal &&
+    (currentGoal.current_plan_id
+      ? currentGoal.available_actions?.includes("replan")
+      : currentGoal.status === "planning" && currentGoal.desired_state === "run"),
+  );
   const canInterject = Boolean(
     activityTurnId &&
     workspaceId &&
@@ -1094,9 +1142,10 @@ function ProjectDiscussion({
     workspaceMatches &&
     userId &&
     !submitting &&
+    (!currentGoalId || (currentGoalReady && !goalTurnMismatch)) &&
     (activeTurn?.status === "queued" || activeTurn?.status === "thinking"),
   );
-  const interjectionScope = `${userId}:${workspaceId}:${projectId}:${threadId}:${activityTurnId}`;
+  const interjectionScope = `${userId}:${workspaceId}:${projectId}:${threadId}:${activityTurnId}:${currentGoalId}`;
   const lastInterjection = useRef<{ scope: string; content: string; key: string } | null>(null);
   const interject = useMutation({
     retry: false,
@@ -1210,7 +1259,10 @@ function ProjectDiscussion({
   const hasSavedReply = messages.some(
     (item) => item.role === "assistant" && item.turn_id === streamTurnId,
   );
-  const nextStep = turnSummary?.next_step;
+  const observedStopReason = turnSummary?.stop_reason ?? observed?.wait_reason;
+  const staleContext =
+    (turnSummary?.status ?? observed?.status) === "stale" && observedStopReason === "context_stale";
+  const nextStep = staleContext ? null : turnSummary?.next_step;
   const visibleProposalIds = [
     ...new Set([
       ...shotProposalIds,
@@ -1220,7 +1272,7 @@ function ProjectDiscussion({
   ];
   const planReady = Boolean(
     turnSummary?.plan_id ||
-    currentGoalRead.data?.current_plan_id ||
+    currentGoal?.current_plan_id ||
     (visibleGoalId && visibleGoalId === readyPlanGoalId) ||
     visibleProposalIds.length,
   );
@@ -1432,6 +1484,89 @@ function ProjectDiscussion({
     send.mutate({ input: frozenAnswer, reuseKey: pendingRequest });
   }
 
+  const canChooseSpeaker = Boolean(
+    shotScope &&
+    shotScope.shot.id === scopedShot &&
+    !shotScope.dirty &&
+    !currentGoal &&
+    !deliveredRevision &&
+    !selection &&
+    !attached &&
+    !preparedTarget &&
+    !question.trim() &&
+    !awaitingReply &&
+    !send.isPending &&
+    !pendingRequest &&
+    !scopePending &&
+    composerReady,
+  );
+
+  function submitSpeakerChoice(choice: SavedSpeakerChoice) {
+    if (!canChooseSpeaker || !shotScope || submitLock.current) return;
+    if (
+      !savedSpeakerChoices(shotScope.shot).some(
+        (saved) => saved.assetId === choice.assetId && saved.versionId === choice.versionId,
+      )
+    )
+      return;
+    const selected = discussionTarget(subject);
+    const refs = selected.ui_context?.selected_refs ?? [];
+    if (
+      !refs.some((ref) => ref.kind === "shot" && ref.id === shotScope.shot.id) ||
+      selected.expected_versions?.[`shot:${shotScope.shot.id}`] !== shotScope.shot.version
+    )
+      return;
+    submitLock.current = true;
+    followLatest.current = true;
+    setModelSetup(false);
+    setError(null);
+    setQuestion(SHOT_SPEAKER_REQUEST);
+    send.mutate({
+      input: {
+        ...selected,
+        ui_context: {
+          ...selected.ui_context,
+          selected_refs: [
+            ...refs.filter((ref) => ref.kind !== "asset"),
+            { kind: "asset", id: choice.assetId },
+          ],
+        },
+        content: SHOT_SPEAKER_REQUEST,
+        intent: "conversation",
+        resume_policy: "manual",
+        ...userClock(),
+      },
+    });
+  }
+
+  function sameSpeakerTarget(frozen: ConversationInput) {
+    const selections = frozen.ui_context?.selected_refs?.filter((ref) => ref.kind === "asset");
+    const chosen = selections?.[0];
+    if (
+      frozen.content !== SHOT_SPEAKER_REQUEST ||
+      selections?.length !== 1 ||
+      !chosen ||
+      !shotScope ||
+      shotScope.shot.id !== scopedShot ||
+      shotScope.dirty ||
+      currentGoal ||
+      deliveredRevision ||
+      selection ||
+      attached ||
+      !savedSpeakerChoices(shotScope.shot).some((choice) => choice.assetId === chosen.id) ||
+      frozen.expected_versions?.[`shot:${shotScope.shot.id}`] !== shotScope.shot.version
+    )
+      return false;
+    return sameTarget(
+      discussionTarget(subject),
+      {
+        ...frozen.ui_context,
+        selected_refs: frozen.ui_context?.selected_refs?.filter((ref) => ref.kind !== "asset"),
+      },
+      frozen.expected_versions ?? {},
+    );
+  }
+
   function submitMessage(reuseKey?: string, continuing = false, action?: "revise_goal") {
     const text = question.trim();
     if (movedReference || ((preparedTarget || selectedReview) && (continuing || action))) return;
@@ -1452,7 +1587,9 @@ function ProjectDiscussion({
           return;
         if (
           !frozen.delivered_film_base &&
-          !sameTarget(target, frozen.ui_context, frozen.expected_versions ?? {})
+          !(frozen.content === SHOT_SPEAKER_REQUEST
+            ? sameSpeakerTarget(frozen)
+            : sameTarget(target, frozen.ui_context, frozen.expected_versions ?? {}))
         ) {
           setError("讨论对象或版本已变化，请先核对原请求回执。");
           return;
@@ -1494,11 +1631,15 @@ function ProjectDiscussion({
       setError("无法核对这版成片所在的项目对话，请重新选择。");
       return;
     }
+    if (excerptPreview && (action || delivery || continuing)) {
+      setError("原文选段只用于本轮独立研究，请直接发送问题。");
+      return;
+    }
     const intent =
-      action ??
+      (excerptPreview ? "conversation" : action) ??
       (delivery
         ? "create_goal"
-        : currentGoal
+        : currentGoalId
           ? "continue_goal"
           : continuing && !knowledge
             ? "create_goal"
@@ -1524,9 +1665,9 @@ function ProjectDiscussion({
           purpose: "discussion" as const,
         }),
       ...(intent === "revise_goal" &&
-        currentGoalRead.data && {
-          master_run_id: currentGoalRead.data.id,
-          expected_run_revision: currentGoalRead.data.revision,
+        currentGoal && {
+          master_run_id: currentGoal.id,
+          expected_run_revision: currentGoal.revision,
           ...(predecessorTurnId && { predecessor_turn_id: predecessorTurnId }),
         }),
       ...(research && { research_ref: research.research_ref }),
@@ -1545,6 +1686,7 @@ function ProjectDiscussion({
       }),
       ...(!delivery && target),
       ...(intent === "conversation" &&
+        !excerptPreview &&
         memoryScope &&
         !selectedReview && { memory_scope: memoryScope }),
     };
@@ -2039,7 +2181,7 @@ function ProjectDiscussion({
                       查看本条讨论的画面
                     </ActionLink>
                   ))}
-              {item.role === "assistant" && !item.frame_review && (
+              {item.role === "assistant" && !item.frame_review && !item.research_ref?.excerpts && (
                 <>
                   <DirectionReplyActions
                     text={item.content}
@@ -2133,10 +2275,22 @@ function ProjectDiscussion({
         {discussion && (
           <article
             className="studio-context-card"
-            aria-label={knowledge ? "将随消息发送的知识正文" : "将随消息发送的研究正文"}
+            aria-label={
+              excerptPreview
+                ? "将随消息发送的原文"
+                : knowledge
+                  ? "将随消息发送的知识正文"
+                  : "将随消息发送的研究正文"
+            }
           >
             <strong>{discussion.label}</strong>
-            <ContentFields value={discussion.body} />
+            {excerptPreview ? (
+              <Disclosure title="核对原文和接收方" compact lazy>
+                <ResearchExcerptPreviewCard preview={excerptPreview} />
+              </Disclosure>
+            ) : (
+              <ContentFields value={discussion.body} />
+            )}
             <Button tone="ghost" onClick={() => studio?.showAttachment(null)}>
               {knowledge ? "移除知识附件" : "移除研究附件"}
             </Button>
@@ -2189,11 +2343,10 @@ function ProjectDiscussion({
           </article>
         )}
         {!compactMediaContext && currentMediaCard}
-        {!pendingRequest && !error && observed?.status === "failed" && !indeterminate && (
-          <p role="alert">
-            {agentTurnFailureMessage(turnSummary?.stop_reason ?? observed.wait_reason)}
-          </p>
-        )}
+        {!pendingRequest &&
+          !error &&
+          (observed?.status === "failed" || staleContext) &&
+          !indeterminate && <p role="alert">{agentTurnFailureMessage(observedStopReason)}</p>}
         {indeterminate && (
           <section className="studio-context-card director-action-card" aria-label="请求结果待核对">
             <p role="status">
@@ -2301,7 +2454,7 @@ function ProjectDiscussion({
                 canPrepare={Boolean(
                   composerReady &&
                   !question.trim() &&
-                  !currentGoal &&
+                  !currentGoalId &&
                   !deliveredRevision &&
                   !awaitingReply &&
                   !send.isPending &&
@@ -2344,6 +2497,17 @@ function ProjectDiscussion({
                       : "正在等待导演回复…"}
           </p>
         )}
+        {!scopedShot &&
+          threadId &&
+          visibleProposalIds.map((proposalId) => (
+            <StoryCastProposalCard
+              key={`story-cast:${proposalId}`}
+              projectId={projectId}
+              threadId={threadId}
+              proposalId={proposalId}
+              onContinue={() => fillPrompt("根据已确认的人物和故事，继续制定完整制作方案。")}
+            />
+          ))}
         {shotScope &&
           shotScope.shot.id === scopedShot &&
           threadId &&
@@ -2432,23 +2596,48 @@ function ProjectDiscussion({
               当前讨论 · {subject.label}
             </p>
           )}
-          {currentGoal && (
+          {currentGoalId && (
             <div className="df-section-actions">
-              <span>继续讨论 · {currentGoalRead.data?.goal ?? currentGoal.goal}</span>
-              {currentGoalRead.isFetching && <span role="status">正在读取目标状态…</span>}
-              {currentGoalRead.isError && (
-                <Button type="button" onClick={() => void currentGoalRead.refetch()}>
+              <span>{currentGoal ? "继续讨论 · " + currentGoal.goal : "上次选择的制作目标"}</span>
+              <span role="status">
+                {goalReadError
+                  ? "暂时无法读取原目标，草稿已保留。"
+                  : goalReadPending
+                    ? "正在核对原目标，草稿已保留。"
+                    : !currentGoal
+                      ? "无法核对原目标所在的项目对话，草稿已保留。"
+                      : goalFinished
+                        ? "这项制作目标已结束。草稿已保留，退出目标讨论后可以继续。"
+                        : !currentGoalReady
+                          ? "此目标当前无法续聊，草稿已保留。"
+                          : goalTurnMismatch
+                            ? "导演正在处理另一轮消息，结束后可继续发送这份目标草稿。"
+                            : currentGoal.status === "paused"
+                              ? "制作已暂停，继续讨论不会恢复执行。"
+                              : null}
+              </span>
+              {goalReadError && (
+                <Button
+                  type="button"
+                  onClick={() => {
+                    if (goalIdForRead) void currentGoalRead.refetch();
+                    if (!threadId) void discovery.refetch();
+                  }}
+                >
                   重新读取目标
                 </Button>
               )}
-              {currentGoalRead.data && !currentGoalReady && <span>此目标当前无法续聊。</span>}
-              {currentGoalRead.data?.status === "paused" && (
-                <span>制作已暂停，继续讨论不会恢复执行。</span>
-              )}
-              <Button onClick={() => setGoalDiscussion(null)}>退出目标讨论</Button>
+              <Button
+                onClick={() => {
+                  selectGoalDiscussion(null);
+                  setError(null);
+                  composerInput.current?.focus();
+                }}
+              >
+                退出目标讨论
+              </Button>
             </div>
           )}
-          {goalFinished && <p role="status">这项持续目标已结束，可以继续项目对话。</p>}
           {deliveredRevision && (
             <div className="df-section-actions" aria-label="已交付修改依据" role="group">
               <span>
@@ -2469,9 +2658,10 @@ function ProjectDiscussion({
               创作参考的讨论对象或附件已变化。请返回原对象并移除新附件，或清空草稿后重新起草。
             </p>
           )}
-          {!currentGoal &&
+          {!currentGoalId &&
             !deliveredRevision &&
             !selectedReview &&
+            !excerptPreview &&
             !preparedTarget &&
             composerReady && (
               <DirectorMemoryScope
@@ -2490,8 +2680,9 @@ function ProjectDiscussion({
           {composer?.setActionHost && (
             <div ref={composer.setActionHost} className="df-section-actions" />
           )}
-          {(!knowledge || deliveredRevision) &&
-            !currentGoal &&
+          {!excerptPreview &&
+            (!knowledge || deliveredRevision) &&
+            !currentGoalId &&
             !selectedReview &&
             !preparedTarget && (
               <Button
@@ -2513,7 +2704,7 @@ function ProjectDiscussion({
                     : "制定完整制作方案"}
               </Button>
             )}
-          {canInterject && !selectedReview && !preparedTarget && (
+          {canInterject && !excerptPreview && !selectedReview && !preparedTarget && (
             <Button
               disabled={
                 !question.trim() ||
@@ -2536,17 +2727,23 @@ function ProjectDiscussion({
               </Button>
             )}
           {stopTurn.isError && <p role="alert">{stopTurn.error.message}</p>}
-          {canReviseGoal && !preparedTarget && (
+          {canReviseGoal && !excerptPreview && !preparedTarget && (
             <Button
               disabled={!question.trim() || send.isPending || shotDirty || scopePending}
               onClick={() => submitMessage(undefined, false, "revise_goal")}
             >
-              {currentGoalRead.data?.current_plan_id
-                ? "按这条要求调整制作方案"
-                : "按这条要求继续制定方案"}
+              {currentGoal?.current_plan_id ? "按这条要求调整制作方案" : "按这条要求继续制定方案"}
             </Button>
           )}
         </div>
+        {composerReady && shotScope && shotScope.shot.id === scopedShot && !currentGoal && (
+          <ShotSpeakerChooser
+            projectId={projectId}
+            shot={shotScope.shot}
+            disabled={!canChooseSpeaker}
+            onChoose={submitSpeakerChoice}
+          />
+        )}
         {composerReady && (
           <div className="studio-chat-shortcuts" role="group" aria-label="快捷创作建议">
             {(preview ? MEDIA_PROMPTS : STORY_PROMPTS).map(({ label, text }) => (
@@ -2604,7 +2801,7 @@ function ProjectDiscussion({
               shotDirty ||
               scopePending ||
               movedReference ||
-              (currentGoal != null && !currentGoalReady) ||
+              (currentGoalId != null && !currentGoalReady) ||
               awaitingReply
             }
           >

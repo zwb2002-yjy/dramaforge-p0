@@ -14,8 +14,8 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from app.config import Settings
-from app.providers.contracts.text import TextContextContract
 from app.shared.errors import AppError, ValidationAppError
+from app.shared.text_binding import TextContextContract
 
 
 def is_managed_alias(value: str) -> bool:

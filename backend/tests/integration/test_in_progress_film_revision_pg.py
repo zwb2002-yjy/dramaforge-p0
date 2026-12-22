@@ -18,7 +18,8 @@ import httpx
 import pytest
 from app.access.models import Project, User, Workspace
 from app.access.work_scopes import list_pending_business_flow_scopes
-from app.assets.models import Episode, Scene, ScriptDocument, Shot
+from app.assets.models import AssetVersionReference, Episode, Scene, ScriptDocument, Shot
+from app.assets.source_use import SourceUseService
 from app.config import clear_settings_cache, get_settings
 from app.contracts.delivered_film import DeliveredEpisodeEvidence
 from app.delivery.models import Export
@@ -38,6 +39,7 @@ from app.execution import media_io
 from app.execution.models import Artifact, GraphNode, NodeRun, ProviderOperation
 from app.execution.runtime_invariants import evaluate_required_dependencies
 from app.production import timeline_renderer
+from app.production.application.facts import ProductionFacts
 from app.production.series_delivery import read_original_film_delivery
 from app.providers import agnes, connection_service
 from app.providers.availability_models import ProviderModelAvailability
@@ -626,6 +628,10 @@ async def revision_world(
         pytest.fail("in-progress revision requires the isolated quality Redis", pytrace=False)
     monkeypatch.setenv("REDIS_URL", "redis://redis-quality:6379/14")
     clear_settings_cache()
+    scenario = getattr(request, "param", "completed")
+    reuse_existing = scenario == "reuse_existing"
+    generated_number = 2 if reuse_existing else 1
+    static_number = 3 - generated_number
     original = http_agent
     created = await original.client.post(
         "/api/v1/projects",
@@ -659,6 +665,16 @@ async def revision_world(
         actor, project = await _agent_scope(agent, db)
         project.allow_external_cloud = True
         licensed = await _licensed_still(db, actor, project, store)
+        if reuse_existing:
+            reference = await db.get(
+                AssetVersionReference, UUID(licensed["asset_version_reference_id"]),
+            )
+            assert reference is not None
+            await SourceUseService(db, actor=actor, project=project).declare(
+                artifact_id=reference.artifact_id, request_key="reuse-existing-synthetic-still",
+                allowed_uses=["creation", "export", "external_processing"],
+                statement="隔离合成素材允许给替身文本服务读取素材身份",
+            )
         await db.commit()
     source, _, ref = await _seed_research(
         agent, store, key="bridge-revision-source", result_text="石桥护栏保存着匠人的旧纹样。"
@@ -685,7 +701,7 @@ async def revision_world(
             output,
         )
         videos.append(output.read_bytes())
-    media = MediaTransport(agent, _png(), videos, getattr(request, "param", "completed"))
+    media = MediaTransport(agent, _png(), videos, "completed" if reuse_existing else scenario)
     previous_runtime = agnes.AgnesRuntime.__init__
     previous_download = media_io._download_provider_media
 
@@ -702,11 +718,13 @@ async def revision_world(
 
     thread = await _open_thread(agent, project_scope=True)
     story_a = (
-        "# Episode 1 — 石桥\n从旧石桥的入口讲起。\n## Scene 1 — 石桥入口 / day\n"
+        f"# Episode {generated_number} — 石桥\n从旧石桥的入口讲起。\n"
+        "## Scene 1 — 石桥入口 / day\n"
         f"### Shot 1 — wide\nVisual: {ORIGINAL_PROMPT}\nDialogue: 这是一座古老的石桥。\nDuration: 5"
     )
     story_b = (
-        "# Episode 2 — 纸灯\n介绍另一盏许可的纸灯。\n## Scene 1 — 灯台 / day\n"
+        f"# Episode {static_number} — 纸灯\n介绍另一盏许可的纸灯。\n"
+        "## Scene 1 — 灯台 / day\n"
         "### Shot 1 — wide\nVisual: 灯台保持安静。\nDuration: 3"
     )
     slot = {"scene_number": 1, "shot_number": 1}
@@ -715,7 +733,7 @@ async def revision_world(
         "title": "双集石桥",
         "episodes": [
             {
-                "episode_number": 1,
+                "episode_number": generated_number,
                 "title": "石桥",
                 "story_markdown": story_a,
                 "clips": [
@@ -754,13 +772,15 @@ async def revision_world(
                 ],
             },
             {
-                "episode_number": 2,
+                "episode_number": static_number,
                 "title": "纸灯",
                 "story_markdown": story_b,
                 "clips": [{"source": licensed, "duration_seconds": 3, "subtitle": STATIC_CAPTION}],
             },
         ],
     }
+
+    film["episodes"].sort(key=lambda episode: episode["episode_number"])
 
     async def ask_original(request):
         assert "石桥护栏保存着匠人的旧纹样。" in str(json.loads(request.content)["messages"])
@@ -798,13 +818,15 @@ async def revision_world(
         ], applied.text
 
         async def initial_ready(steps):
-            if not _receipt(steps, film_episode_key(2), "deliver"):
+            if not _receipt(steps, film_episode_key(static_number), "deliver"):
                 return False
-            adopted = _receipt(steps, film_media_key(1, "frame"), "adopt_media")
+            adopted = _receipt(steps, film_media_key(generated_number, "frame"), "adopt_media")
             if not adopted:
                 return False
             if media.original_outcome == "completed":
-                return _receipt(steps, film_media_key(1, "video"), "adopt_media") is not None
+                return _receipt(
+                    steps, film_media_key(generated_number, "video"), "adopt_media",
+                ) is not None
             state = await _state(world)
             video = next((op for op in state["media"] if op[2] == "video.generate"), None)
             return video is not None and video[3] in (
@@ -818,9 +840,9 @@ async def revision_world(
             world.original_plan["id"],
             {
                 STORY_FLOW_KEY,
-                film_media_key(1, "frame"),
-                film_media_key(1, "video"),
-                film_episode_key(2),
+                film_media_key(generated_number, "frame"),
+                film_media_key(generated_number, "video"),
+                film_episode_key(static_number),
             },
             initial_ready,
         )
@@ -1212,6 +1234,157 @@ async def test_in_progress_revision_updates_one_episode_and_preserves_another(
         )
 
 
+@pytest.mark.parametrize("revision_world", ["reuse_existing"], indirect=True)
+async def test_director_reuses_fixed_visual_in_second_episode_without_new_generation(
+    revision_world, http_agent, tmp_path,
+):
+    world = revision_world
+    old = world.original_plan
+    prior_steps = await _steps(world, old["id"])
+    first_delivery = _receipt(prior_steps, film_episode_key(1), "deliver")
+    frame = _receipt(prior_steps, film_media_key(2, "frame"), "adopt_media")
+    video = _receipt(prior_steps, film_media_key(2, "video"), "adopt_media")
+    assert first_delivery and frame and video
+    first_files = await _export_files(
+        world, first_delivery, tmp_path, "first-before", STATIC_CAPTION,
+    )
+    before = await _state(world)
+    assert len(before["media"]) == 2 and not before["episodes"][2]["exports"]
+
+    async with http_agent.factory() as db:
+        actor, other = await _agent_scope(http_agent, db)
+        assert other.id != world.agent.project_id
+        foreign = await _licensed_still(
+            db, actor, other, minio_store.MinioObjectStore(get_settings()),
+        )
+        await db.commit()
+    original_first, original_second = old["complete_film"]["episodes"]
+    existing = {
+        key: value for key, value in original_first["clips"][0]["source"].items()
+        if value is not None
+    }
+    assert existing["kind"] == "asset_version" and existing != foreign
+    await _command(world, "pause")
+
+    async def propose(key, source_override=None):
+        goal = await _goal(world)
+        assert goal["status"] == "paused" and goal["current_plan_id"] == old["id"]
+        base = {
+            "kind": "accepted", "plan_id": old["id"], "plan_revision": old["revision"],
+            "plan_hash": old["plan_hash"], "run_revision": goal["revision"],
+        }
+        reads = [
+            ("project_film_plan_section_get", {
+                "base": base, "section": "clips", "episode_number": 2, "clip_ordinal": 0,
+            }, "original-second-clip"),
+            ("film_materials_list", {}, "existing-materials"),
+        ]
+        evidence, rejected = [], []
+
+        async def reply(request):
+            last = json.loads(request.content)["messages"][-1]
+            if last["role"] == "tool":
+                receipt = json.loads(last["content"])
+                if not receipt["ok"]:
+                    assert len(evidence) == 2, receipt
+                    rejected.append(receipt["error"]["code"])
+                    return _chat_text(request, "当前项目不能使用这项素材，原计划仍保留。")
+                evidence.append(receipt["data"])
+            if len(evidence) < len(reads):
+                return _tool_reply(request, *reads[len(evidence)])
+            [item] = evidence[0]["items"]
+            assert evidence[0]["next_cursor"] is None
+            [member] = [m for m in evidence[1]["items"] if m["source"] == existing]
+            assert not any(m["source"] == foreign for m in evidence[1]["items"])
+            clip = json.loads(item["fragment"])
+            assert clip["source"] == {"kind": "generated_media", "generation_key": "video"}
+            clip["source"] = member["source"] if source_override is None else source_override
+            return _tool_reply(request, "project_delivery_plan_propose", {
+                "max_provider_calls": 0, "revision": {"base": base, "changes": [{
+                    "kind": "replace_clip", "episode_number": 2, "clip_ordinal": 0,
+                    "expected_hash": item["item_hash"], "clip": clip,
+                }]},
+            }, "reuse-second-visual")
+
+        world.agent.chat.handle = reply
+        accepted = await _accept(world.agent, world.thread, {
+            "intent": "revise_goal", "master_run_id": str(world.original_goal),
+            "expected_run_revision": goal["revision"], "request_key": key,
+            "content": "只把第二集画面换成已经采用的静图，保留原字幕和第一集，不新增生成。",
+        })
+        turn = (await _settle(world.agent, world.thread, accepted))["turn"]
+        assert len(evidence) == 2, await _turn_failure(world.agent, turn)
+        return turn, rejected
+
+    rejected, errors = await propose("reuse-foreign-negative", source_override=foreign)
+    assert rejected["plan_id"] is None and not rejected["proposal_ids"], rejected
+    assert errors == ["PROPOSAL_PRECONDITION_FAILED"]
+    assert any(
+        cause["code"] == "EDIT_SOURCE_NOT_ADOPTED"
+        for failure in world.agent.captured_failures for cause in failure["causes"]
+    )
+    assert await _state(world) == before
+
+    proposed, errors = await propose("reuse-licensed-existing")
+    assert not errors and proposed["status"] == "completed" and proposed["plan_id"], (
+        await _turn_failure(world.agent, proposed)
+    )
+    plan = await _plan(world, proposed["plan_id"])
+    assert plan["decision_status"] == "pending" and await _flows(world, plan["id"]) == {}
+    assert (await _goal(world))["current_plan_id"] == old["id"]
+    revision = plan["film_revision"]
+    assert revision["preserved_episode_numbers"] == [1]
+    assert revision["provider_calls"] == {
+        "before_total": 2, "after_total": 2, "before_new": 2, "after_new": 0,
+    }
+    [change] = revision["changes"]
+    assert change["clip_impact"]["removed_generation_keys"] == ["frame", "video"]
+    first, second = plan["complete_film"]["episodes"]
+    assert second["generations"] == []
+    assert first["clips"] == original_first["clips"]
+    [clip] = second["clips"]
+    original_clip = original_second["clips"][0]
+    assert {key: value for key, value in clip["source"].items() if value is not None} == existing
+    assert {key: value for key, value in clip.items() if key != "source"} == {
+        key: value for key, value in original_clip.items() if key != "source"
+    }
+    assert await _state(world) == before
+
+    applied = await _apply(world, plan, continue_after_apply=True)
+    assert applied.status_code == 200 and applied.json()["accepted"] == [plan["decision_ref"]], (
+        applied.text
+    )
+    assert (await _goal(world))["current_plan_id"] == plan["id"]
+    flows = await _flows(world, plan["id"])
+    assert not {film_media_key(2, "frame"), film_media_key(2, "video")} & flows.keys()
+    async def complete(steps):
+        return all(_receipt(steps, film_episode_key(n), "deliver") for n in (1, 2))
+
+    finished = await _drain(world, plan["id"], set(flows), complete)
+    retained = _receipt(finished, film_episode_key(1), "deliver")
+    assert retained is not None
+    assert (
+        await _export_files(world, retained, tmp_path, "first-after", STATIC_CAPTION) == first_files
+    )
+    delivery = _receipt(finished, film_episode_key(2), "deliver")
+    assert delivery is not None
+    await _export_files(world, delivery, tmp_path, "second-with-saved-visual", clip["subtitle"])
+    final = await _state(world)
+    assert final["episodes"][1] == before["episodes"][1]
+    assert final["episodes"][2]["shots"] == before["episodes"][2]["shots"]
+    assert final["media"] == before["media"]
+    [(_, _, timeline)] = final["episodes"][2]["edits"]
+    [saved_clip] = timeline["clips"]
+    assert {key: value for key, value in saved_clip["source"].items()
+            if value is not None} == existing
+    assert saved_clip["subtitle"] == clip["subtitle"]
+    original = await _steps(world, old["id"])
+    assert _receipt(original, film_media_key(2, "frame"), "adopt_media") == frame
+    assert _receipt(original, film_media_key(2, "video"), "adopt_media") == video
+    assert [call["kind"] for call in world.media.media_calls] == ["image", "video"]
+    assert not world.agent.chat.fixture_errors
+
+
 async def test_delivered_series_new_goal_changes_only_second_caption(revision_world, tmp_path):
     world = revision_world
     original = world.original_plan
@@ -1336,6 +1509,8 @@ async def test_delivered_series_new_goal_changes_only_second_caption(revision_wo
     assert retained["mp4_content_hash"] == first["mp4_content_hash"]
     assert retained["srt_content_hash"] == first["srt_content_hash"]
     assert changed["changes"]["editing"] == "replace" and changed["changes"]["story"] == "retain"
+    edit_fields = ("episode_id", "edit_session_id", "timeline_version", "timeline_hash")
+    assert changed["changes"]["prior_edit"] == {key: second[key] for key in edit_fields}
     assert changed["clips"][0]["subtitle"] == caption
     assert changed["source_facts"] == original["complete_film"]["episodes"][1]["source_facts"]
     assert await _state(world) == before
@@ -1355,7 +1530,10 @@ async def test_delivered_series_new_goal_changes_only_second_caption(revision_wo
 
     revised = await _drain(successor, pending["id"], set(flows), second_delivered)
     assert (await _goal(successor))["status"] == "succeeded"
+    saved = _receipt(revised, film_episode_key(2), "save_edit")
     current = _receipt(revised, film_episode_key(2), "deliver")
+    assert saved is not None and current is not None
+    assert saved == {key: current[key] for key in edit_fields}  # New receipt, not retained.
     assert current["episode_id"] == second["episode_id"]
     assert current["edit_session_id"] == second["edit_session_id"]
     assert current["timeline_version"] == second["timeline_version"] + 1
@@ -1443,6 +1621,41 @@ async def test_in_progress_revision_keeps_unknown_provider_slot_without_another_
     before = await _state(world)
     original_video = next(item for item in before["media"] if item[2] == "video.generate")
     assert original_video[3] == "unknown_submission" and original_video[4] is None
+    flow_key = film_media_key(1, "video")
+    flow_id = (await _flows(world, world.original_plan["id"]))[flow_key]
+    await director.execute_business_flow({}, str(flow_id))
+
+    async def ask_why_waiting(request):
+        body = json.loads(request.content)
+        assert "project_delivery_plan_propose" not in {
+            item["function"]["name"] for item in body["tools"]
+        }
+        if body["messages"][-1]["role"] != "tool":
+            return _chat_tool(
+                request, "goal_execution_get", {"master_run_id": str(world.original_goal)},
+            )
+        receipt = json.loads(body["messages"][-1]["content"])
+        assert receipt["ok"], receipt
+        active = next(item for item in receipt["data"]["items"] if "current_blocker" in item)
+        assert active["plan_id"] == world.original_plan["id"]
+        assert active["episode_number"] == 1 and active["generation_key"] == "video"
+        blocker = active["current_blocker"]
+        assert blocker["next_step"] == "check_original_submission_do_not_resubmit"
+        assert blocker["original_node_run_id"] == str(original_video[1])
+        return _chat_text(
+            request, "Episode 1 is waiting for verification of the original video task.",
+        )
+
+    world.agent.chat.handle = ask_why_waiting
+    accepted = await _accept(world.agent, world.thread, {
+        "content": "Why is the current video waiting?", "request_key": "read-original-unknown",
+        "intent": "continue_goal", "purpose": "discussion",
+        "master_run_id": str(world.original_goal),
+    })
+    inspected = (await _settle(world.agent, world.thread, accepted))["turn"]
+    assert inspected["status"] == "completed", await _turn_failure(world.agent, inspected)
+    assert inspected["plan_id"] is None and inspected["proposal_ids"] == []
+    assert [item["kind"] for item in world.media.media_calls] == ["image", "video"]
     async with world.agent.factory() as db:
         await _agent_scope(world.agent, db)
         node = await db.get(NodeRun, original_video[1])
@@ -1550,7 +1763,9 @@ async def test_download_recovery_wakes_original_film_without_another_create(
         inbox_id = await receive_production_event(db, project_id=world.agent.project_id,
                                                   event_id=event_id)
         await db.commit()
-    assert await process_director_wakeup(world.agent.factory, inbox_id=inbox_id)
+    assert await process_director_wakeup(
+        world.agent.factory, inbox_id=inbox_id, production_read_factory=ProductionFacts,
+    )
     async with world.agent.factory() as db:
         ready = await list_pending_business_flow_scopes(db, limit=50)
         assert flow_id in {identity for identity, _ in ready}

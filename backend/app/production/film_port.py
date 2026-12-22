@@ -22,6 +22,7 @@ from app.contracts.egress_preview import EgressPreview
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_commands import ExecutionBody, ExecutionPlanBody
 from app.contracts.production_film import (
+    CompleteFilmDialogueSpeaker,
     CompleteFilmDraftExecution,
     CompleteFilmDraftGeneration,
     CompleteFilmDraftVoiceExecution,
@@ -172,6 +173,7 @@ async def _freeze_draft_generation(
     actor_id: UUID,
     generation: CompleteFilmDraftGeneration,
     known_shot_id: UUID | None,
+    require_create_qualification: bool = False,
 ) -> CompleteFilmGenerationFacts:
     from app.production.media_egress import media_egress_preview
     from app.production.workbench_execution import (
@@ -228,6 +230,10 @@ async def _freeze_draft_generation(
     )
     if model.status == "RESOLVED":
         model = await freeze_workbench_model_revision(session, project=project, model=model)
+    if require_create_qualification:
+        from app.providers.create_admission import require_resolved_create_qualification
+
+        await require_resolved_create_qualification(session, model)
     entry = (
         await session.get(ModelCatalogEntry, model.catalog_entry_id)
         if model.catalog_entry_id
@@ -956,6 +962,7 @@ class FilmProduction:
         actor_id: UUID,
         generation: CompleteFilmGenerationInput,
         known_shot_id: UUID | None,
+        require_create_qualification: bool = False,
     ) -> CompleteFilmGenerationFacts:
         project = await self._project(project_id)
         from app.contracts.production_film import CompleteFilmDraftVoiceExecution
@@ -974,6 +981,7 @@ class FilmProduction:
                 actor_id=actor_id,
                 generation=generation,
                 known_shot_id=known_shot_id,
+                require_create_qualification=require_create_qualification,
             )
         if isinstance(generation, CompleteFilmNarrationGeneration):
             raise ValidationAppError("独立旁白必须有明确段落和成片区间。")
@@ -1053,6 +1061,15 @@ class FilmProduction:
             raise _first_frame_unavailable()
         await require_film_first_frame(
             self._session, scope=proof.execution, shot_id=shot_id, receipt=receipt,
+        )
+
+    async def describe_dialogue_speakers(
+        self, *, project_id: UUID, version_ids: set[UUID],
+    ) -> dict[UUID, CompleteFilmDialogueSpeaker]:
+        from app.production.film_voice import read_dialogue_speakers
+
+        return await read_dialogue_speakers(
+            self._session, project_id=project_id, version_ids=version_ids,
         )
 
     async def describe_private_source(

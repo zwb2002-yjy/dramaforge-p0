@@ -288,11 +288,25 @@ async def test_project_cards_only_show_current_formal_media_in_their_project(ses
         workspace_id=project.workspace_id, actor=actor, name="另一个作品", aspect_ratio="9:16",
         work_type="single_comic",
     )
+    tied = await ProjectService(session).create_project(
+        workspace_id=project.workspace_id, actor=actor, name="同一时间创作", aspect_ratio="9:16",
+        work_type="single_comic",
+    )
+    deleted = await ProjectService(session).create_project(
+        workspace_id=project.workspace_id, actor=actor, name="已移除的作品", aspect_ratio="9:16",
+        work_type="single_comic",
+    )
+    project.created_at = datetime(2026, 1, 1, tzinfo=UTC)
+    other.created_at = tied.created_at = datetime(2026, 1, 2, tzinfo=UTC)
+    deleted.deleted_at = deleted.created_at = datetime(2026, 1, 3, tzinfo=UTC)
     episode = Episode(project_id=project.id, episode_number=1, title="开场")
     session.add(episode)
     await session.flush()
     scene = Scene(episode_id=episode.id, scene_number=1, location_name="街道", time_of_day="day")
-    session.add(scene)
+    next_scene = Scene(
+        episode_id=episode.id, scene_number=2, location_name="桥", time_of_day="day",
+    )
+    session.add_all([scene, next_scene])
     await session.flush()
 
     def artifact(project_id, kind, media_type):
@@ -307,8 +321,14 @@ async def test_project_cards_only_show_current_formal_media_in_their_project(ses
     removed = artifact(project.id, "image", "image/png")
     removed.deleted_at = datetime.now(UTC)
     foreign = artifact(other.id, "image", "image/png")
+    foreign_video = artifact(other.id, "video", "video/mp4")
     candidate = artifact(project.id, "image", "image/png")
-    session.add_all([frame, video, removed, foreign, candidate])
+    fallback = artifact(project.id, "image", "image/webp")
+    missing_video = artifact(project.id, "video", "video/mp4")
+    missing_video.storage_state = "missing"
+    session.add_all([
+        frame, video, removed, foreign, foreign_video, candidate, fallback, missing_video,
+    ])
     await session.flush()
     session.add_all([
         Shot(
@@ -316,25 +336,40 @@ async def test_project_cards_only_show_current_formal_media_in_their_project(ses
             formal_keyframe_artifact_id=cover, formal_video_artifact_id=clip,
         )
         for i, (cover, clip) in enumerate(
-            [(removed.id, None), (foreign.id, None), (frame.id, video.id), (None, None)], start=1,
+            [
+                (removed.id, missing_video.id),
+                (foreign.id, foreign_video.id),
+                (frame.id, video.id),
+                (None, candidate.id),
+            ],
+            start=1,
         )
     ])
+    session.add(Shot(
+        project_id=project.id, scene_id=next_scene.id, shot_number=1,
+        visual_description="后一个场景的镜头编号虽小但顺序靠后",
+        formal_keyframe_artifact_id=fallback.id,
+    ))
     await session.flush()
 
     async def cards():
         items = await list_workspace_projects(project.workspace_id, actor, session)
+        assert [card.id for card in items] == [*sorted((other.id, tied.id)), project.id]
         return {card.id: card for card in items}
 
     initial = await cards()
     assert initial[project.id].cover_artifact_id == frame.id
-    assert (initial[project.id].shot_count, initial[project.id].formal_video_count) == (4, 1)
+    assert (initial[project.id].shot_count, initial[project.id].formal_video_count) == (5, 1)
     assert initial[other.id].cover_artifact_id is None
     assert (initial[other.id].shot_count, initial[other.id].formal_video_count) == (0, 0)
     frame.deleted_at = video.deleted_at = datetime.now(UTC)
     await session.flush()
     after = (await cards())[project.id]
-    assert after.cover_artifact_id is None
-    assert (after.shot_count, after.formal_video_count) == (4, 0)
+    assert after.cover_artifact_id == fallback.id
+    assert (after.shot_count, after.formal_video_count) == (5, 0)
+    fallback.storage_state = "missing"
+    await session.flush()
+    assert (await cards())[project.id].cover_artifact_id is None
 
 
 async def test_project_change_notice_is_typed_and_contains_no_creative_text(session):

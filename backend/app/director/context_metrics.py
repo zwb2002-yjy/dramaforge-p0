@@ -15,12 +15,8 @@ from pydantic import BaseModel
 from app.director.agent_budget import DEFAULT_TOKENS_PER_BYTE
 from app.director.agent_context import estimated_tokens
 from app.director.usage_advisory import usage_advisory
-from app.providers.contracts.text import (
-    TextContextBudgetReceipt,
-    TextContextContract,
-    TextMessage,
-    openai_chat_message,
-)
+from app.providers.contracts.text import TextMessage, openai_chat_message
+from app.shared.text_binding import TextContextBudgetReceipt, TextContextContract
 
 if TYPE_CHECKING:
     from app.director.invocation_models import DirectorInvocation

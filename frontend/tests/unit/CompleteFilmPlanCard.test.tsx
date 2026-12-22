@@ -60,18 +60,19 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
 }
 
 describe("Complete film plan in the project conversation", () => {
-  it("shows the exact fixed character and scene images without expanding the episode", () => {
+  it("shows the exact fixed character, outfit and scene images without expanding the episode", () => {
     const plan = fixture();
     const episode = plan.episodes[0];
     const images = [
       { purpose: "identity", name: "小林", label: "人物正面", version: 2 },
+      { purpose: "clothing", name: "小林", label: "仪式礼服", version: 2 },
       { purpose: "generic_reference", name: "河岸", label: "清晨全景", version: 4 },
     ] as const;
     const pins = images.map(({ purpose, name, label, version }) => ({
       source: {
         kind: "asset_version" as const,
-        asset_id: "asset-" + purpose,
-        asset_version_id: "fixed-version-" + purpose,
+        asset_id: "asset-" + (purpose === "clothing" ? "identity" : purpose),
+        asset_version_id: "fixed-version-" + (purpose === "clothing" ? "identity" : purpose),
         asset_version_reference_id: "member-" + purpose,
         purpose,
       },
@@ -117,7 +118,7 @@ describe("Complete film plan in the project conversation", () => {
         destination_host: "127.0.0.1",
         purpose: "video_generation",
         required_purposes: [],
-        payload_summary: { text_count: 1, reference_count: 2, file_count: 0, fragment_count: 0 },
+        payload_summary: { text_count: 1, reference_count: 3, file_count: 0, fragment_count: 0 },
         source_eligibility: {
           allowed: true,
           status: "eligible",
@@ -134,10 +135,13 @@ describe("Complete film plan in the project conversation", () => {
     expect(screen.getByRole("region", { name: "本方案使用的参考图" })).toBeVisible();
     expect(screen.getByText("角色参考图：小林 · 人物正面（版本 2）")).toBeVisible();
     expect(screen.getByText("场景参考图：河岸 · 清晨全景（版本 4）")).toBeVisible();
+    expect(screen.getByText("服装参考图：小林 · 仪式礼服（版本 2）")).toBeVisible();
+    expect(screen.getByText("服装图会作为生成参考，实际造型仍需审片确认。")).toBeVisible();
     expect(
       screen.getAllByRole("link", { name: "查看原图" }).map((link) => link.getAttribute("href")),
     ).toEqual([
       "/api/v1/projects/project-1/artifacts/image-identity/content",
+      "/api/v1/projects/project-1/artifacts/image-clothing/content",
       "/api/v1/projects/project-1/artifacts/image-generic_reference/content",
     ]);
   });
@@ -318,7 +322,14 @@ describe("Complete film plan in the project conversation", () => {
                 duration_policy: "fit_fixed_clip" as const,
               },
             }
-          : {}),
+          : {
+              dialogue_speaker: {
+                asset_id: "speaker-card",
+                asset_version_id: "speaker-version",
+                display_name: "小舟",
+                version_number: 2,
+              },
+            }),
         voice_execution: {
           engine: "voice_model",
           voice: "narrator-a",
@@ -359,8 +370,10 @@ describe("Complete film plan in the project conversation", () => {
         expect(screen.getByText("含 1 段中文旁白，不绑定角色。")).toBeVisible();
         expect(screen.getByText(/中文旁白 · 第 1 段，/)).toBeVisible();
         expect(screen.queryByText("第 1 场 · 第 1 镜配音")).not.toBeInTheDocument();
+        expect(screen.queryByText(/说话人：/)).not.toBeInTheDocument();
       } else {
         expect(screen.getByText("第 1 场 · 第 1 镜配音")).toBeVisible();
+        expect(screen.getByText("说话人：小舟（角色版本 2）")).toBeVisible();
       }
       expect(screen.getByText("音色 narrator-a，语速调整 10%，输出 WAV。")).toBeVisible();
       expect(screen.getByText(episode.clips[0].subtitle, { selector: ".pre-wrap" })).toBeVisible();
@@ -631,6 +644,59 @@ describe("Complete film plan in the project conversation", () => {
       expect(read).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("shows a scene-version change and its separate cross-episode findings in the plan revision", () => {
+    const revision: components["schemas"]["FilmRevisionDiff"] = {
+      base: {
+        kind: "accepted",
+        plan_id: "confirmed-plan",
+        plan_revision: 2,
+        plan_hash: "a".repeat(64),
+        run_revision: 4,
+      },
+      changes: [
+        {
+          kind: "replace_generation",
+          episode_number: 1,
+          generation_key: "bridge",
+          before: { hash: "b".repeat(64), summary: "旧版场景参考", truncated: false },
+          after: { hash: "c".repeat(64), summary: "新版场景参考", truncated: false },
+        },
+      ],
+      affected_generation_keys: { "1": ["bridge"] },
+      preserved_episode_numbers: [2, 3],
+      provider_calls: { before_total: 2, after_total: 3, before_new: 0, after_new: 1 },
+      scene_version_impacts: [
+        {
+          asset_id: "bridge-scene",
+          display_name: "古桥",
+          previous_version_number: 2,
+          next_version_id: "v3",
+          next_version_number: 3,
+          works: [
+            {
+              title: "入夜以后",
+              changed_episode_numbers: [1],
+              proven_uses: [{ episode_number: 2, clip_ordinals: [1] }],
+              review_episode_numbers: [3],
+            },
+          ],
+        },
+      ],
+    };
+    render(
+      <UiProvider>
+        <QueryClientProvider client={new QueryClient()}>
+          <FilmPlanRevision projectId="project-1" runId="run" revision={revision} />
+        </QueryClientProvider>
+      </UiProvider>,
+    );
+    expect(screen.getByText(/古桥：版本 2.*版本 3/)).toBeVisible();
+    expect(screen.getByText("本次只在以下各集更换这个场景版本：第 1 集。")).toBeVisible();
+    expect(screen.getByText("第 2 集已使用旧版场景图（片段 1）。")).toBeVisible();
+    expect(screen.getByText("仍需核对：第 3 集。")).toBeVisible();
+    expect(screen.getByText(/未改动：第 2 集、第 3 集/)).toBeVisible();
+  });
 
   it("shows the approved per-episode scope and keeps unfinished work out of deliverables", () => {
     render(

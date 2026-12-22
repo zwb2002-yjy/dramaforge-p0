@@ -65,6 +65,7 @@ from app.production.render_context_provenance import (
     read_render_context,
 )
 from app.production.series_delivery import require_delivered_render_media
+from app.production.timeline_voice_fit import TimelineVoiceFitRead
 from app.providers.voice_config import freeze_project_voice
 from app.runtime.scheduler import NodeRunScheduler
 from app.shared.errors import (
@@ -1501,6 +1502,7 @@ class TimelinePreviewClipRead(BaseModel):
     audio_artifact_id: UUID | None
     audio_state: Literal["available", "muted", "none", "unavailable"]
     audio_volume: float
+    retain_source_audio: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class TimelinePreviewRead(BaseModel):
@@ -1512,6 +1514,9 @@ class TimelinePreviewRead(BaseModel):
     duration_ms: int
     clips: list[TimelinePreviewClipRead]
     unsupported: list[str]
+    voice_fit: TimelineVoiceFitRead | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 async def preview_timeline(
@@ -1704,6 +1709,7 @@ def _playback_plan(
             else None,
             audio_state=audio_state,
             audio_volume=clip.audio_volume,
+            retain_source_audio=True if clip.retain_source_audio else None,
         )
         for clip, clock, audio_state in zip(instructions, timing.clips, audio_states, strict=True)
         for video_ref, audio_ref in [public_refs.get(clip.clip_id, (None, None))]

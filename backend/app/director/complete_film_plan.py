@@ -1171,6 +1171,7 @@ async def freeze_generation(
     story_updates: tuple[FilmStoryUpdate, ...] = (),
     story_additions: tuple[FilmStoryAddition, ...] = (),
     production: ProductionFilmPort | None = None,
+    require_create_qualification: bool = False,
 ) -> CompleteFilmGenerationFacts:
     """Bind the stage to its declared storyboard before asking production to preview."""
     known_shot_id = None
@@ -1279,6 +1280,7 @@ async def freeze_generation(
         actor_id=actor.id,
         generation=generation,
         known_shot_id=known_shot_id,
+        **({"require_create_qualification": True} if require_create_qualification else {}),
     )
     _check_generated_clips(film, generation.key, video_duration=facts.duration_seconds)
     return facts

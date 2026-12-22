@@ -283,9 +283,11 @@ function ActiveRepair({
       setAcknowledged(false);
       setFeedback(null);
     },
-    onError: () => {
+    onError: (error: unknown) => {
       setFeedback(
-        "无法预览本步。请刷新修复状态，核对人工审核、正式素材及模型配置后再预览；未提交生成。",
+        errorCode(error) === "REPAIR_TARGET_STALE"
+          ? "人工驳回或素材已变化，未提交生成；请返回审片后重新规划。"
+          : "无法预览本步。请刷新修复状态，核对人工审核、正式素材及模型配置后再预览；未提交生成。",
       );
       onRefresh();
     },
@@ -384,7 +386,9 @@ function ActiveRepair({
     },
     onError: (error, { submission }) => {
       const code = errorCode(error);
-      if (["REPAIR_STEP_PLAN_MISMATCH", "REPAIR_STEP_STALE"].includes(code)) {
+      if (
+        ["REPAIR_STEP_PLAN_MISMATCH", "REPAIR_STEP_STALE", "REPAIR_TARGET_STALE"].includes(code)
+      ) {
         try {
           remember(null);
         } catch {
@@ -394,7 +398,9 @@ function ActiveRepair({
         setAcknowledged(false);
         setAcceptApproximations(false);
         setFeedback(
-          "本步计划已过期，未提交新计划。请重新预览实际模型、引用、提示词及范围，再显式确认执行。",
+          code === "REPAIR_TARGET_STALE"
+            ? "人工驳回或素材已变化，未提交生成；请返回审片后重新规划。"
+            : "本步计划已过期，未提交新计划。请重新预览实际模型、引用、提示词及范围，再显式确认执行。",
         );
       } else if (["PROVIDER_SUBMISSION_UNKNOWN", "REPAIR_SUBMISSION_UNKNOWN"].includes(code)) {
         try {
@@ -729,7 +735,7 @@ function matchesRepairArtifact(
 const targetErrorMessages: Record<string, string> = {
   REPAIR_TARGET_STALE: "镜头或素材已变化，请核对当前素材后重新预览。",
   REPAIR_TARGET_UNAVAILABLE: "当前素材已不是可核对的审片对象，请重新选择。",
-  REPAIR_TARGET_NO_OPEN_ANNOTATIONS: "当前素材没有待处理的批注。",
+  REPAIR_TARGET_NO_OPEN_ANNOTATIONS: "当前素材没有待处理的批注或可核对的人工驳回。",
 };
 
 function RepairPanelContent({
@@ -891,6 +897,11 @@ function RepairPanelContent({
       )}
       {!activeOnShot && repairs.isSuccess && plan.data && planMatchesTarget && (
         <>
+          {plan.data.rejection && (
+            <p data-testid="repair-rejection-reason">
+              本素材的人工驳回理由：{plan.data.rejection.reason}
+            </p>
+          )}
           <p className="muted" data-testid="repair-plan-summary">
             当前问题：{plan.data.annotation_count} 条待处理标注 · 本方案范围：
             {selected === "rerun_video" ? "仅视频" : "关键帧及视频"} · 保留素材：
@@ -933,6 +944,9 @@ function RepairPanelContent({
             确认修复计划
           </Button>
         </>
+      )}
+      {active?.rejection && (
+        <p data-testid="repair-rejection-reason">本素材的人工驳回理由：{active.rejection.reason}</p>
       )}
       {active && (
         <ActiveRepair

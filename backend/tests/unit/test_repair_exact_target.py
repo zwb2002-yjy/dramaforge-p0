@@ -7,16 +7,26 @@ from uuid import UUID
 import pytest
 from app.access.models import Project, User
 from app.api.schemas.projects import RepairCreateBody
-from app.api.schemas.review_editing import AnnotationCreateBody, AnnotationDecisionBody
+from app.api.schemas.review_editing import (
+    AnnotationCreateBody,
+    AnnotationDecisionBody,
+    ReviewDecisionBody,
+)
 from app.api.v1.projects import create_repair, get_repair_plan
-from app.api.v1.review_editing import create_annotation, decide_annotation, read_review_summary
+from app.api.v1.review_editing import (
+    create_annotation,
+    create_review_decision,
+    decide_annotation,
+    read_review_summary,
+)
 from app.assets.models import Shot
 from app.delivery.models import ReviewAnnotation
 from app.execution.models import Artifact, NodeRun, ProviderOperation
+from app.production.formal_selection import set_formal_video
 from app.production.models import RepairRequest
-from app.production.repair_service import RepairPlanRead
+from app.production.repair_service import RepairPlanRead, RepairService
 from app.production.repair_target import FrozenRepairArtifactTarget, RepairArtifactTarget
-from app.shared.errors import ConflictError
+from app.shared.errors import ConflictError, ValidationAppError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.unit.test_repair_staged import _count, _seed
 from tests.unit.test_review_gate import _artifact, _review_run
@@ -251,3 +261,106 @@ async def test_legacy_shot_repair_preview_and_receipt_keep_the_original_scope(
     assert receipt.target is None and receipt.plan_schema_version == 1
     assert receipt.annotation_ids == plan.annotation_ids
     assert await world.confirm(session, body) == receipt
+
+async def _reject_take_b(
+    session: AsyncSession, world: ReviewFixture,
+) -> tuple[NodeRun, Artifact]:
+    await decide_annotation(
+        world.project.id, world.shot.id, world.annotation_b,
+        AnnotationDecisionBody(status="resolved"), world.actor, session, None,
+    )
+    evidence = await _artifact(session, project_id=world.project.id, hash_seed="e")
+    run = await _review_run(
+        session, project_id=world.project.id, shot_id=world.shot.id, created_by=world.actor.id,
+        node_key="video_drift_review", upstream_artifact_id=world.take_b.id,
+        review_artifact_id=evidence.id,
+    )
+    await create_review_decision(
+        world.project.id, world.shot.id,
+        ReviewDecisionBody(
+            artifact_id=world.take_b.id, review_node_run_id=run.id, review_kind="video_drift",
+            decision="rejected", reason="右半段服装与已选版本不一致",
+            expected_shot_version=world.shot.version,
+        ),
+        world.actor, session, None, "review:reject-take-b",
+    )
+    return run, evidence
+
+
+async def test_rejection_can_preview_exact_repair_without_copying_annotations_or_adopting(
+    session: AsyncSession, exact_review: ReviewFixture,
+) -> None:
+    world = exact_review
+    await _reject_take_b(session, world)
+    denied = await read_review_summary(
+        world.project.id, world.shot.id, world.actor, session, world.take_b.id,
+        review_kind="video_drift", stage="formal_video",
+    )
+    assert denied.decision == "rejected" and "set_formal" not in denied.allowed_actions
+    with pytest.raises(ValidationAppError) as cannot_adopt:
+        await set_formal_video(
+            session, project_id=world.project.id, shot_id=world.shot.id,
+            artifact_id=world.take_b.id,
+            expected_shot_version=world.shot.version,
+        )
+    assert cannot_adopt.value.details["reason"] == "REVIEW_DECISION_REJECTED"
+    before = {
+        cls: await _count(session, cls) for cls in (ReviewAnnotation, NodeRun, ProviderOperation)
+    }
+
+    plan = await world.preview(session, world.take_b)
+    assert plan.annotation_ids == []
+    assert plan.target is not None and plan.target.artifact_id == world.take_b.id
+    assert plan.rejection is not None and plan.rejection.reason == denied.decision_reason
+    assert plan.suggested_option == "rerun_video"
+    assert (await world.preview(session, world.take_b)).plan_hash == plan.plan_hash
+    assert await _count(session, RepairRequest) == 0
+    receipt = await world.confirm(session, _confirmation(plan, "repair-from-rejection"))
+    assert receipt.rejection == plan.rejection and receipt.steps == []
+    assert "review_candidate" not in receipt.next_action
+    assert world.shot.formal_video_artifact_id == world.take_a.id
+    assert receipt.source_formal_artifact_id == world.take_a.id
+    for cls, count in before.items():
+        assert await _count(session, cls) == count
+
+
+@pytest.mark.parametrize("changed", ["new_rejection", "approved_again", "evidence_changed"])
+async def test_change_to_rejection_invalidates_confirmation_but_not_existing_receipt(
+    session: AsyncSession, exact_review: ReviewFixture, changed: str,
+) -> None:
+    world = exact_review
+    run, evidence = await _reject_take_b(session, world)
+    plan = await world.preview(session, world.take_b)
+    old = _confirmation(plan, "repair:already-confirmed")
+    receipt = await world.confirm(session, old)
+    before = (await _count(session, NodeRun), await _count(session, ProviderOperation))
+
+    if changed == "evidence_changed":
+        evidence.content_hash = "3" * 64
+        await session.commit()
+    else:
+        await create_review_decision(
+            world.project.id, world.shot.id,
+            ReviewDecisionBody(
+                artifact_id=world.take_b.id, review_node_run_id=run.id, review_kind="video_drift",
+                decision="approved" if changed == "approved_again" else "rejected",
+                reason="重新判断时写了新理由", expected_shot_version=world.shot.version,
+            ),
+            world.actor, session, None, "review:changed-take-b",
+        )
+
+    assert await world.confirm(session, old) == receipt
+    with pytest.raises(ConflictError) as stale:
+        await world.confirm(session, _confirmation(plan, "repair:new-confirmation"))
+    assert stale.value.details["code"] in {
+        "REPAIR_PLAN_STALE", "REPAIR_TARGET_NO_OPEN_ANNOTATIONS",
+    }
+    service = RepairService(session)
+    with pytest.raises(ConflictError) as step:
+        await service.execute_step(
+            project=world.project, user=world.actor, shot_id=world.shot.id, repair_id=receipt.id,
+            expected_plan_fingerprint="1" * 64, expected_step_ordinal=1,
+            idempotency_key="repair:unsubmitted-step",
+        )
+    assert step.value.details["code"] == "REPAIR_TARGET_STALE"
+    assert (await _count(session, NodeRun), await _count(session, ProviderOperation)) == before

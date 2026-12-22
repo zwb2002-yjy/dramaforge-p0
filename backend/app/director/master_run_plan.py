@@ -65,6 +65,7 @@ from app.director.delivered_film import (
     retained_film_deliveries,
 )
 from app.director.film_expressions import read_film_expression_plan, require_film_expression_sources
+from app.director.film_model_choice import require_unstarted_model_choice
 from app.director.film_revision import (
     FilmRevisionDiff,
 )
@@ -588,12 +589,19 @@ class MasterRunPlans:
                             project_id=run.project_id, actor_id=run.actor_id, media=proof,
                         )
                         media[episode.episode_number] = proof.bindings
+            revision = plan.plan_data.get("film_revision")
+            diff = FilmRevisionDiff.model_validate(revision) if revision is not None else None
+            qualify_choice = diff.model_choice_flow_key if diff is not None else None
+            if diff is not None and qualify_choice is not None:
+                await require_unstarted_model_choice(
+                    self._session, run=run, affected=diff.affected_generation_keys,
+                )
             timelines, facts = await self._film_scope.freeze(
                 run, film, carried, frozen_facts, sources=sources,
                 story_before=story_before if isinstance(story_before, dict) else None,
                 delivered_media=media,
                 retained_deliveries=retained_film_deliveries(plan.plan_data),
-                delivered=original,
+                delivered=original, qualify_model_choice=qualify_choice,
             )
             render_sources = await self._film_scope.freeze_render_sources(
                 run, film, carried, sources,

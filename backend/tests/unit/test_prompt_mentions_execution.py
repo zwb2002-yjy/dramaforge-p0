@@ -13,6 +13,7 @@ from app.assets.models import Asset, AssetVersion, AssetVersionReference
 from app.config import Settings
 from app.contracts.production_commands import ExecutionBody
 from app.contracts.shot_reference import ShotReferenceIntent
+from app.director.story_media_sources import recheck_workbench_story_media_sources
 from app.execution.media_submission import prepare_media_submission
 from app.execution.models import Artifact, NodeRun, ProviderOperation
 from app.production.application.commands import ProductionCommands
@@ -255,6 +256,7 @@ async def test_multi_subject_dispatch_stops_before_provider_http(session, monkey
             snap=dict(run.input_snapshot), obj_store=NoReferences(), prompt=plan.prompt,
             canonical_image_bytes=None, has_canonical_binding=False, canonical_artifact=None,
             frozen_identity=None, workbench_plan=plan, op=None, now=datetime.now(UTC),
+            check_workbench_story_sources=recheck_workbench_story_media_sources,
         )
         await prepared.runtime.submit_image(prepared.compiled)
     assert caught.value.details["code"] == "MULTI_SUBJECT_UNSUPPORTED"
@@ -357,6 +359,7 @@ async def test_mentions_reach_the_actual_http_body_in_saved_order(session, monke
         workbench_plan=plan,
         op=None,
         now=datetime.now(UTC),
+        check_workbench_story_sources=recheck_workbench_story_media_sources,
     )
     assert captured == []  # Preparation is not a Provider create.
     plan_resolutions = [call for call in runtime_resolutions if "resolution" in call]
@@ -465,6 +468,7 @@ async def test_workbench_prepares_two_reference_urls_on_the_frozen_allowlisted_d
         snap=dict(run.input_snapshot), obj_store=Store(), prompt=plan.prompt,
         canonical_image_bytes=None, has_canonical_binding=False, canonical_artifact=None,
         frozen_identity=None, workbench_plan=plan, op=None, now=datetime.now(UTC),
+        check_workbench_story_sources=recheck_workbench_story_media_sources,
     )
     assert len(captured) == 2
     assert prepared.operation.node_run_id == run.id
