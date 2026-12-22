@@ -280,7 +280,7 @@ timeline schema 校验，预览/导出消费同一值。不得复用背景音乐
 <a id="director-agent-data"></a>
 ## Director Agent 数据扩展
 
-迁移 0097 实现 Thread/Turn/Message 关联、Agent 控制字段和 `director_tool_calls`。
+当前安装链包含 Thread/Turn/Message 关联、Agent 控制字段和 `director_tool_calls`。
 复用 Thread、Message、Turn、Invocation 和 Proposal，不新增 AgentSession 或模型调用日志。
 工具审计按项目与 Turn 做应用授权，复合 FK 固定归属；唯一 (turn_id, call_id) 保存回执，
 PROPOSE 的回执与 Proposal 同事务提交。输入版本保持冻结，后续从成功工具回执
@@ -430,16 +430,16 @@ event含事件描述与时间不确定性/相关人物地点引用；timeline为
 cultural_clue含主题/解释/与资料关联。具体schema与跨条目关系在D4完成，
 当前不允许任意JSON执行逻辑或将LLM文本转成SQL。
 
-I4-02已实施（迁移0110）：三表、复合候选键、延迟FK、origin/verification/应用版本CHECK、
+研究结果使用复合候选键、延迟FK、origin/verification/应用版本CHECK、
 `app.research_result_current_guard()`（指针只能指向同结果已应用修订、版本恰+1、base等于原current；
 仅元数据归档允许版本不变或+1）与RLS/追加只读授权。六类判别形状在`app/assets/research_bodies.py`
 （schema_version=1，多余字段拒绝）；引文逐字与locator范围在服务层校验。
-I4-02b已实施（迁移0111）：`research_analyses`/`research_analysis_invocations`/`research_analysis_results`
+分析清单使用`research_analyses`/`research_analysis_invocations`/`research_analysis_results`
 三表与`project_file_revisions.current_analysis_id`（延迟复合FK、项目RLS、仅SELECT/INSERT）；
 发布服务先校验六类outcome（恰六类、findings计数一致、none无输出、incomplete必须有原因）与全部引文，
 再写清单/结果修订/链接，失败不留部分修订；`origin=model`修订只以候选（applied_result_version=NULL）
 或新结果首次生效两种形态出现，分析指针不覆盖ResearchResult.current。
-search_text投影与pg_trgm/GIN索引随I4-03实施：`app.research_search_text_v1`/`app.knowledge_search_text_v1`为IMMUTABLE函数，revisions上的`search_text`由BEFORE INSERT触发器确定性写入（可移植测试库无法编译PostgreSQL生成列，故以触发器维护同一派生投影；应用不直接写该列），PG建立`gin_trgm_ops`索引；研究列表`q`在PostgreSQL使用search_text，SQLite仍为参数化body匹配。
+search_text投影使用pg_trgm/GIN索引。`app.research_search_text_v1`/`app.knowledge_search_text_v1`为IMMUTABLE函数，revisions上的`search_text`由BEFORE INSERT触发器确定性写入（可移植测试库无法编译PostgreSQL生成列，故以触发器维护同一派生投影；应用不直接写该列），PG建立`gin_trgm_ops`索引；研究列表`q`在PostgreSQL使用search_text，SQLite仍为参数化body匹配。
 
 ### 独立文化知识（R11，Owner N02）
 
@@ -629,7 +629,9 @@ verify事实未满足是已受理的核对，保留结果回执，但不把Run�
 
 ### BusinessFlow跨Turn数据合同（R21/R23/R30）
 
-三表由迁移0107建立；当前读投影入口与行为见 API/Director Runtime，验证状态见执行状态。
+当前读投影和运行行为见 [API](API.md) 与 [Director Runtime](DIRECTOR_RUNTIME.md)。
+
+每个 BusinessFlow attempt 最多关联一个 NodeRun。多个 attempt 可读取同一原回执，新 Create 仍由授权、command_key 和原 NodeRun 唯一事实约束。
 
 Definition是版本化代码注册项，不建表：key/version/contract_hash、输入输出schema、state_schema_version、
 step_specs、completion_rule_ids、resume_rule_id、graph_entrypoint。只注册Python LangGraph入口；
@@ -842,138 +844,6 @@ research_ready_v1核对有效Analysis及实际输出集合/覆盖、零发现和
 独立知识录入不需要此清单；手工研究也不伪造模型分析完成证据。
 
 
-### 目标ER与表清单（D2审查视图）
-
-以下图覆盖新增数据域及其已有父事实；列/FK精确顺序以上文为准。Knowledge/PublicAsset按N05采用同用户共享，
-Workspace分别表示创建/源与消费空间，不阻止同owner跨空间。
-未改变的Access/Production/Review/Editing/Provider表继续使用本文Model ownership及实际ORM，
-不另抄一份可漂移的现有Schema。
-
-~~~mermaid
-erDiagram
-  Project ||--o{ ProjectFile : owns
-  ProjectFile ||--o{ ProjectFileRevision : versions
-  ProjectFileRevision ||--o{ SourceExtraction : parsed_as
-  SourceExtraction ||--o{ SourceFragment : contains
-  SourceExtraction ||--o{ ResearchAnalysis : analyzed_as
-  ResearchAnalysis ||--o{ ResearchAnalysisInvocation : evidence
-  DirectorInvocation ||--o{ ResearchAnalysisInvocation : supplies
-  ResearchAnalysis ||--o{ ResearchAnalysisResult : outputs
-  ResearchResultRevision ||--o{ ResearchAnalysisResult : records
-  Project ||--o{ ResearchResult : owns
-  ResearchResult ||--o{ ResearchResultRevision : versions
-  ResearchResultRevision ||--o{ ResearchCitation : cites
-  SourceFragment ||--o{ ResearchCitation : locates
-  User ||--o{ KnowledgeEntry : owns
-  KnowledgeEntry ||--o{ KnowledgeRevision : versions
-  KnowledgeRevision ||--o{ KnowledgeSourceLink : traces
-  ResearchResultRevision ||--o{ KnowledgeSourceLink : private_source
-  KnowledgeRevision ||--o{ ProjectKnowledgeReference : pinned
-  Project ||--o{ ProjectKnowledgeReference : consumes
-~~~
-
-~~~mermaid
-erDiagram
-  Project ||--o{ Asset : owns
-  Asset ||--o{ AssetVersion : versions
-  AssetVersion ||--o{ AssetVersionReference : references
-  Artifact ||--o{ AssetVersionReference : original_media
-  AssetVersion ||--o| PublicAssetPublication : adopted
-  PublicAssetPublication ||--o{ PublicAssetPublicationItem : exposes
-  AssetVersionReference ||--o{ PublicAssetPublicationItem : pinned
-  PublicAssetPublication ||--o{ ProjectPublicAssetLink : reused
-  Project ||--o{ ProjectPublicAssetLink : consumes
-  ProjectPublicAssetLink o|--o{ ShotReferenceBinding : authorizes
-  ProjectFileRevision o|--o| SourceUseSubject : restriction_subject
-  Artifact o|--o| SourceUseSubject : restriction_subject
-  SourceUseSubject ||--o{ SourceUseRevision : declarations
-  SourceUseRevision ||--o{ ArtifactSourceUse : frozen_at_creation
-  Artifact ||--o{ ArtifactSourceUse : depends_on
-  NodeRun ||--o{ ArtifactSourceUse : production_evidence
-~~~
-
-~~~mermaid
-erDiagram
-  Project ||--o{ MasterRun : owns
-  DirectorThread ||--o{ MasterRun : conversation
-  DirectorTurn ||--o| MasterRun : origin
-  MasterRun o|--o{ DirectorTurn : supervises
-  MasterRun ||--o{ MasterRunPlanRevision : plans
-  DirectorProposalItem ||--o| MasterRunPlanRevision : user_gate
-  MasterRun ||--o{ MasterRunControlReceipt : decisions
-  MasterRunPlanRevision ||--o{ BusinessFlowInstance : creates
-  BusinessFlowInstance ||--o{ BusinessFlowStep : contains
-  BusinessFlowStep ||--o{ BusinessFlowStepAttempt : attempts
-  BusinessFlowStepAttempt o|--o{ DirectorTurn : continues
-  NodeRun o|--o{ BusinessFlowStepAttempt : original_receipt_reference
-  ProductionCommandAuthorization o|--o{ BusinessFlowStepAttempt : exact_command
-  Project ||--o{ EgressPolicyRevision : policy_history
-  Project ||--o| EgressPolicyHead : current_policy
-  Workspace ||--o{ ProviderDestinationRevision : declaration
-  Episode o|--o{ EditSession : optional_scope
-  EditSession o|--o{ Export : delivery
-  NodeRun o|--o{ Export : original_render
-~~~
-
-新增表27张：
-
-既有表目标扩展的关系补充（JSON选用证明/快照不冒充外键）：
-
-~~~mermaid
-erDiagram
-  Workspace ||--o{ ProductionModelProfile : owns
-  Project o|--o| ProductionModelProfile : project_defaults
-  ProviderModelBinding o|--o{ ProductionModelProfile : image_default
-  ProviderModelBinding o|--o{ ProductionModelProfile : video_default
-  ProviderModelBinding o|--o{ ProductionModelProfile : voice_default
-  Project ||--o{ ProductionCommandAuthorization : owns
-  Shot o|--o{ ProductionCommandAuthorization : shot_target
-  Asset o|--o{ ProductionCommandAuthorization : asset_target
-  Asset ||--o| ProductionGraph : asset_scope_trigger
-  NodeRun o|--o{ ProductionCommandAuthorization : accepted_receipt
-  NodeRun o|--o| ProviderOperation : one_original_operation
-  DirectorTurn ||--o| DirectorRuntimeControl : execution_control
-  DirectorRuntimeControl ||--o{ DirectorRuntimeSignalClaim : signal_receipts
-~~~
-
-上图asset_scope由显式触发器/服务验证，不虚称通用scope_entity_id是原生FK；授权shot/asset互斥。
-“新增表27张”统计不因给已有表增加列/关系而增加，以下为确切新增清单：
-- 解析2：source_extractions、source_fragments。
-- 研究6：research_results、research_result_revisions、research_citations、research_analyses、
-  research_analysis_invocations、research_analysis_results。
-- 知识4：knowledge_entries、knowledge_revisions、knowledge_source_links、project_knowledge_references。
-- 公共资产3：public_asset_publications、public_asset_publication_items、project_public_asset_links。
-- 来源限制3：source_use_subjects、source_use_revisions、artifact_source_uses。
-- 目标3：director_master_runs、director_master_run_plans、director_master_run_control_receipts。
-- 业务流程3：director_business_flow_instances、director_business_flow_steps、director_business_flow_step_attempts。
-- 外发3：provider_destination_revisions、project_egress_policy_revisions、project_egress_policy_heads。
-
-NodeRun与Attempt图示表达引用：一个attempt至多关联一个NodeRun；当前目标没有声明node_run_id在全部attempt间全局唯一。
-不能从“多次引用原回执”推导多次Create，实际受理由grant/command_key/原NodeRun唯一事实约束。
-
-这些是不同领域事实，不按表数量追求“完成”。D8若合并或删除表必须证明其业务事实仍被单一现有持久对象完整表达，
-不能为少表把私有研究、公开快照、执行状态与生产事实揉进一个无约束JSON列。
-
-### 既有表扩展与删除边界汇总
-
-| 既有表 | 目标变化 | 保留/删除边界 |
-|---|---|---|
-| projects | work_type/creative_goal/audience/时长/集数意图；id/workspace候选键 | 旧项目不猜类型；不修改金额字段语义 |
-| project_file_revisions | extraction/analysis当前指针及源复合候选键 | 原件列不改义；excerpts消费者全部切换后移除旧提取正文写入口 |
-| director_threads/proposal_items/invocations | 精确scope候选键用于新引用 | 不新造Thread/Approval/LLM日志 |
-| director_turns | master_run/plan/attempt关联及精确候选键 | 旧八态/请求身份/Turn引擎/租约按O6保留至回归评估 |
-| assets/asset_versions/asset_version_references | 源身份候选键、ref精确FK；version.base_publication_id | 原版本与reference不复制；已发布内容不可变，生命周期状态按原语义 |
-| shots/episodes/scenes | 分集/项目归属候选键及受影响FK | 不恢复Character旧表，不改Formal所有者 |
-| shot_reference_bindings | public link/publication组合引用 | 旧私有路径保持，新增公共路径必须精确资格 |
-| artifacts/node_runs/production_command_authorizations | (id,project_id)候选键 | 不改变produced_by_run_id/原授权事实；不重造执行 |
-| artifact_reference_tokens | 消费项目/公共item/link、egress_admission及组合键 | 源Artifact身份保留；下载校验撤销；不记录明文token |
-| edit_sessions | episode_id、scope候选键/索引 | timeline仍由会话版本拥有，渲染快照在原NodeRun |
-| exports | 精确episode FK及成片绑定列 | 旧非成片记录不伪造绑定，新成片必须完整 |
-
-旧Workflow只是分类改名，不据此新增Workflow表；删除旧Turn lease不是D2自动决定。
-删除原excerpts列只能在消费者全部改为不可变SourceExtraction、已有内容有无损映射、相关回归通过的切片执行。
-真正数据删除/不可逆迁移按主合同人工门，不把“未发布产品”理解为可丢弃当前资料。
-
 ### 角色与不可变保护清单
 
 | 集合 | 运行角色操作 | 强制检查 |
@@ -1005,7 +875,7 @@ NodeRun与Attempt图示表达引用：一个attempt至多关联一个NodeRun；�
 | DB11 回退 | 空表逆依赖成功、有数据破坏性降级拒绝；代码回退不降安全策略、不重放外部操作 |
 | DB12 完成核验 | 一集/一个Flow完成不能代整剧；typed输出槽只能来自当前合法计划的正式事实，无客户端成功字段 |
 
-实际验证结果见执行状态；本表不表示 PostgreSQL 验证已通过。
+候选的 PostgreSQL 验证以同一提交的完整容器门结果为准。
 
 
 ### 研究/来源JSON的类型边界（D2存储合同）
@@ -1344,12 +1214,11 @@ Project→File→Revision锁内先查原事件回执再CAS版本/attempt；retry
 旧pending本地任务在维护窗口已确认写者停止后可记录中断失败/旧状态证据，随后显式retry；
 不能没有排空证据就改状态、把旧队列事件绑定到当前attempt，或在Migration中重新分析真实资料。
 
-I4-01已实施（迁移0109）：`project_file_revisions.processor_profile_revision`(String64?)在受理时冻结，
+解析受理时核对处理器版本。`project_file_revisions.processor_profile_revision`(String64?)在受理时冻结，
 CHECK只允许NULL或64字符；Worker只在该profile等于当前`profile_revision`时执行，NULL（旧受理）以
 `source_profile_legacy`失败等待显式retry，不等时以`source_profile_drift`失败。事件日志的schema2
 `project_file.extraction_requested`增加部分唯一表达式索引`(project_id,aggregate_id,payload->>'request_key')`
-与`(project_id,aggregate_id,payload->>'accepted_attempt')`（仅PostgreSQL，Alembic不比较表达式索引；
-实际DDL在0109，`alembic check`无漂移已验证）。
+与`(project_id,aggregate_id,payload->>'accepted_attempt')`（仅PostgreSQL，表达式索引由安装基线定义）。
 
 KnowledgeEntry有限转换：draft经save_draft保持draft、publish→published、withdraw→withdrawn；
 published仅publish→published或withdraw→withdrawn，save_draft拒绝；withdrawn允许save_draft→draft、
@@ -1365,8 +1234,8 @@ Result归档只改元数据/version，不删除current内容；无current的新�
 ### 资产生产目标与计划确认依据
 
 独立资产媒体生成复用Asset作为明确候选目标、ProductionGraph/NodeRun/Operation/Artifact作为生产事实，
-不新增表，27表清单不变。Asset无current版本只表示尚未采用，不得从status=active推导已有正式形象。
-迁移 `20261125_0137` 允许 ProductionGraph 的 `scope_type=asset`，以真实 Asset.id 为 `scope_entity_id`。GraphService 校验同项目身份，保留原作用域和唯一约束。存在已入库资产图时拒绝降级到 0136。迁移前 PostgreSQL 约束会拒绝正常受理，SQLite 素材命令和 PostgreSQL 额度竞争的旧回执未覆盖成功受理。
+Asset无current版本表示尚未采用，正式形象由当前正式版本确定。
+资产图以实际 Asset.id 为作用域，GraphService 校验同项目身份。资产命令与镜头命令的目标互斥。
 为asset分支补约束触发器验证目标存在/同project，并在Asset硬删除时拒绝仍被Graph引用的记录；
 不得声称多态scope_entity_id本身已有原生FK，也不为已有其它scope凭空改变语义。迁移预检未知旧scope值阻断、不猜测。
 资产图片/视频/配音节点沿原注册合同，输入快照冻结asset/版本、约束、参数、模型、引用与来源闭包；结果不自动写正式AssetVersion。

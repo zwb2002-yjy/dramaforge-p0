@@ -984,7 +984,7 @@ SourceLocator是D2/D4的五类判别联合；schema2为0-based半开区间，UI�
 不新增AnalysisJob或第二任务状态。首次上传只有在已绑定本次修订、指定模型与最大调用范围的有效授权下继续；
 否则显示needs_confirmation及可预览操作，不能用项目名称或一条聊天消息代替授权。
 
-I4-02已实施研究结果与用户决定（迁移0110）：`GET/POST /projects/{p}/research-results`、
+研究结果与用户决定使用`GET/POST /projects/{p}/research-results`、
 `GET /projects/{p}/research-results/{r}`、`GET …/{r}/revisions`、`GET /projects/{p}/research-revisions/{v}`、
 `POST …/{r}/revisions|accept|restore`、`PATCH …/{r}`（归档）。六类body严格校验（schema_version=1、
 多余字段拒绝），引文必须指向同项目真实片段且引文逐字来自该片段、locator_override须在片段范围内；
@@ -1137,7 +1137,7 @@ publication_status,result_entry_version,created_at,shared_content_state}`。两�
 搜索条数和分页只计入可见正文或标题的匹配。新建或重新关联项目引用时，固定版本和当前版本都必须完整、已发布且允许该用途；
 项目引用在新建、读取可用性与重连时按实际选定的用途复核固定版本与当前版本的来源。已有受限引用可解除。撤回时复制可共享内容，私有溯源映射仍按原项目隔离。
 
-I4-03a已实施知识条目与发布（迁移0113）：`POST /knowledge/entries`（201 KnowledgeMutationReceipt）、
+知识条目与发布使用`POST /knowledge/entries`（201 KnowledgeMutationReceipt）、
 `GET /knowledge/entries`（kind/status/q/limit/offset，按认证owner跨Workspace）、`GET /knowledge/entries/{e}`、
 `GET /knowledge/entries/{e}/revisions`、`POST /knowledge/entries/{e}/revisions`、
 `POST /knowledge/entries/{e}/withdraw`。草稿→发布必须显式publish（published上save_draft 409
@@ -1192,23 +1192,22 @@ wire仍是`id/event/data`：id使用持久EventLog.event_id，event为上表even
 不得为了补通知重新POST任何用户动作。项目解除关联、知识撤回即时约束HTTP和发送准入，不等待SSE到达。
 首次发布、重复投递、重连、停止事件桥、重启服务、乱序到达都不得产生第二份研究/自动采用/重复外发。
 
-### D7本切片行为检查矩阵（待工程实施）
+### 资料与知识接口验收
 
-| ID | 必须证明的行为 | 证据层/未来阶段 |
+| ID | 必须证明的行为 | 证据层 |
 |---|---|---|
-| API-R01 | 同key/hash重放原修订；同key异内容409；head前进后仍读原回执 | Unit + PG + API，I4 |
-| API-R02 | 0/1-based历史定位不混用，超范围引用/伪造引文/跨项目关系拒绝 | Parser + PG/API，I1/I4 |
-| API-R03 | 上传、解析、研究独立状态；无授权/未知调用重试零发送 | API + Worker请求计数，I1/I3/I4 |
-| API-R04 | 六类none/incomplete/新发现与current区别；再分析不覆盖用户修正 | Unit/PG/浏览器，I4 |
-| API-R05 | accept/restore新增revision、CAS竞争只有一方成功、事件同事务 | 真实PG并发/API，I4 |
-| API-K01 | owner跨Workspace检索；异owner拒绝；公共DTO/事件无私有源字段 | PG/RLS/API/SSE，I4/I10 |
-| API-K02 | publish/withdraw幂等回执；旧引用固定；撤回与新引用/发送竞态串行 | PG/API/出网计数，I3/I4 |
-| API-K03 | 同自然键重放不重新关联；解除后显式reattach重验权限 | PG/API/浏览器，I4 |
-| API-E01 | scope过滤/未知cursor统一恢复、乱序/重复通知只触发读取 | SSE/Redis+浏览器，I4/I10 |
-| API-P01 | 三作品类型/并发分集/旧NULL类型显式确认，禁止隐式删除 | PG/API/浏览器，I1/I7 |
+| API-R01 | 同key/hash重放原修订；同key异内容409；head前进后仍读原回执 | Unit + PG + API |
+| API-R02 | 0/1-based历史定位不混用，超范围引用/伪造引文/跨项目关系拒绝 | Parser + PG/API |
+| API-R03 | 上传、解析、研究独立状态；无授权/未知调用重试零发送 | API + Worker请求计数 |
+| API-R04 | 六类none/incomplete/新发现与current区别；再分析不覆盖用户修正 | Unit/PG/浏览器 |
+| API-R05 | accept/restore新增revision、CAS竞争只有一方成功、事件同事务 | 真实PG并发/API |
+| API-K01 | owner跨Workspace检索；异owner拒绝；公共DTO/事件无私有源字段 | PG/RLS/API/SSE |
+| API-K02 | publish/withdraw幂等回执；旧引用固定；撤回与新引用/发送竞态串行 | PG/API/出网计数 |
+| API-K03 | 同自然键重放不重新关联；解除后显式reattach重验权限 | PG/API/浏览器 |
+| API-E01 | scope过滤/未知cursor统一恢复、乱序/重复通知只触发读取 | SSE/Redis+浏览器 |
+| API-P01 | 三作品类型/并发分集/旧NULL类型显式确认，禁止隐式删除 | PG/API/浏览器 |
 
-所有新增公开路由必须同时生成OpenAPI并更新前端generated引用；具体测试文件、容器命令与故障fixture在D7测试批次落实。
-本节当前只完成设计，不是已部署API或测试PASS。
+公开路由变更后重新生成 OpenAPI 与前端类型。测试入口见 [开发与测试](DEVELOPMENT.md)。
 
 ## Director、持续目标与业务流程
 
@@ -1473,7 +1472,7 @@ I5-01c已实施from-artifact采用回执：`POST /projects/{p}/assets/from-artif
 私有/手工版本publication_id为null；同key异载荷仍409 `ASSET_CREATION_REQUEST_REUSED`。
 候选创建、版本采用和提升分别以各自的业务回执判断。
 
-I5-01a已实施（迁移0114）：`GET /public-assets`（q/kind/status/limit/offset，owner跨Workspace）、
+公共资产浏览使用`GET /public-assets`（q/kind/status/limit/offset，owner跨Workspace）、
 `GET /public-assets/{pub}`、`GET /public-assets/{pub}/items`、`PATCH /public-assets/{pub}`
 （expected_revision CAS 撤回/恢复，恢复重验源版本formal）、`GET/POST /projects/{p}/public-asset-links`、
 `PATCH /projects/{p}/public-asset-links/{link}`（expected_version CAS label/detach/reattach，重连重验资格）。
@@ -1487,7 +1486,7 @@ I5-01b已实施owner_preview内容流：`GET/HEAD /public-assets/{pub}/items/{it
 多Range/非法416，HEAD只读元数据不加载文件。I5-02d已实施project_use内容流：`GET/HEAD /projects/{p}/public-asset-links/{link}/items/{item}/content`
 经消费项目的链接窄读（链接属本项目、未detach、publication可用、item属publication、源版本formal、
 artifact available），失效统一404；Range/206/416与owner_preview同一实现与响应头。
-I5-02e已实施Provider下载token公共身份（迁移0118）：`artifact_reference_tokens`新增
+`artifact_reference_tokens` 为 Provider 下载 token 保存公共身份字段
 publication_id/publication_item_id/public_asset_link_id/owner_user_id（四列同空或同非空+三个组合FK）；
 `issue_artifact_reference`可携带完整公共身份并校验链接/发布/成员/artifact一致；`app.artifact_reference_for_token`
 改为返回公共身份并在取字节前实时校验publication available、link未detach、源版本formal，失效统一404。
@@ -1509,7 +1508,7 @@ EV204 的两个浏览器内容入口共用 `app.public_item_content`。每次 GE
 
 ### 参考绑定、预览与Provider下载
 
-I5-02c已实施候选回执（迁移0117）：`POST /projects/{p}/assets/{a}/versions`请求改为
+创建候选版本并读取回执使用 `POST /projects/{p}/assets/{a}/versions`，请求字段为
 `{request_key,expected_asset_version:int>=1,name?,description?,metadata?,base_public_asset_link_id?}`，
 201新建/同key重放200返回`CandidateReceipt={asset_id,asset_version_id,version_number,created_asset_revision}`；
 `expected_asset_version`陈旧409 `ASSET_STALE_VERSION`；`base_public_asset_link_id`须属于当前项目、未detach、
@@ -1526,7 +1525,7 @@ details 含原 `asset_version_id` 与 `accepted_asset_revision`。生成素材�
 只把经核验的生成成员与首次采用登记在同一事务。采用事实记在 AssetVersion 的 `adoption_request_key`、
 `adoption_request_hash` 与 `adopted_asset_revision`。候选创建回执与项目变体基线沿前述 I5-02c 入口。
 
-I5-02a已实施（迁移0115）：`POST /projects/{p}/shots/{s}/references`支持`source:"public"`分支：
+引用公共资产时，`POST /projects/{p}/shots/{s}/references`支持`source:"public"`分支：
 `{source:"public",public_asset_link_id,publication_item_id,purpose,stage,label,sort_order}`，服务解析并校验
 链接属于当前项目、未detach、publication可用、item属于该publication；与私有字段同时出现422
 `REFERENCE_SOURCE_AMBIGUOUS`，缺公共字段422 `REFERENCE_PUBLIC_SOURCE_REQUIRED`；绑定写
