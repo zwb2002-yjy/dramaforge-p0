@@ -86,7 +86,7 @@ Creative Layer 是普通领域能力与编译能力的集合，**不是 Runtime*
 | **CreativeIntent** | Creative Layer 向生产编译传递的唯一创意语义合同；代码名为 `CompiledCreativeIntent`，`frozen=True`。不替代操作 Command、冻结执行计划或执行回执；适用边界见宪法第四节 | `creative_capabilities/creative_compiler.py::CompiledCreativeIntent` |
 | **CreativeIntent freeze** | 把 CreativeIntent 及其 pack 身份序列化，保证 resume 使用同一组 hash | `creative_capabilities/freeze.py` |
 | **Creative Template** | 项目启动模板（`start_type="TEMPLATE"` 时引用），贡献 Genre/Style/Skill 预设；**只是项目初始化方式** | `creative_capabilities/creative_templates.py`、`access/projects.py` |
-| **Model Adaptation** | 将已确认的创意和输入约束落实为模型请求的能力；当前由 Production 计划编译与 Provider compiler/runtime 分工实现，不要求另建同名层或重新解释 Style/Skill | `production/workbench_execution.py`、`providers/`；职责差距见 ARCHITECTURE_MAPPING |
+| **Model Adaptation** | 将已确认的创意和输入约束落实为模型请求的能力；当前由 Production 计划编译与 Provider compiler/runtime 分工实现，不要求另建同名层或重新解释 Style/Skill | `production/workbench_execution.py`、`providers/` |
 
 **优先级门（Creative 域唯一权威，不得改写）：**
 
@@ -220,11 +220,10 @@ Project含单部作品或同一连续系列，Episode表示分集。Character可
 旧Workflow符号的正式改名按模板/生产读模型/创意规划分别处理，保留不同含义的turn_kind='workflow'，
 不机械全仓替换。现行命名见 DIRECTOR_RUNTIME，退役标识不得重新注册。
 
-**已存在的同义风险（当前处置见映射，不按历史 Phase 编号启动新任务，见
-[ARCHITECTURE_MAPPING.md](ARCHITECTURE_MAPPING.md)）：**
+**已存在的同义风险（当前处置如下，不按历史阶段编号启动新任务）：**
 
 | 词 | 现状 | 处置 |
 |---|---|---|
 | `Experiment`（`ExperimentBranch`） | 唯一当前实验分支；旧 `ProductionExperiment` / `ShotExperiment` 已删除 | 旧 ORM/表不在当前 schema；历史实例数据与证据按 DEVELOPMENT 生命周期处置 |
 | `Node` 与 `GraphNode` | `Node` 是概念，`GraphNode` 是持久化实例 | KEEP，成对使用 |
-| `Workflow`旧命名 | `director/workflows/`混合模板、生产聚合读模型、创意规划/连续性/质量；Turn的workflow表示另一个事实 | 按O2/O3分类改名，D3补精确消费者映射；不是整个目录迁入Production或恢复旧Workflow运行表 |
+| `Workflow`旧命名 | `director/workflows/`混合模板、生产聚合读模型、创意规划/连续性/质量；Turn的workflow表示另一个事实 | 按O2/O3分类改名并核对精确消费者；不是整个目录迁入Production或恢复旧Workflow运行表 |

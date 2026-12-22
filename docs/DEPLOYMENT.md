@@ -366,24 +366,23 @@ committing them, preserve the named volumes, route the single HTTP entrypoint an
 verify installation, first-owner bootstrap, health and backup/restore in the target
 environment before claiming compatibility.
 
-## 机构版部署与恢复目标（D7）
+## 机构版部署与恢复目标
 
-Windows／WSL2 隔离目标机已完成正式离线包安装、同版服务重启和空目标冷备恢复。候选和实际回执见[执行状态](implementation/EXECUTION_STATUS.md)。现用实例升级与正式发布按 Owner 确认的窗口办理。
+Windows／WSL2 隔离目标机已完成正式离线包安装、同版服务重启和空目标冷备恢复。现用实例升级与正式发布按 Owner 确认的窗口办理。
 
 Owner N03要求保留现有本地方式：Windows + 当前WSL2/Docker Desktop Linux容器，浏览器入口沿127.0.0.1:8080。
 Ubuntu是现有WSL发行版，不把应用Bookworm/Alpine基础镜像强制换Ubuntu；不新增桌面客户端、第二Runtime或消息集群。
 API、PostgreSQL、Redis、MinIO、Proxy与Workers继续内网服务；对外LAN/TLS或正式发布另行授权，设计原型4179不是业务部署入口。
-目前Docker引擎不可达，实例Schema/活动任务仍未知，不能据源码compose声称目标机已经通过。
 
 ### 构建、处理器与执行隔离
 
 沿现有build/quality/release镜像链与lock文件；代码/SHA、镜像ID、迁移head、目录合同、Parser/模型权重版本共同记录。
-D4的Poppler/Tesseract/whisper.cpp及openpyxl/defusedxml在同一受控构建中锁定，已有FFmpeg/Pillow/OpenCV复用；
+Poppler/Tesseract/whisper.cpp及openpyxl/defusedxml在同一受控构建中锁定，已有FFmpeg/Pillow/OpenCV复用；
 不让首次业务请求临时pip安装、下载权重或拉取未知容器。离线包包括必需二进制/权重的许可证、来源与实际hash，
-构建时验证，缺失按能力不可用报告，不静默转云。D4处理档由API/网关/Worker同源配置并做边界测试。
+构建时验证，缺失按能力不可用报告，不静默转云。处理档由API/网关/Worker同源配置并做边界测试。
 Parser以非root运行，仅任务私有spool可写；原件只读，不挂载宿主任意目录、不执行文档宏/外部链接。
 每进程时间/内存/输出/并发限制及清理只作用本任务资源；超限保留原件/已完成块和明确覆盖缺口。
-默认本地重处理并发1，设备吞吐通过I0/I4实测后公布；不将此值当GPU/CPU性能保证。
+默认本地重处理并发1，设备吞吐通过实测后公布；不将此值当GPU/CPU性能保证。
 
 worker-director 在 O5 路径通过统一 Invocation 与外发准入访问内部受管 LiteLLM。API 和导演 Worker 使用相同的网关地址、受限数据密钥、BYOK 密钥版本及 keyring；管理密钥不进入导演 Worker。
 已有Proxy network guard继续为真实下游、代理与重定向实施默认拒绝；可信本地位置依据部署/网络合同核验，

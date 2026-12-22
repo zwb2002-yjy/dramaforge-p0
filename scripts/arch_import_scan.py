@@ -9,8 +9,7 @@ answers the two questions that architecture reviews keep re-deriving by hand:
    ``docs/MODULE_BOUNDARIES.md``?
 
 It does not import the application, touch a database, or need a running
-service. Output is intended to be pasted into or reconciled against
-``docs/ARCHITECTURE_MAPPING.md``.
+service. Baseline debt is recorded in ``scripts/architecture-baseline.json``.
 
 Usage::
 

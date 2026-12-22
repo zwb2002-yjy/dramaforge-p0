@@ -11,7 +11,7 @@ Golden/验收流水和一次性执行记录不留在当前树中，只通过 Git
 
 `dev` 是日常集成基线，功能分支的改动须独立核对其提交与验收；`main` 仍是受保护发布
 基线。文档中的当前实现不表示功能分支已合并、运行实例已更新、模型账号已验证或版本已发布。迁移头唯一记录在
-[DATA_MODEL.md](DATA_MODEL.md)，发布条件与运行身份见 [V1_STATUS.md](V1_STATUS.md)。
+[DATA_MODEL.md](DATA_MODEL.md)，发布与签收条件见 [RELEASE.md](RELEASE.md)。
 
 ## 未发布阶段的统一规则
 
@@ -42,13 +42,10 @@ DramaForge 的目标用户是地方文化研究机构工作人员，当前实现
 
 Director Runtime 负责提案和编排；Production Runtime 负责真实生产执行。
 用户通过显式 Apply / Save / Formal / Export 门决定哪些内容进入正式生产事实。
-Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动作的具体范围，并由同一持续目标受控执行。普通对话与历史计划不因此获得额外权限；当前实现状态见 EXECUTION_STATUS。
+Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动作的具体范围，并由同一持续目标受控执行。普通对话与历史计划不因此获得额外权限。
 
-机构版按当前 [PRODUCT](PRODUCT.md)、Owner 已批准的 N13–N15 决定和[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)推进。原设计输入与已替代方案通过 Git 历史追溯。产品与旅程合同分别回填
+机构版按当前 [PRODUCT](PRODUCT.md) 和[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)推进。产品与旅程合同分别回填
 [PRODUCT](PRODUCT.md) 和 [CREATION_FLOW](CREATION_FLOW.md)，不另建机构版架构宪法。
-当前阶段、未完成工作及实际证据的唯一执行入口为
-[implementation/EXECUTION_STATUS.md](implementation/EXECUTION_STATUS.md)。该目录是本次长期任务
-明确要求的执行管理材料，不替代各领域权威，不以设计完成表示代码或产品已验收。
 
 ## 当前权威文档
 
@@ -56,7 +53,6 @@ Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动
 |---|---|
 | 架构宪法 | [CANONICAL_ARCHITECTURE.md](CANONICAL_ARCHITECTURE.md) |
 | 当前架构 | [ARCHITECTURE.md](ARCHITECTURE.md) |
-| 当前代码到目标架构映射 | [ARCHITECTURE_MAPPING.md](ARCHITECTURE_MAPPING.md) |
 | 术语 | [DOMAIN_VOCABULARY.md](DOMAIN_VOCABULARY.md) |
 | 模块边界 | [MODULE_BOUNDARIES.md](MODULE_BOUNDARIES.md) |
 | 产品 | [PRODUCT.md](PRODUCT.md) |
@@ -69,14 +65,12 @@ Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动
 | API | [API.md](API.md) |
 | 前端工作台 | [FRONTEND_WORKBENCH.md](FRONTEND_WORKBENCH.md) |
 | 信息架构（路由、导航、用户门位置与界面术语） | [INFORMATION_ARCHITECTURE.md](INFORMATION_ARCHITECTURE.md) |
-| 当前 V1 / 发布状态 | [V1_STATUS.md](V1_STATUS.md) |
 | 开发与测试 | [DEVELOPMENT.md](DEVELOPMENT.md) |
 | 部署 | [DEPLOYMENT.md](DEPLOYMENT.md) |
 | 发布 | [RELEASE.md](RELEASE.md) |
-| 已做出的技术决策 | [adr/README.md](adr/README.md) |
 
-文档发生冲突时，以代码、迁移、自动化测试和实际运行结果为当前事实；
-目标架构冲突记录在 `ARCHITECTURE_MAPPING.md`，不要重新引入第二套方案文档。
+文档发生冲突时，以代码、迁移、自动化测试和实际运行结果为当前事实。
+目标架构与实现差距只在领域文档中描述，不另建第二套方案文档。
 
 ## 约束执行索引
 
@@ -85,7 +79,7 @@ Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动
 | 约束 | 唯一权威 | 现有执行机制及边界 |
 |---|---|---|
 | 主链、两个 Runtime、创意语义合同与唯一生产事实链 | CANONICAL_ARCHITECTURE | 架构 Review + 对应行为测试；不能靠名称/字符串扫描证明全部符合 |
-| 模块依赖与真实债务 | MODULE_BOUNDARIES（规则）、ARCHITECTURE_MAPPING（差距） | `arch_import_scan.py --check` 与 `scripts/architecture-baseline.json`；仅检查已覆盖依赖、新增债务和过期豁免 |
+| 模块依赖与真实债务 | MODULE_BOUNDARIES | `arch_import_scan.py --check` 与 `scripts/architecture-baseline.json`；仅检查已覆盖依赖、新增债务和过期豁免 |
 | 共享领域术语 | DOMAIN_VOCABULARY | 类型/公共合同与 Review；不检查普通变量或逐字文案 |
 | 路由、导航、用户门位置与界面术语 | [INFORMATION_ARCHITECTURE](INFORMATION_ARCHITECTURE.md) | 路由树、生产路由检查与组件行为测试；术语一致性由受影响测试和 Review 核对，不新增独立字符串扫描 |
 | 用户门、应用授权与归属、执行身份、幂等、恢复 | 对应领域权威；隔离见 [DATA_MODEL](DATA_MODEL.md#当前应用授权与后台归属) | 现有 Unit、PG Integration、关键 E2E；数据库约束和静态 import 门不能替代实际读写授权验证 |
@@ -104,33 +98,26 @@ Owner 补充决定 N13 允许在完整制作计划中一次明确批准这些动
 
 ## 机构版实施依据
 
-先按[机构版宪法适用表](CANONICAL_ARCHITECTURE.md#institution-scope)确定业务归属，再查上表的领域权威。当前能力计划和证据在[执行状态](implementation/EXECUTION_STATUS.md)。已被替代的计划、冻结清单和接口定义退出当前入口，实际调用方直接使用当前实现。
-
-## 历史 Phase / 「本轮」标记
-
-文档中出现的 “Phase 2/3/4/5/7”、「本轮」等是**历史推进批次标记**，不是仍然有效的
-路线图索引。没有单独的 Phase 路线图文件。若条款与 Status: current 的权威文档冲突，
-以权威文档和代码为准；不要按 Phase 编号启动新工作。
+先按[机构版宪法适用表](CANONICAL_ARCHITECTURE.md#institution-scope)确定业务归属，再查上表的领域权威。已被替代的计划、冻结清单和接口定义只通过 Git 历史追溯，实际调用方直接使用当前实现。
 
 ## Director Agent 参考入口
 
 现有有界工具循环、Skills 快照、只读工具与待采纳提案，以及后续扩展合同，
-统一见 [DIRECTOR_RUNTIME](DIRECTOR_RUNTIME.md#director-agent-target)，
-实施依赖见 [ARCHITECTURE_MAPPING §5](ARCHITECTURE_MAPPING.md#director-agent-sequence)。
+统一见 [DIRECTOR_RUNTIME](DIRECTOR_RUNTIME.md#director-agent-target)。
 模型支持只维护 [MODEL_PROVIDER](MODEL_PROVIDER.md) 与从源码生成的
 [支持矩阵](generated/MODEL_SUPPORT.md)，不另存逐模型手写矩阵或源码审计快照。
 
 ## 历史资料规则
 
-以下内容不属于当前树的长期文档：
+以下内容不属于当前树的长期文档，需要时通过 `git log` / `git show` 追溯：
 
 - 已完成或已被替代的开发/发布方案；
 - 某个 SHA 的能力矩阵、闭环审计和阶段 Review；
 - 真实 Provider / 付费测试的逐次调用说明、临时预算说明和 Golden 流水；
-- DEV/REL 的一次性执行记录、截图清单、临时 evidence 清单；
-- 已完成的 Task Contract 和旧 Release Board。
+- 一次性执行记录、截图清单、临时 evidence 清单；
+- 已完成的 Task Contract、旧 Release Board 和历史架构决策记录。
 
-需要追溯时使用 `git log` / `git show`。正式可重复验证逻辑保留在测试、CI 和
+正式可重复验证逻辑保留在测试、CI 和
 `scripts/` 中；临时运行证据写入被忽略的 `tmp/`，不提交仓库。
 
 ## 仓库布局

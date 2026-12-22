@@ -20,7 +20,7 @@
 
 `v*` 标签的创建、更新和删除限 Owner 账号。Owner 在确认发布后将版本标签指向已核验的合并提交。对版本标签启动或重跑工作流也属于发布操作。确认运行版本已包含[发布检查](../scripts/verify_release_source.sh)，旧提交上的工作流不会自动更新。
 
-[发布工作流](../.github/workflows/release.yml) 在完整门前和推送镜像前分别核验触发人、标签保护、标签对应提交、checkout、关联 PR 和合并人。必须唯一匹配 Owner 已合并的同仓库 `dev → main` PR，且合并 SHA 等于发布 SHA。查询失败或记录不一致时停止。版本号仍须与仓库一致。签收证据分别标明开发候选、合并提交和发布制品的身份，差异按[候选一致性](V1_STATUS.md#尚需闭合的发布条件owner-勾选表)复核。
+[发布工作流](../.github/workflows/release.yml) 在完整门前和推送镜像前分别核验触发人、标签保护、标签对应提交、checkout、关联 PR 和合并人。必须唯一匹配 Owner 已合并的同仓库 `dev → main` PR，且合并 SHA 等于发布 SHA。查询失败或记录不一致时停止。版本号仍须与仓库一致。签收证据分别标明开发候选、合并提交和发布制品的身份，差异按[发布签收](#v100-发布签收)复核。
 
 在线包以 release.env 中的 registry digest 取镜像。离线包使用 release-manifest.json 和 release.env 中的目标平台镜像 ID，核验包校验和与加载后的镜像身份。
 

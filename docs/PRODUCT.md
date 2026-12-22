@@ -18,8 +18,8 @@
 
 DramaForge 是面向地方文化研究机构的 AI 影视创作产品，当前实现全面适用于机构版；专业版与
 主动开源生态不属当前产品范围。机构工作台复用 Scene、Shot 和 Asset 能力。机构用户通过资料和自然语言表达意图，
-由同一项目的 Director 协助组织工作，并在关键节点确认。ADR 0008 的单一主链、唯一生产事实和显式用户门继续有效。
-现行范围与实际验收分别见[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)和[执行状态](implementation/EXECUTION_STATUS.md)。
+由同一项目的 Director 协助组织工作，并在关键节点确认。单一主链、唯一生产事实和显式用户门继续有效。
+现行范围见[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)。
 
 <a id="institution-product"></a>
 ## 机构版目标与交付边界
@@ -49,19 +49,18 @@ Owner 已启动机构版产品与架构改造。首期单用户，Windows + WSL2
    新建付费生产仍须明确授权和冻结计划；恢复只查询已有任务，未知提交不得重放。
    不启用静默模型回退：不兼容或需改变执行身份时重新提案和确认。
 
-D8 已完成设计冻结。执行控制统一接口与外发安全仍是接入真实资料的前置条件（O7）。RuntimeControl 保持统一接口，
-旧 Turn 租约字段的处置以异步切换和回归结果为依据（O6）。各执行阶段按[主执行计划](implementation/MASTER_EXECUTION_PLAN.md)推进，
-整体完成按本节及主合同的验收要求判定。
+执行控制统一接口与外发安全仍是接入真实资料的前置条件（O7）。RuntimeControl 保持统一接口，
+旧 Turn 租约字段的处置以异步切换和回归结果为依据（O6）。整体完成按本节及主合同的验收要求判定。
 资料域实施须同时交付迁移/RLS、API、后台任务、上下文读取和浏览器用户流程；纯
 Schema 或占位页面不能算完成。机构版整体完成还需要部署重启恢复和真实场景验收，
 离线测试不证明真实 Provider 或作品质量。
 
 <a id="institution-d1"></a>
-## 机构版完整产品合同（D1，2026-11-16）
+## 机构版完整产品合同（2026-11-16）
 
-本节维护机构版现行产品合同，沿用主合同 12、次合同 11 及 D0 需求编号 R01–R38。D2–D7 补齐工程设计，D8 完成审查冻结。
-现行取舍以[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)为准，实施与验收见[执行状态](implementation/EXECUTION_STATUS.md)。
-Owner 确认的边界见[决策登记 N02–N04](implementation/DECISION_LOG.md)。
+本节维护机构版现行产品合同，沿用主合同 12、次合同 11 及需求编号 R01–R38。
+现行取舍以[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)为准。
+Owner 确认的边界以本节合同为准。
 
 ### 用户、范围与成功结果
 
@@ -239,8 +238,7 @@ D6落实机构界面，D7冻结API/Event/状态机和测试。本节不直接新
 
 - 不做人脸 embedding / 生物特征识别 / 相似度阈值（首版）。
 - 不提供"历史项目兼容 / 回滚"（旧 Quick、Creation Brief/Plan、受控导演
-  workflow、固定十镜头等表面已硬删除，见 [ARCHITECTURE.md](ARCHITECTURE.md)、
-  ADR 0008）。
+  workflow、固定十镜头等表面已硬删除，见 [ARCHITECTURE.md](ARCHITECTURE.md)）。
 - **Resonance** 是前端表现层受控例外（共鸣舞台），不是第二产品路径；见
   [DOMAIN_VOCABULARY.md](DOMAIN_VOCABULARY.md) 与
   [FRONTEND_WORKBENCH.md](FRONTEND_WORKBENCH.md#设计系统)。
@@ -252,9 +250,9 @@ D6落实机构界面，D7冻结API/Event/状态机和测试。本节不直接新
 
 | 三态 | 含义 | 判定锚点 |
 |---|---|---|
-| **承诺（committed）** | 首版发布必须可演示、可安装、可重复验证 | [CREATION_FLOW.md](CREATION_FLOW.md) 主链 + [V1_STATUS.md](V1_STATUS.md) 发布条件 |
+| **承诺（committed）** | 首版发布必须可演示、可安装、可重复验证 | [CREATION_FLOW.md](CREATION_FLOW.md) 主链 + [RELEASE.md](RELEASE.md) 发布条件 |
 | **延期（deferred）** | 已识别、明确不进首版；写明替代或后续 | 本文「边界」与 [MODEL_PROVIDER.md](MODEL_PROVIDER.md)「首版延期」节 |
-| **实验（experimental）** | 产品能力成熟度：可试用但不承诺稳定合同；不作为 Release 完成证据 | 对应界面、API 与文档必须显式标 `experimental`，并在 [V1_STATUS.md](V1_STATUS.md) 排除出发布条件 |
+| **实验（experimental）** | 产品能力成熟度：可试用但不承诺稳定合同；不作为 Release 完成证据 | 对应界面、API 与文档必须显式标 `experimental`，并在 [RELEASE.md](RELEASE.md) 排除出发布条件 |
 
 候选比较及明确采用是机构版业务能力，可在当前镜头预览多个候选并进入审片。旧实验分支仅作为历史记录查询，新的制作和局部修复须独立预览及确认。
 
@@ -262,7 +260,7 @@ D6落实机构界面，D7冻结API/Event/状态机和测试。本节不直接新
 
 ## 机构创作复用的交互与制作约束
 
-下列条款是三类机构作品共用的能力约束。适用的生产安全、授权及回归入口见[主链工程约束](ARCHITECTURE_MAPPING.md#creation-improvement-contract)。它们不另外定义首发范围、界面或交付样例。
+下列条款是三类机构作品共用的能力约束。适用的生产安全与授权约束以各领域权威为准。它们不另外定义首发范围、界面或交付样例。
 
 ### 目标与用户故事
 
@@ -282,8 +280,7 @@ D6落实机构界面，D7冻结API/Event/状态机和测试。本节不直接新
 
 ### 创作者关键节点：需求细化
 
-具体交互见 FRONTEND_WORKBENCH 的 UI-05–UI-11、UI-13，行为回归见
-[创作者关键节点](ARCHITECTURE_MAPPING.md#creator-workflow-delivery)。
+具体交互见 FRONTEND_WORKBENCH 的 UI-05–UI-11、UI-13。
 
 | 用户任务 | 必须获得的结果 | 需求归属 |
 |---|---|---|
@@ -319,5 +316,5 @@ D6落实机构界面，D7冻结API/Event/状态机和测试。本节不直接新
 
 ### 作品交付验证
 
-宣传片、单集漫剧和多集连续漫剧按[机构版验收矩阵](implementation/TEST_EVIDENCE.md)的 T15、T16
+宣传片、单集漫剧和多集连续漫剧按 [RELEASE.md](RELEASE.md) 的发布与签收条件
 分别验证。局部修改用明确的对象、版本和时间点核对影响范围。作品评审依据真实观众的理解和 Owner 的判断。

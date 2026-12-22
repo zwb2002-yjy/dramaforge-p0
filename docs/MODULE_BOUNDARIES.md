@@ -6,8 +6,8 @@ Updated: 2026-10-07；迁移状态统一见 [DATA_MODEL.md](DATA_MODEL.md)。
 本文件只回答一件事：**哪一层可以依赖哪一层。**
 
 世界观见 [CANONICAL_ARCHITECTURE.md](CANONICAL_ARCHITECTURE.md)；术语见
-[DOMAIN_VOCABULARY.md](DOMAIN_VOCABULARY.md)；当前代码的实际违规清单见
-[ARCHITECTURE_MAPPING.md](ARCHITECTURE_MAPPING.md)。
+[DOMAIN_VOCABULARY.md](DOMAIN_VOCABULARY.md)；实际依赖差异以
+`scripts/arch_import_scan.py --check` 与 `scripts/architecture-baseline.json` 为准。
 
 ---
 
@@ -24,7 +24,7 @@ Updated: 2026-10-07；迁移状态统一见 [DATA_MODEL.md](DATA_MODEL.md)。
 | Domain | 领域事实和业务规则，不依赖浏览器、HTTP 或队列入口 |
 
 Application 是职责，不是“可依赖任意层”的新层。当前 `production/application` 仍归
-production；其他应用编排与领域代码混在同包的差距归 ARCHITECTURE_MAPPING，不能仅
+production；其他应用编排与领域代码混在同包的现状属于未解决的边界债务，不能仅
 重分类目录或改名来放行既有越界。下表是后端 import 门使用的物理归属；浏览器不在
 Python 扫描范围内，其调用边界另由 API/client 检查、行为测试和 Review 验证。
 
@@ -83,8 +83,7 @@ bootstrap 仅允许依赖 shared。除上述精确启动入口外，其他应用
 扫描到未分类的内部模块或内部导入时必须报错，包括没有跨层导入的新包；不再将 `other`
 当作自动放行。新增归属与允许方向须先按 Owner 边界决定，不能靠 baseline 豁免未知层。
 
-规则与现状不一致时，将核实的调用链登记到
-[ARCHITECTURE_MAPPING.md](ARCHITECTURE_MAPPING.md)。Mapping 描述差距，不覆盖本节规则；
+规则与现状不一致时，以核实的调用链为准登记缺口。债务记录不覆盖本节规则；
 不得为了让现状"合规"而放宽本节，也不得在未修代码的情况下声称已合规。
 
 ## 三、禁止的依赖方向
@@ -139,8 +138,7 @@ Director 需要文本 LLM 才能工作，因此存在受限例外：
 - **允许**：Director 经由 `app/contracts/` 声明的端口/契约访问文本推理能力。
 - **禁止**：Director 直接调用媒体 Provider；Director 逻辑内写死 Provider 参数。
 - 现状 `director/text_transport.py` 直接 import `providers.registry` /
-  `providers.model_profiles.*` / `providers.contracts.*`，属**待收敛例外**，
-  见 [ARCHITECTURE_MAPPING.md](ARCHITECTURE_MAPPING.md) §4 问题 3。
+  `providers.model_profiles.*` / `providers.contracts.*`，属**待收敛例外**。
 
 ### 4.4 Production 不得依赖 Director 业务
 
@@ -243,6 +241,11 @@ facade / compatibility import；当前未发布策略要求直接更新调用方
   不证明反射/计算式导入、前端 HTTP 路径或业务调用语义合规，这些仍由专门测试和 Review 验证。
 
 ## 机构版执行与领域装配
+
+- API 在原事务中注入 Production 事实读取。项目列表在访问授权后的同一查询读取正式封面与计数，场景结构变更锁定被移动镜头关联的实验，并用同一影响数据重验确认指纹。模型连接仍校验工作空间和连接修订，生成证据由 Production 按精确运行和产物读取。
+- Worker 在已选择的项目范围内注入生产观察、跟踪和首次发送前的正文来源核验。预览、准入、事件处理和恢复各自保留作用域与原执行身份。
+- 导演的窗口预算、计数回执及预检错误使用 TextBinding 共享事实；协议格式、请求哈希及实际预检归 Provider。API 的工作流视图经 Production 读取具体模型合同的参考容量，分别呈现无法解析、无该槽和无上限。
+
 
 沿现有分类和ALLOWED依赖，不新增任意跨层的Application/Composition包。
 具体新叶模块可按实现切片细分，但所有者如下，不能通过路径重分类改变正式事实归属。

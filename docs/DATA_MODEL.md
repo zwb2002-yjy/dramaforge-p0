@@ -220,9 +220,7 @@ tag data before enforcing the canonical constraints.
 
 ## Schema invariants
 
-- Alembic has one source head: 20261203_0145 (verify with `alembic heads`); deployed
-  instances follow [EXECUTION_STATUS](implementation/EXECUTION_STATUS.md) instead of this
-  page (the 8080 workbench currently runs 20261125_0140).
+- Alembic has one source head: 20261203_0145 (verify with `alembic heads`).
 - Metadata registration is centralized in app/model_registry.py.
 - ProviderOperation is NodeRun-owned only.
 - Identity reference resolution is explicit and version-pinned.
@@ -253,8 +251,7 @@ Golden fixture 使用当前 ExperimentBranch，不再为旧轨制造新样本。
 ## 创作体验改进：目标数据演进
 
 **状态：迁移设计约束，待实现/待验收。** 本节不改变前文当前 Alembic head，也不预设
-迁移编号、宣称新增列已存在或授权升级运行实例。身份、迁移与恢复回归见
-[主链工程约束](ARCHITECTURE_MAPPING.md#creation-improvement-contract)的 AC-03/08/15/16。
+迁移编号、宣称新增列已存在或授权升级运行实例。身份、迁移与恢复回归遵循 [DEVELOPMENT.md](DEVELOPMENT.md)。
 
 ### 连接与绑定身份
 
@@ -403,9 +400,8 @@ blocked 只作结果/UI 分类，不扩展数据库 CHECK。
 <a id="institution-schema"></a>
 ## 机构版数据合同
 
-本节是机构版数据结构、权限和事实归属的唯一领域合同。具体已建字段与迁移头以当前 ORM/Alembic 为准；实际运行实例和验收状态见 implementation/EXECUTION_STATUS。旧设计批次的“无研究/无持续目标/实例未知”等快照不再作为现状。
-本节历史 D2/D7 表和旧验收条目中的 RLS/GUC、专用 checkpoint 登录及逐表角色 GRANT/REVOKE 是旧口径，
-不是现行安装链的权限实现或验收证据。现行授权及数据库约束见[当前应用授权与后台归属](#当前应用授权与后台归属)。
+本节是机构版数据结构、权限和事实归属的唯一领域合同。具体已建字段与迁移头以当前 ORM/Alembic 为准。
+现行授权及数据库约束见[当前应用授权与后台归属](#当前应用授权与后台归属)。
 
 项目包含作品类型与分集；资料提取、研究修订、知识发布、公共固定引用、持续目标/计划/业务步骤、外发依据和成片交付分别保留自己的真实身份。生产仍归原 Graph/NodeRun/ProviderOperation/Artifact 链，不另建生产事实库。
 

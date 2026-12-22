@@ -48,7 +48,8 @@ Workbench execution-plan preview → executions dispatch → Outbox → Arq Work
 | `voice_path.py` | 冻结配音身份校验、显式语音实现执行及 Artifact 持久化 |
 
 这些模块不恢复已退役的 controlled Director workflow、budget、batch 或历史生产路径。
-仍在使用的 workflow 模板依赖及边界债务以 [ARCHITECTURE_MAPPING.md](ARCHITECTURE_MAPPING.md) 为准。
+仍在使用的 workflow 模板依赖及边界债务由
+[`scripts/architecture-baseline.json`](../scripts/architecture-baseline.json) 记录。
 准备阶段与网络阶段的拆分不改变事务边界：提交标记必须在 paid call 前持久化，
 resume 不重编译或重复提交，取消和下载失败仍按原有恢复语义处理。
 Provider 特定的 reference URL/bytes 决策在 provider delivery 层内部。
@@ -203,8 +204,8 @@ Repair 的“等待生成 / 等待审核与正式采用 / 可继续下一步 / �
 
 ## 主链运行时要求（RT-01 至 RT-08）
 
-对应行为回归为 AC-07 / AC-08 / AC-15 / AC-17。资源负载、阈值与默认并发值见
-[ARCHITECTURE_MAPPING.md §6.3](ARCHITECTURE_MAPPING.md#creation-resource-baselines)。
+对应行为回归为 AC-07 / AC-08 / AC-15 / AC-17。资源负载、阈值与默认并发值以现有测试与
+[DEVELOPMENT.md](DEVELOPMENT.md) 的验证入口为准。
 
 当前事实：`execution/provider_execution.py` 每个短作业只观察一次远端任务，非终态通过
 `next_attempt_at` 与事务 Outbox 让出 Worker；dispatcher 另有独立恢复扫描。
@@ -346,7 +347,7 @@ Repair 的“等待生成 / 等待审核与正式采用 / 可继续下一步 / �
   不以停止后端必要恢复扫描换取“零后台请求”。
 
 本节的离线测试与资源驱动需要随实现补入现有测试/脚本，不能当成现在已有的命令。
-三类真实作品和作品评审按[机构版验收矩阵](implementation/TEST_EVIDENCE.md)的 T15、T16 验收。
+三类真实作品和作品评审按 [RELEASE.md](RELEASE.md) 的发布与签收条件验收。
 不在本节新增运行部署、付费操作或迁移授权。
 
 ## 机构业务流程的生产交接

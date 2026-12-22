@@ -148,7 +148,7 @@ LangGraph、生产事实链、用户门、执行身份和付费授权不是依�
 工作树隔离和提交按[项目授权规则](../AGENTS.md#git-and-ownership)执行。主 Agent 按
 [并行分支整合与验收复用](#并行分支整合与验收复用)核对最终候选。回滚只还原本切片代码，
 不删除历史事实、证据或数据卷。
-ARCHITECTURE_MAPPING 只记录长期架构决策、真实结构债务及已授权目标；临时跨模块修复、
+长期架构决策、真实结构债务及已授权目标只记录在各领域权威文档；临时跨模块修复、
 分工与进度留在现有对话，不追加到架构文档。结果在对话/既有证据中报告，完成后不保留
 逐轮任务副本或新建平行治理规则库。
 
@@ -283,8 +283,8 @@ Owner 发布门禁；不会运行真实 Provider 生成。
 
 ## 运行健康检查与真实验收驱动的区别
 
-`/health`、`/gateway-health` 和容器状态用于核对运行状态与来源。机构版生产与成片验证使用
-[真实隔离旅程及目标机验收](implementation/TEST_EVIDENCE.md)中的 T15、T16。
+`/health`、`/gateway-health` 和容器状态用于核对运行状态与来源。机构版生产与成片验证按
+[机构版验证合同](#机构版验证合同)执行。
 
 [prove_formal_live_chain.py](../scripts/prove_formal_live_chain.py) 用于单镜头诊断，默认地址为
 `http://127.0.0.1:8080`。注册、创建项目和导入会写入目标实例。执行前显式指定已安排的
@@ -303,8 +303,8 @@ Owner 发布门禁；不会运行真实 Provider 生成。
 
 ## 主链回归与机构版验收
 
-主链的行为断言与资源基准见 [ARCHITECTURE_MAPPING.md §6](ARCHITECTURE_MAPPING.md#creation-improvement-contract)，
-机构版首发验收见[机构版矩阵](implementation/TEST_EVIDENCE.md)和 [V1 发布条件](V1_STATUS.md)。
+主链的行为断言与资源基准以现有测试、CI 和上文完整验证入口为准，
+机构版首发验收见 [RELEASE.md](RELEASE.md)。
 
 | 层级 | 覆盖内容 | 通过能说明什么 |
 |---|---|---|
@@ -374,8 +374,7 @@ docker compose --profile maintenance run --rm maintenance restore-verify \
 
 ## 机构版验证合同
 
-验收条件见 [PHASE_GATES](implementation/PHASE_GATES.md)，具体候选与运行结果见
-[EXECUTION_STATUS](implementation/EXECUTION_STATUS.md) 和 [TEST_EVIDENCE](implementation/TEST_EVIDENCE.md)。
+验收按 [RELEASE.md](RELEASE.md) 的发布与签收条件执行。
 分别记录原型交互、单测、真实 PG、完整容器门、真实作品与目标机验收。
 
 ### 已核对的执行入口

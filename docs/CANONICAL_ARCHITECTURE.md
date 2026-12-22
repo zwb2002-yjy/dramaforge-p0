@@ -17,10 +17,9 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 | [PRODUCTION_GRAPH.md](PRODUCTION_GRAPH.md) | Graph / Node / NodeRun 怎么定义与组织执行计划 |
 | [DOMAIN_VOCABULARY.md](DOMAIN_VOCABULARY.md) | 项目里的词只能是什么意思 |
 | [MODULE_BOUNDARIES.md](MODULE_BOUNDARIES.md) | 模块之间谁能依赖谁 |
-| [ARCHITECTURE_MAPPING.md](ARCHITECTURE_MAPPING.md) | 当前代码 → 目标架构的映射与差距 |
 
 **当前实现事实以代码、迁移、测试和运行证据为准。** 本文件定义长期架构原则；
-当前差距、待决设计与迁移任务归 ARCHITECTURE_MAPPING，不把参考方案当作必须实施的任务。
+当前实现差距以源码和领域文档为准，不把参考方案当作必须实施的任务。
 规则冲突须诊断，不能把错误实现改写成目标行为。验证与记录方式归 DEVELOPMENT，
 宪法不要求每次编辑运行全量测试、创建报告、增加抽象层或迁移目录。
 
@@ -120,7 +119,6 @@ Director Runtime **不允许**：
 - 绕过 Apply / Save / Formal / Export 用户门。
 
 当前实现见 [DIRECTOR_RUNTIME.md](DIRECTOR_RUNTIME.md)。
-当前代码的越界点见 [ARCHITECTURE_MAPPING.md](ARCHITECTURE_MAPPING.md)。
 
 机构版目标按已确认O1–O3增加MasterRun持续目标、不可变计划与BusinessFlow业务步骤事实，
 仍由同一Director Runtime组织；不是新的Agent引擎或Production Runtime。Turn是有界轮次，
@@ -217,7 +215,7 @@ Creative Layer：
 
 逻辑边界不由目录名称决定。Creative Layer 应能在不启动 Director Runtime 的前提下
 解析 Style、解析 Skill、编译 VisualBible、编译 ShotLanguage、生成/验证 CreativeIntent。
-当前物理位置与真实越界见 ARCHITECTURE_MAPPING §2、§4；整理任务不自动授权搬迁目录。
+当前物理位置与真实越界以源码和模块依赖检查为准；整理任务不自动授权搬迁目录。
 
 ---
 
@@ -271,8 +269,7 @@ backend/app/director/creative_capabilities/creative_compiler.py
 ### 4.2 表达形式不等于新增架构义务
 
 唯一创意语义合同不要求把现有嵌套字段改成平铺字段，也不要求建立第二份 schema。
-历史执行方案的字段布局是设计参考，不是当前迁移命令。是否调整结构须有具体用例、
-消费者和迁移收益，按规则变更流程处理；待决项统一记录在 ARCHITECTURE_MAPPING。
+是否调整结构须有具体用例、消费者和迁移收益，按规则变更流程处理。
 
 ### 4.3 参考意图已在契约层定义
 
@@ -317,7 +314,7 @@ Frontend UI 经统一 API Client 访问 Backend API；API 与 Worker 是不同�
 - Creative Layer 不允许知道具体 Runtime。
 
 可执行判定规则与布局参考见 [MODULE_BOUNDARIES.md](MODULE_BOUNDARIES.md)，
-当前违规调用链只由 [ARCHITECTURE_MAPPING.md](ARCHITECTURE_MAPPING.md) 记录。
+实际依赖检查由 `scripts/arch_import_scan.py --check` 执行。
 
 ---
 

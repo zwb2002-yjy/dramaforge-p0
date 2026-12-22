@@ -1,6 +1,6 @@
 # CREATION_FLOW — 唯一创作主链权威
 
-Status: current / Updated: 2026-11-24（发布与运行身份另见 V1_STATUS.md）
+Status: current / Updated: 2026-11-24（发布与签收见 [RELEASE.md](RELEASE.md)）
 （入口见 [CURRENT.md](CURRENT.md)）
 
 本文件是**产品路径的唯一 canonical 定义**。CURRENT / CANONICAL_ARCHITECTURE /
@@ -97,8 +97,7 @@ evaluator is unavailable.
 
 ## 创作体验开发目标：主链内的预览与修改
 
-主链行为见 [PRODUCT.md](PRODUCT.md)，工程回归见
-[ARCHITECTURE_MAPPING.md §6](ARCHITECTURE_MAPPING.md#creation-improvement-contract)。
+主链行为见 [PRODUCT.md](PRODUCT.md)。
 机构版作品交付范围见[产品合同](PRODUCT.md#institution-product)。
 下述预览增强不会新增主链、正式产物类别或收费触发方式。上文的 OpenCut handoff
 表示现有适配/交接，不表示当前已内嵌完整 OpenCut 可视编辑器。

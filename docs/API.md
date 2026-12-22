@@ -375,8 +375,8 @@ source initialization and native orchestration checks follow DEVELOPMENT's host-
 ## 创作体验改进：目标 API 扩展
 
 **状态：待实现/待验收。** 本节是开发约束，不是当前 OpenAPI；语义字段清单不预先
-宣称具体 DTO 或 endpoint 已存在。需求与回归见 [主链工程约束](ARCHITECTURE_MAPPING.md#creation-improvement-contract)、
-MODEL_PROVIDER 的 MP-01–MP-12 和 FRONTEND_WORKBENCH 的 UI-01–UI-13。
+宣称具体 DTO 或 endpoint 已存在。需求与回归见 [MODEL_PROVIDER](MODEL_PROVIDER.md) 和
+[FRONTEND_WORKBENCH](FRONTEND_WORKBENCH.md) 中的对应合同。
 优先演进 Route ownership 中的现有领域入口，禁止另建通用生成/任务/模型代理 API。
 
 ### 连接、发现与默认模型
@@ -395,7 +395,7 @@ URL+Key 可以在同一向导提交，但 UI 必须明确各写入结果。若�
 
 无目录接口按 MP-04 区分“未提供目录”与“认证拒绝”。首次计费验证须绑定精确合同、模型、
 输入、授权和幂等命令，走既有生产事实；明确 401/403、无合同、无权限/授权仍拒绝。
-普通生成不因手动输入 ID 自动获得首次验证豁免。该演进必须补齐 ADR 0005 的适用说明。
+普通生成不因手动输入 ID 自动获得首次验证豁免。该演进必须保留 Provider 插件驱动、可配置接入的边界。
 
 ### 最终请求预览、提交与回执
 

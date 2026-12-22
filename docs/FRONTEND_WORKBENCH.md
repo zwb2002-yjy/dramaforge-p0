@@ -16,8 +16,8 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 
 Owner 在 N07 要求重做前端展示与模型配置，随后在 N08 和 N10 确定工作台与三级模型配置；当前采用以项目导演对话为中心的单项目工作台，路由、导航、用户门位置和界面术语见 [INFORMATION_ARCHITECTURE](INFORMATION_ARCHITECTURE.md)。
 机构用户表达创作目标，Director 协助组织工作，用户在关键节点明确确认并查看成果。
-普通入口、退役范围和工程验证分别见[产品合同](PRODUCT.md#institution-product)、
-[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)和[执行状态](implementation/EXECUTION_STATUS.md)。
+普通入口、退役范围和工程验证分别见[产品合同](PRODUCT.md#institution-product)和
+[机构版适用范围](CANONICAL_ARCHITECTURE.md#institution-scope)。
 默认语音按 N06 使用项目指定模型，缺少配置时提供项目设置入口。Apply、Save、Formal 和 Export 各自独立，
 沿用既有的执行身份与外发边界。
 
@@ -518,8 +518,7 @@ frontend/src/
 
 状态：**完整目标未验收，部分基础已实现**。以下条款定义现有工作台的收敛目标，不表示将整套功能
 重新实现。列出的「现状」是制定合同时的代码事实；实现任务必须核对目标部署版本，
-复用已经满足的部分，并为缺口提供证据。依赖顺序、跨领域需求和统一验收矩阵见
-[ARCHITECTURE_MAPPING.md](ARCHITECTURE_MAPPING.md)；模型发现、资格、适配与提示词
+复用已经满足的部分，并为缺口提供证据。模型发现、资格、适配与提示词
 编译以 [MODEL_PROVIDER.md](MODEL_PROVIDER.md) 为领域权威，API 形状沿用生成契约。
 
 这些目标只改进 [CREATION_FLOW.md](CREATION_FLOW.md) 的同一条主链。现有 Project、

@@ -136,7 +136,6 @@ Graph 的 `definition` 是一个 JSON 文档（`GraphVersion.definition`），�
 FinalFilm 的 Worker 入口按持久化 NodeRun 核对应用归属，并负责事务、上传日志和失败恢复；媒体准备/渲染、
 交付媒体校验、Artifact/Export 事实写入分别由内部函数处理。媒体处理不打开数据库
 事务，事实写入不自行提交；上传前日志提交、交付成对提交与清理顺序保持一致。
-详见 [ARCHITECTURE_MAPPING.md](ARCHITECTURE_MAPPING.md) §4 问题 5。
 
 ---
 
@@ -269,8 +268,7 @@ Review 节点产出证据 Artifact，作为分支判定依据。
 **尚未成形：** 一个独立的 **Production Planner**，即"由 CreativeIntent + 现有 Artifact
 + Formal 状态 + ModelCapability + 修改范围自动推导出**最小** ProductionGraph"的角色。
 当前最小重算由调用方（Workbench 阶段选择 / 修复计划 / 可复用产物声明）驱动，而不是由
-规划器自动推导。这是待实施的收敛目标，范围与优先级见
-[ARCHITECTURE_MAPPING](ARCHITECTURE_MAPPING.md)；不按历史 Phase 编号自动启动。
+规划器自动推导。这是尚未实施的收敛目标。
 
 ---
 
