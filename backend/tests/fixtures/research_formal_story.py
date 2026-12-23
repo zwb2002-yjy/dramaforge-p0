@@ -133,9 +133,9 @@ def _chat_tool(request, name, arguments):
     )
 
 
-async def _licensed_still(db, actor, project, store):
+async def _licensed_still(db, actor, project, store, *, size=(32, 32)):
     image = BytesIO()
-    Image.new("RGB", (32, 32), "#204060").save(image, format="PNG")
+    Image.new("RGB", size, "#204060").save(image, format="PNG")
     stored = await store.put_bytes(
         object_key=f"projects/{project.id}/research-pg/still.png",
         data=image.getvalue(),
@@ -149,8 +149,8 @@ async def _licensed_still(db, actor, project, store):
         content_hash=stored.content_hash,
         byte_size=stored.byte_size,
         object_key=stored.object_key,
-        width=32,
-        height=32,
+        width=size[0],
+        height=size[1],
     )
     db.add(artifact)
     await db.flush()

@@ -294,7 +294,11 @@ Completed turns persist a deterministic `response_summary.effect` projection wit
 `no_zero_tool_completion`, `utilization_in_band`, and `schema_share_bounded` verdicts. Each
 verdict records `passed` (`true`, `false`, or `null`), applicability, a reason, and bounded
 numeric evidence. Tool necessity comes from the accepted intent and frozen tool contract.
-Discussion turns are inapplicable, and unrecognized contracts have unknown applicability.
+For the tool check, discussions are inapplicable and unrecognized contracts have unknown
+applicability. A required turn needs at least one completed receipt with `ok=true`.
+Attempts alone cannot satisfy this check. If the recorded total is absent or a positive
+total lacks matching receipts, the result is unknown. A successful call does not establish
+that the Director selected the right tool or delivered the user's goal.
 Utilization uses the final model pass's provider-reported prompt tokens and declared context
 window, with an inclusive valid band of 45-85%. Schema share uses final-pass tool schema bytes
 divided by prompt bytes, with a 25% limit. Missing evidence remains unknown.
@@ -306,6 +310,15 @@ verdicts after the first terminal completion is committed. Duplicate terminal fi
 request replays preserve the original count. The persisted effect summary is authoritative. These
 Prometheus counters are process-local and can miss an increment if a worker exits after the
 database commit and before the counter update.
+
+[The read-only report](../scripts/agent_metrics_report.py) rechecks the selected turns
+against their tool receipts. Historical stored verdicts retain their original meaning.
+`sample.truncated` marks a limited window. `proposal_turns` compares context diagnostics
+with same-version reads **before** each successful proposal. Missing target evidence stays
+unknown. Inspect `in_bounds_but_unread` for turns where both budget checks passed despite
+an absent or stale read. Compare successful-call P95 with all timed attempts, failures
+and missing samples. Missing baseline tools, failures or missing timings prevent a positive
+comparison. An observed regression remains a failure even with other evidence missing.
 
 ## 镜头批量制作提案
 

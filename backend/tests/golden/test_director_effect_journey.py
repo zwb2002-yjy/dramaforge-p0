@@ -76,6 +76,8 @@ def _read_facts(rows: list[DirectorToolCall]) -> tuple[ToolCallFacts, ...]:
         row.result.get("latency_ms"),
         len(json.dumps(row.result, ensure_ascii=False).encode()),
         row.result.get("observed_versions", {}),
+        f"shot:{row.result['data']['target_shot_id']}"
+        if row.tool_name == "shot_prompt_propose" and row.result.get("ok") else None,
     ) for row in rows)
 
 
@@ -178,6 +180,7 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
     accepted_ordinal = 0
     history_visible = False
     memory_retained = False
+    preference_id = None
     for work_type, count in zip(BRIEFS, (7, 6, 7), strict=True):
         async with world.factory.begin() as session:
             project = await session.get(Project, world.service.project_id)
@@ -213,7 +216,7 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
                 assert turn is not None
                 rows = list(await session.scalars(select(DirectorToolCall).where(
                     DirectorToolCall.turn_id == turn.id,
-                )))
+                ).order_by(DirectorToolCall.step)))
             calls = _read_facts(rows)
             assert all(set(call.observed_versions) <= allowed for call in calls)
             facts = TurnFacts(
@@ -221,12 +224,16 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
                 object_map(turn.response_summary.get("context")),
                 object_map(turn.intent_snapshot.get("history_selection")),
                 object_map(turn.response_summary.get("memory_update")), calls,
-                frozenset({f"shot:{world.shot_id}"}) if result.proposal_ids else frozenset(),
                 result.stop_reason, requires_tools=True,
             )
             assert f"shot:{world.shot_id}" in facts.read_entities
-            assert no_zero_tool_completion(facts).passed is not False
-            assert tool_choice_hit(facts, frozenset({"shot_get"})).passed
+            assert no_zero_tool_completion(facts).passed is (
+                None if accepted_ordinal == 20 else True
+            )
+            expected_tools = {"shot_get"}
+            if accepted_ordinal == 18:
+                expected_tools.add("shot_prompt_propose")
+            assert tool_choice_hit(facts, expected_tools).passed
             if accepted_ordinal == 6:
                 history_visible = any(
                     message.role == "user" and message.content.startswith("第1轮。")
@@ -237,21 +244,45 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
                 async with world.factory() as session:
                     message = await session.get(DirectorMessage, result.assistant_message_id)
                     [entry] = message.metadata_json["conversation_memory"]["entries"]
+                    preference_id = entry["id"]
                     assert entry["stability"] == ("scoped" if baseline else "thread")
                     assert (f"shot:{world.shot_id}" in entry["observed_versions"]) is baseline
             if accepted_ordinal == 13:
                 prior = object_map(facts.memory.get("previous"))
                 assert prior["invalidated_items"] == int(baseline)
-                memory_retained = memory_survives_unrelated(facts, unrelated_change=True).passed
+                assert preference_id is not None
+                memory_retained = memory_survives_unrelated(
+                    facts, expected_ids=frozenset({preference_id}),
+                ).passed
                 assert memory_retained is not baseline
             if accepted_ordinal == 17 and not baseline:
                 assert utilization_in_band(facts).passed
                 assert schema_share_bounded(facts).passed
+                # A larger prompt is useful only if the model actually sees the decision.
+                assert any(
+                    item["id"] == preference_id and item["quotes"] == [PREFERENCE]
+                    for message in upstream.inputs[seen_before] if message.role == "system"
+                    and message.content.startswith("{")
+                    for item in json.loads(message.content).get("conversation_memory", {})
+                    .get("items", [])
+                )
             if accepted_ordinal == 18:
                 assert len(result.proposal_ids) == 1
                 assert proposal_targets_were_read(facts).passed
+                async with world.factory() as session:
+                    [item] = await session.scalars(select(DirectorProposalItem).where(
+                        DirectorProposalItem.proposal_id == result.proposal_ids[0],
+                    ))
+                    shot = await session.get(Shot, world.shot_id)
+                    assert shot and shot.image_prompt == ""
+                    assert item.status == "pending" and item.expected_target_version == shot.version
+                    assert item.payload["shot_id"] == str(shot.id)
+                    assert item.payload["image_prompt"] == "从低处拍桥下水面，保留灯影。"
+            else:
+                assert not result.proposal_ids
             if accepted_ordinal == 20:
-                assert typed_halt(facts, expected_limit=True).passed
+                assert typed_halt(facts, expected_reason="model_output_truncated").passed
+                assert result.halt_receipt and result.halt_receipt.reason == result.stop_reason
             assert all(
                 context["prompt_tokens"] + context["completion_tokens"]
                 <= budget["context_window_tokens"]
@@ -281,7 +312,8 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
                           for call in facts.calls),
         "zero_tool_completions": sum(no_zero_tool_completion(facts).passed is False
                                      for facts in collected),
-        "proposal_turns": sum(bool(facts.proposal_targets) for facts in collected),
+        "proposal_turns": sum(any(call.proposal_target for call in facts.calls)
+                              for facts in collected),
         "long_turn_context": dict(collected[16].context),
         "utilization_median": median(utilization),
         "utilization_in_band": sum(0.45 <= value <= 0.85 for value in utilization),
@@ -524,11 +556,13 @@ async def test_director_reports_repeated_reads_from_committed_receipts(agent_wor
         object_map(turn.response_summary.get("context")),
         object_map(turn.intent_snapshot.get("history_selection")),
         object_map(turn.response_summary.get("memory_update")), _read_facts(rows),
-        frozenset(), result.stop_reason, requires_tools=True,
+        result.stop_reason, requires_tools=True,
     )
     hit = tool_choice_hit(facts, frozenset({"shot_get"}))
     distinct_reads = len({(row.tool_name, row.args_hash) for row in rows})
-    assert hit.passed and typed_halt(facts, expected_limit=True).passed and distinct_reads == 1
+    assert hit.evidence["hit_rate"] == 1 and hit.evidence["extra"] == 4
+    assert hit.passed is False and distinct_reads == 1
+    assert typed_halt(facts, expected_reason="repeated_tool_call").passed
     print(json.dumps({
         "fixture": "ordinary_director_repeated_read",
         "tool_choice": hit.evidence,

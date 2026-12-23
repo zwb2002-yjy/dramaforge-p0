@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections import Counter
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from math import ceil
 
@@ -23,7 +24,7 @@ class ToolCallFacts:
     latency_ms: int | None
     result_bytes: int
     observed_versions: Mapping[str, int]
-    entities: frozenset[str] = frozenset()
+    proposal_target: str | None = None
 
 
 @dataclass(frozen=True)
@@ -35,20 +36,14 @@ class TurnFacts:
     history: Mapping[str, object]
     memory: Mapping[str, object]
     calls: tuple[ToolCallFacts, ...]
-    proposal_targets: frozenset[str]
     wait_reason: str | None = None
     requires_tools: bool | None = None
-    tool_call_count: int | None = None
-
-    @property
-    def observed_tool_calls(self) -> int:
-        return len(self.calls) if self.tool_call_count is None else self.tool_call_count
 
     @property
     def read_entities(self) -> frozenset[str]:
         return frozenset(
             key for call in self.calls if call.risk == "READ" and call.ok
-            for key in set(call.observed_versions) | call.entities
+            for key in call.observed_versions
         )
 
 
@@ -60,7 +55,7 @@ class Verdict:
     evidence: dict[str, object]
 
 
-def _runtime_requires_tools(intent_snapshot: Mapping[str, object]) -> bool | None:
+def requires_tools(intent_snapshot: Mapping[str, object]) -> bool | None:
     """Use only the accepted intent and frozen tool contract for applicability."""
     intent = intent_snapshot.get("intent")
     if intent == "conversation" or intent_snapshot.get("purpose") == "discussion":
@@ -77,26 +72,29 @@ def _runtime_requires_tools(intent_snapshot: Mapping[str, object]) -> bool | Non
     return bool(tools)
 
 
-def runtime_turn_facts(
-    *,
-    turn_status: str,
-    turn_kind: str,
-    intent_snapshot: Mapping[str, object],
-    response_summary: Mapping[str, object],
-) -> TurnFacts:
-    context = object_map(response_summary.get("context"))
-    return TurnFacts(
-        turn_status=turn_status,
-        turn_kind=turn_kind,
-        token_usage={},
-        context=context,
-        history={},
-        memory={},
-        calls=(),
-        proposal_targets=frozenset(),
-        requires_tools=_runtime_requires_tools(intent_snapshot),
-        tool_call_count=nonnegative_int(response_summary.get("tool_calls")),
-    )
+def _tool_completion(
+    turn: TurnFacts, count: int | None, successes: int | None,
+) -> Verdict:
+    evidence: dict[str, object] = {"requires_tools": turn.requires_tools}
+    completed = turn.turn_status == "completed" and turn.turn_kind == "agent"
+    if completed and turn.requires_tools is None:
+        return Verdict("P2", None, "tool_applicability_unknown", evidence)
+    if count is not None:
+        evidence["calls"] = count
+    if not completed or turn.requires_tools is False:
+        return Verdict("P2", None, "no_completed_task_requiring_tools", evidence)
+    if count is None:
+        return Verdict("P2", None, "missing_tool_call_count", evidence)
+    if count == 0:
+        return Verdict("P2", False, "compared", evidence)
+    if successes is None or not 0 <= successes <= count:
+        return Verdict("P2", None, "missing_tool_receipts", evidence)
+    evidence["successful_calls"] = successes
+    return Verdict("P2", successes > 0, "compared", evidence)
+
+
+def no_zero_tool_completion(turn: TurnFacts) -> Verdict:
+    return _tool_completion(turn, len(turn.calls), sum(call.ok for call in turn.calls))
 
 
 def runtime_effect_verdict(
@@ -105,34 +103,17 @@ def runtime_effect_verdict(
     turn_kind: str,
     intent_snapshot: Mapping[str, object],
     response_summary: Mapping[str, object],
+    tool_results: tuple[bool, ...] = (),
 ) -> dict[str, object]:
-    """Project the runtime-safe P2-P4 verdicts without inferring missing evidence."""
-    turn = runtime_turn_facts(
-        turn_status=turn_status,
-        turn_kind=turn_kind,
-        intent_snapshot=intent_snapshot,
-        response_summary=response_summary,
+    """Compare the aggregate with terminal receipts, without exposing tool contents."""
+    turn = TurnFacts(
+        turn_status, turn_kind, {}, object_map(response_summary.get("context")), {}, {}, (),
+        requires_tools=requires_tools(intent_snapshot),
     )
-    zero_tool = no_zero_tool_completion(turn)
-    if (
-        turn.turn_status == "completed" and turn.turn_kind == "agent"
-        and turn.requires_tools is True and turn.tool_call_count is None
-    ):
-        zero_tool = Verdict(
-            "P2", None, "missing_tool_call_count", {"requires_tools": True},
-        )
-    elif (
-        turn.turn_status == "completed" and turn.turn_kind == "agent"
-        and turn.requires_tools is None
-    ):
-        zero_tool = Verdict(
-            "P2", None, "tool_applicability_unknown", {"requires_tools": None},
-        )
-    else:
-        # Runtime receives an aggregate call count, not read-entity evidence.
-        zero_tool = Verdict(zero_tool.name, zero_tool.passed, zero_tool.reason, {
-            key: value for key, value in zero_tool.evidence.items() if key != "facts_read"
-        })
+    count = nonnegative_int(response_summary.get("tool_calls"))
+    zero_tool = _tool_completion(
+        turn, count, sum(tool_results) if len(tool_results) == count else None,
+    )
     verdicts = (
         ("no_zero_tool_completion", zero_tool),
         ("utilization_in_band", utilization_in_band(turn)),
@@ -156,28 +137,32 @@ def runtime_effect_verdict(
 
 
 def proposal_targets_were_read(turn: TurnFacts) -> Verdict:
-    missing = turn.proposal_targets - turn.read_entities
-    return Verdict(
-        "P1", not missing if turn.proposal_targets else None,
-        "compared" if turn.proposal_targets else "no_structured_targets",
-        {"targets": len(turn.proposal_targets), "unread": len(missing)},
-    )
-
-
-def no_zero_tool_completion(turn: TurnFacts) -> Verdict:
-    applies = (
-        turn.turn_status == "completed" and turn.turn_kind == "agent"
-        and turn.requires_tools is True
-    )
-    return Verdict(
-        "P2", bool(turn.observed_tool_calls) if applies else None,
-        "compared" if applies else "no_completed_task_requiring_tools",
-        {
-            "calls": turn.observed_tool_calls,
-            "facts_read": len(turn.read_entities),
-            "requires_tools": turn.requires_tools,
-        },
-    )
+    """Receipts are in tool-step order. A later read cannot justify an earlier edit."""
+    reads: dict[str, int] = {}
+    targets = unread = stale = unknown = 0
+    for call in turn.calls:
+        if not call.ok:
+            continue
+        if call.risk == "READ":
+            reads.update(call.observed_versions)
+        elif call.risk == "PROPOSE":
+            targets += 1
+            target = call.proposal_target
+            if not target or target not in call.observed_versions:
+                unknown += 1
+            elif target not in reads:
+                unread += 1
+            elif reads[target] != call.observed_versions[target]:
+                stale += 1
+    evidence: dict[str, object] = {
+        "targets": targets, "unread": unread, "stale": stale, "unknown": unknown,
+    }
+    if unread or stale:
+        return Verdict("P1", False, "missing_prior_versioned_read", evidence)
+    if not targets or unknown:
+        reason = "no_structured_targets" if not targets else "incomplete"
+        return Verdict("P1", None, reason, evidence)
+    return Verdict("P1", True, "compared", evidence)
 
 
 def utilization_in_band(turn: TurnFacts) -> Verdict:
@@ -198,40 +183,47 @@ def schema_share_bounded(turn: TurnFacts) -> Verdict:
     return Verdict(
         "P4", share <= 0.25 if share is not None else None,
         "compared" if share is not None else "missing_prompt_or_schema_bytes",
-        {"schema_share": share},
+        {"schema_share": share, "tools_schema_bytes": schema, "prompt_bytes": prompt},
     )
 
 
-def tool_choice_hit(turn: TurnFacts, expected: frozenset[str]) -> Verdict:
-    actual = {call.tool_name for call in turn.calls if call.ok}
-    hit_rate = len(actual & expected) / len(expected) if expected else None
+def tool_choice_hit(turn: TurnFacts, expected: Collection[str]) -> Verdict:
+    required = Counter(expected)
+    actual = Counter(call.tool_name for call in turn.calls if call.ok)
+    hits = (required & actual).total()
     return Verdict(
-        "P5", hit_rate >= 0.8 if hit_rate is not None else None,
+        "P5", hits == len(expected) == len(turn.calls) if expected else None,
         "compared" if expected else "needs_expected_tools",
-        {"expected_tools": len(expected), "hit_rate": hit_rate},
+        {
+            "expected_tools": len(expected), "hit_rate": hits / len(expected) if expected else None,
+            "missed": len(expected) - hits, "extra": (actual - required).total(),
+            "failed": len(turn.calls) - actual.total(),
+        },
     )
 
 
-def memory_survives_unrelated(turn: TurnFacts, *, unrelated_change: bool) -> Verdict:
+def memory_survives_unrelated(turn: TurnFacts, *, expected_ids: frozenset[str]) -> Verdict:
     active = object_map(turn.memory.get("previous")).get("active_ids")
-    retained = len(active) if isinstance(active, list) else None
-    applies = unrelated_change and retained is not None
+    if not expected_ids or not isinstance(active, list) or not all(
+        isinstance(item, str) for item in active
+    ):
+        return Verdict("P6", None, "needs_memory_comparison", {})
+    missing = len(expected_ids - set(active))
+    unexpected = len(active) - len(expected_ids) + missing
     return Verdict(
-        "P6", bool(retained) if applies else None,
-        "compared" if applies else "needs_unrelated_change_sample",
-        {"selected_items": retained},
+        "P6", not missing and not unexpected, "compared",
+        {"selected_items": len(active), "missing": missing, "unexpected": unexpected},
     )
 
 
-def typed_halt(turn: TurnFacts, *, expected_limit: bool) -> Verdict:
+def typed_halt(turn: TurnFacts, *, expected_reason: str) -> Verdict:
     typed = turn.wait_reason in {
         "context_limit", "model_output_truncated", "deadline_exceeded", "no_progress",
         "repeated_tool_call", "model_call_limit", "tool_call_limit",
     }
     return Verdict(
-        "P7", typed if expected_limit else None,
-        "compared" if expected_limit else "needs_limit_sample",
-        {"typed_limit": typed},
+        "P7", typed and turn.turn_status == "failed" and turn.wait_reason == expected_reason,
+        "compared", {"typed_limit": typed, "reason_matches": turn.wait_reason == expected_reason},
     )
 
 
@@ -244,16 +236,37 @@ def latency_not_regressed(
     calls: Iterable[ToolCallFacts], baseline: Mapping[str, int],
 ) -> Verdict:
     samples: dict[str, list[int]] = {}
+    elapsed: dict[str, list[int]] = {}
+    attempts: Counter[str] = Counter()
+    failures: Counter[str] = Counter()
+    missing: Counter[str] = Counter()
     for call in calls:
-        if call.ok and call.latency_ms is not None:
-            samples.setdefault(call.tool_name, []).append(call.latency_ms)
+        name = call.tool_name
+        attempts[name] += 1
+        if not call.ok:
+            failures[name] += 1
+        if call.latency_ms is None:
+            missing[name] += 1
+        else:
+            elapsed.setdefault(name, []).append(call.latency_ms)
+            if call.ok:
+                samples.setdefault(name, []).append(call.latency_ms)
     current = {name: percentile95(values) for name, values in sorted(samples.items())}
-    compared = {
-        name: value <= baseline[name] for name, value in current.items()
-        if name in baseline and value is not None
-    }
-    return Verdict(
-        "P8", all(compared.values()) if compared else None,
-        "compared" if compared else "needs_same_tool_baseline",
-        {"tool_p95_ms": current, "matched_tools": len(compared)},
+    matched = current.keys() & baseline.keys()
+    regressed = any(
+        value > baseline[name] for name, value in current.items()
+        if value is not None and name in baseline
     )
+    evidence: dict[str, object] = {
+        "tool_p95_ms": current, "matched_tools": len(matched),
+        "attempt_p95_ms": {name: percentile95(values) for name, values in sorted(elapsed.items())},
+        "attempts": dict(attempts), "failures": dict(failures), "missing_latency": dict(missing),
+        "missing_tools": sorted(baseline.keys() - current.keys()),
+    }
+    if regressed:
+        return Verdict("P8", False, "latency_regressed", evidence)
+    if not matched:
+        return Verdict("P8", None, "needs_same_tool_baseline", evidence)
+    if failures or missing or len(matched) != len(baseline):
+        return Verdict("P8", None, "incomplete_or_failed_samples", evidence)
+    return Verdict("P8", True, "compared", evidence)

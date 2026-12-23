@@ -40,7 +40,7 @@ TOOL_DENIALS = Counter(
 )
 NO_ZERO_TOOL_COMPLETION_FAILED = Counter(
     "dramaforge_director_no_zero_tool_completion_failed_total",
-    "Completed applicable Director turns with zero tool calls",
+    "Completed applicable Director turns with zero successful tool receipts",
 )
 UTILIZATION_OUT_OF_BAND = Counter(
     "dramaforge_director_utilization_out_of_band_total",

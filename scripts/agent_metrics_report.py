@@ -24,20 +24,28 @@ from app.director.effect_metrics import (  # noqa: E402
     ToolCallFacts,
     TurnFacts,
     latency_not_regressed,
-    no_zero_tool_completion,
     nonnegative_int,
     object_map,
     proposal_targets_were_read,
+    runtime_effect_verdict,
     schema_share_bounded,
     utilization_in_band,
 )
 
 TURN_QUERY = """
 SELECT id, project_id, status, wait_reason, turn_kind, token_usage,
-       intent_snapshot->>'intent' AS intent, intent_snapshot->>'purpose' AS purpose,
+       jsonb_build_object(
+           'intent', intent_snapshot->'intent', 'purpose', intent_snapshot->'purpose',
+           'goal_state', CASE WHEN jsonb_typeof(intent_snapshot->'goal_state') = 'object'
+                              THEN '{}'::jsonb END,
+           'tools', CASE WHEN jsonb_typeof(intent_snapshot->'tools') = 'array'
+                         THEN CASE WHEN jsonb_array_length(intent_snapshot->'tools') > 0
+                                   THEN '[{}]'::jsonb ELSE '[]'::jsonb END END
+       ) AS tool_contract,
        intent_snapshot->'history_selection' AS frozen_history,
        model_resolution->'text_context_budget'->'context_window_tokens' AS frozen_window,
        response_summary->'model_calls' AS model_calls,
+       response_summary->'tool_calls' AS tool_calls,
        response_summary->'context' AS context,
        response_summary->'history_selection' AS history,
        response_summary->'memory_update' AS memory,
@@ -49,7 +57,7 @@ LIMIT :limit
 """
 
 CALL_QUERY = """
-SELECT turn_id, tool_name, result->'provenance'->>'risk' AS risk,
+SELECT turn_id, tool_name, status, result->'provenance'->>'risk' AS risk,
        result->'ok' AS ok, result->'observed_versions' AS versions,
        result->'latency_ms' AS latency, octet_length(result::text) AS bytes,
        result->'data'->>'target_shot_id' AS shot, result->'data'->>'plan_id' AS plan
@@ -67,8 +75,10 @@ async def report(
         async with engine.begin() as connection:
             await connection.execute(text("SET TRANSACTION READ ONLY"))
             turns = (await connection.execute(
-                text(TURN_QUERY), {"project": project, "start": start, "limit": limit},
+                text(TURN_QUERY), {"project": project, "start": start, "limit": limit + 1},
             )).mappings().all()
+            truncated = len(turns) > limit
+            turns = turns[:limit]
             calls = (await connection.execute(
                 text(CALL_QUERY), {"project": project, "turns": [turn["id"] for turn in turns]},
             )).mappings().all() if turns else []
@@ -76,24 +86,22 @@ async def report(
         await engine.dispose()
 
     by_turn: dict[UUID, list[ToolCallFacts]] = {}
-    targets: dict[UUID, set[str]] = {}
     for row in calls:
         versions = {
             key: version for key, raw_version in object_map(row["versions"]).items()
             if (version := nonnegative_int(raw_version)) is not None and version > 0
             and isinstance(key, str)
         }
+        target = None
+        if row["tool_name"] == "shot_prompt_propose" and row["shot"]:
+            target = f"shot:{row['shot']}"
+        elif row["tool_name"] == "project_delivery_plan_propose" and row["plan"]:
+            target = f"project:{project}"
         by_turn.setdefault(row["turn_id"], []).append(ToolCallFacts(
-            row["tool_name"], row["risk"] or "unknown", row["ok"] is True,
-            nonnegative_int(row["latency"]), row["bytes"], versions,
+            row["tool_name"], row["risk"] or "unknown",
+            row["status"] == "completed" and row["ok"] is True,
+            nonnegative_int(row["latency"]), row["bytes"], versions, target,
         ))
-        if row["ok"] is True and row["tool_name"] == "shot_prompt_propose" and row["shot"]:
-            targets.setdefault(row["turn_id"], set()).add(f"shot:{row['shot']}")
-        if (
-            row["ok"] is True and row["tool_name"] == "project_delivery_plan_propose"
-            and row["plan"]
-        ):
-            targets.setdefault(row["turn_id"], set()).add(f"project:{project}")
 
     output = []
     for row in turns:
@@ -107,23 +115,32 @@ async def report(
         turn = TurnFacts(
             row["status"], row["turn_kind"], usage, context,
             object_map(row["history"] or row["frozen_history"]), object_map(row["memory"]),
-            tuple(by_turn.get(row["id"], ())), frozenset(targets.get(row["id"], ())),
-            row["wait_reason"],
-            row["intent"] in {"create_goal", "continue_goal", "revise_goal"}
-            and row["purpose"] != "discussion",
+            tuple(by_turn.get(row["id"], ())), row["wait_reason"],
         )
         p1 = proposal_targets_were_read(turn)
-        p2 = no_zero_tool_completion(turn)
+        p2 = runtime_effect_verdict(
+            turn_status=turn.turn_status, turn_kind=turn.turn_kind,
+            intent_snapshot=row["tool_contract"], response_summary={"tool_calls": row["tool_calls"]},
+            tool_results=tuple(call.ok for call in turn.calls),
+        )["no_zero_tool_completion"]
         p3 = utilization_in_band(turn)
         p4 = schema_share_bounded(turn)
         output.append({
             "turn_id": str(row["id"]),
+            "status": turn.turn_status,
             "facts_read": len(turn.read_entities),
             "calls": len(turn.calls),
+            "successful_calls": sum(call.ok for call in turn.calls),
             "proposal_targets_read": p1.passed,
-            "nonzero_tool_completion": p2.passed,
+            "proposal_reads": p1.evidence,
+            "nonzero_tool_completion": p2["passed"],
+            "tool_check_reason": p2["reason"],
+            "context_in_bounds": (
+                False if False in (p3.passed, p4.passed)
+                else None if None in (p3.passed, p4.passed) else True
+            ),
             "utilization": p3.evidence["utilization"],
-            "schema_share": p4.evidence["schema_share"],
+            **p4.evidence,
             "prompt_tokens": p3.evidence["prompt_tokens"],
             "completion_tokens": nonnegative_int(turn.context.get("completion_tokens")),
             "history_groups": nonnegative_int(turn.context.get("retained_history_groups")),
@@ -136,10 +153,25 @@ async def report(
             and row["ttfb_ms"] >= 0 else None,
         })
     latency = latency_not_regressed((call for group in by_turn.values() for call in group), golden)
+    # Keep the denominator and counterexamples. A prompt budget is not a quality score.
+    proposals = [row for row in output if row["proposal_reads"]["targets"]]
     return {
+        "sample": {"returned": len(output), "truncated": truncated},
+        "proposal_turns": {
+            "total": len(proposals),
+            "in_bounds": sum(row["context_in_bounds"] is True for row in proposals),
+            "context_unknown": sum(row["context_in_bounds"] is None for row in proposals),
+            "prior_read_verified": sum(row["proposal_targets_read"] is True for row in proposals),
+            "unknown": sum(row["proposal_targets_read"] is None for row in proposals),
+            "in_bounds_but_unread": sum(
+                row["context_in_bounds"] is True and row["proposal_targets_read"] is False
+                for row in proposals
+            ),
+        },
         "turns": output,
         "tool_latency": {
-            **latency.evidence, "P8": latency.passed, "golden_p95_ms": golden,
+            **latency.evidence, "P8": latency.passed, "reason": latency.reason,
+            "golden_p95_ms": golden,
         },
     }
 
