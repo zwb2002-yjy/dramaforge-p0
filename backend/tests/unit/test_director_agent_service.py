@@ -1608,11 +1608,11 @@ async def test_proposal_response_can_record_memory_without_an_extra_model_call(a
         )]),
         _memory_reply("", [_note("preference", "current_user", "画风保持素雅")]).model_copy(update={
             "tool_calls": [AgentToolCall(
-                call_id="memory-propose-shot", name="shot_prompt_propose", arguments={
+                call_id="memory-propose-shot", name="shot_prompt_propose", arguments={"shots": [{
                     "shot_id": str(world.shot_id), "expected_version": 1,
                     "image_prompt": "An understated view of the documented bridge.",
                     "rationale": "Keep the original architecture.",
-                },
+                }]},
             )],
         }),
     )
@@ -1972,10 +1972,10 @@ async def test_formal_story_read_reuses_original_apply_sources_across_threads(
             call_id="read-applied-shot", name="shot_get", arguments={"shot_id": str(shot_id)},
         )]),
         AgentModelResponse(tool_calls=[AgentToolCall(
-            call_id="new-image-prompt", name="shot_prompt_propose", arguments={
+            call_id="new-image-prompt", name="shot_prompt_propose", arguments={"shots": [{
                 "shot_id": str(shot_id), "expected_version": observed_version,
                 "image_prompt": "AI-SOURCE-PROMPT", "rationale": "延续已采用的镜头构图。",
-            },
+            }]},
         )]),
     )
     proposed = await submit(world, other_thread.id, AgentRequest(
@@ -2345,12 +2345,11 @@ async def test_prompt_proposal_is_real_pending_and_never_applies(agent_world: Ag
                 AgentToolCall(
                     call_id="proposal",
                     name="shot_prompt_propose",
-                    arguments={
-                        "shot_id": str(world.shot_id),
-                        "expected_version": 1,
+                    arguments={"shots": [{
+                        "shot_id": str(world.shot_id), "expected_version": 1,
                         "image_prompt": "Keep the documented stone arches.",
                         "rationale": "Preserve the historical structure.",
-                    },
+                    }]},
                 )
             ]
         ),
@@ -2368,6 +2367,81 @@ async def test_prompt_proposal_is_real_pending_and_never_applies(agent_world: Ag
         assert proposal and proposal.status == "pending"
         assert len(items) == 1 and items[0].status == "pending"
         assert shot and shot.image_prompt == "" and shot.version == 1
+        assert await session.scalar(select(func.count(NodeRun.id))) == 0
+        assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
+
+
+@pytest.mark.parametrize("call_order", ["one_read", "same_model_pass", "omits_shot", "complete"])
+async def test_whole_scene_prompt_review_needs_each_delivered_read(
+    agent_world: AgentWorld, call_order: str,
+) -> None:
+    world = agent_world
+    async with world.factory() as session:
+        first = await session.get(Shot, world.shot_id)
+        assert first is not None
+        scene_id = first.scene_id
+        shots = [
+            Shot(
+                project_id=first.project_id, scene_id=scene_id, sort_order=index,
+                shot_number=index, visual_description="Interior" if index == 3 else "Exterior",
+                image_prompt=f"Original light in shot {index}.", dialogue=f"Line {index}.",
+            )
+            for index in range(2, 6)
+        ]
+        session.add_all(shots)
+        await session.flush()
+        ids = [first.id, *(shot.id for shot in shots)]
+        await session.commit()
+
+    thread = await world.service.open_thread(AgentThreadCreate())
+    read = AgentToolCall(
+        call_id="review-scene", name="shots_list", arguments={"scene_id": str(scene_id)},
+    )
+    proposal = AgentToolCall(
+        call_id="dusk-proposal", name="shot_prompt_propose", arguments={
+            "whole_scene_id": str(scene_id),
+            "shots": [
+                {
+                    "shot_id": str(shot_id), "expected_version": 1,
+                    "rationale": "室内没有自然光。" if index == 3 else "统一外景光线。",
+                    **({"image_prompt": f"镜头 {index} 改为傍晚，人物与服装保持不变。"}
+                       if index != 3 else {}),
+                }
+                for index, shot_id in enumerate(ids, 1)
+                if call_order != "omits_shot" or index != 5
+            ],
+        },
+    )
+    if call_order == "one_read":
+        groups = (read_shot(first.id), AgentModelResponse(tool_calls=[proposal]))
+    elif call_order == "same_model_pass":
+        groups = (AgentModelResponse(tool_calls=[read, proposal]),)
+    else:
+        groups = (AgentModelResponse(tool_calls=[read]), AgentModelResponse(tool_calls=[proposal]))
+    model = ScriptedModel(*groups, AgentModelResponse(text="只报告已核对的内容。"))
+    result = await submit(world, thread.id, AgentRequest(
+        content="这个场景的外景都改成傍晚，室内、人物、服装和对白保持不变。",
+        request_key=f"review-scene-{call_order}",
+    ), model=model)
+    async with world.factory() as session:
+        receipt = await session.scalar(select(DirectorToolCall).where(
+            DirectorToolCall.turn_id == result.turn_id,
+            DirectorToolCall.call_id == proposal.call_id,
+        ))
+        assert receipt is not None
+        if call_order != "complete":
+            assert receipt.result["error"]["code"] == (
+                "ShotPromptCoverageRequired" if call_order == "omits_shot"
+                else "ShotPromptReadRequired"
+            )
+            assert not result.proposal_ids
+            assert await session.scalar(select(func.count(DirectorProposal.id))) == 0
+        else:
+            [proposal_id] = result.proposal_ids
+            assert len(model.calls) == 2 and len(result.proposal_item_ids) == 4
+            assert receipt.result["data"]["kept_shots"][0]["shot_id"] == str(ids[2])
+            stored = await world.service.read_thread(thread.id)
+            assert stored["pending_proposal_ids"] == [proposal_id]
         assert await session.scalar(select(func.count(NodeRun.id))) == 0
         assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
 
@@ -2391,7 +2465,10 @@ async def test_scope_denial_skips_reads_or_halts_proposals_and_preserves_receipt
     )
     arguments = {"shot_id": str(sibling_id)}
     if tool_name == "shot_prompt_propose":
-        arguments.update(expected_version=1, image_prompt="Outside scope", rationale="Test")
+        arguments = {"shots": [{
+            "shot_id": str(sibling_id), "expected_version": 1,
+            "image_prompt": "Outside scope", "rationale": "Test",
+        }]}
     model = ScriptedModel(
         AgentModelResponse(tool_calls=[
             AgentToolCall(call_id="denied", name=tool_name, arguments=arguments),
@@ -2784,11 +2861,11 @@ async def test_model_receives_only_safe_proposal_field_diagnostics(
     thread = await world.service.open_thread(AgentThreadCreate())
     model = ScriptedModel(AgentModelResponse(tool_calls=[AgentToolCall(
         name="shot_prompt_propose", call_id="invalid-proposal",
-        arguments={
+        arguments={"shots": [{
             "shot_id": str(world.shot_id), "expected_version": "PRIVATE-BAD-VALUE",
             "image_prompt": "draft", "rationale": "The current framing can be clearer.",
             "private_unknown_key": "PRIVATE-BAD-EXTRA",
-        },
+        }]},
     )]), AgentModelResponse(text="The input needs correction."))
     result = await submit(world, thread.id, AgentRequest(
         content="检验提案参数", request_key="proposal-field-error", intent=intent,
@@ -2815,7 +2892,7 @@ async def test_model_receives_only_safe_proposal_field_diagnostics(
     assert rendered["error"]["retry_class"] == "correct_input"
     assert {(issue["field"], issue["reason"])
             for issue in rendered["error"]["details"]["input_issues"]} == {
-        ("expected_version", "invalid_value"), ("input", "unknown_field"),
+        ("shots", "invalid_value"), ("shots", "unknown_field"),
     }
     assert "PRIVATE-BAD" not in tool.content and "private_unknown_key" not in tool.content
 

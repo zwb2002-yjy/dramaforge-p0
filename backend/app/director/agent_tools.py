@@ -69,6 +69,7 @@ from app.director.agent_proposals import (
     DeliveryPlanProposalInput,
     DeliveryPlanProposalRead,
     ShotPromptProposalInput,
+    ShotPromptProposalRead,
     StoryCastProposalRead,
 )
 from app.director.agent_sources import formal_story_source_basis, read_formal_story_refs
@@ -426,12 +427,14 @@ class _Definition:
     outputs: type[BaseModel]
     scopes: tuple[str, ...] = ("project", "story", "scene", "shot")
     risk: Literal["READ", "PROPOSE"] = "READ"
+    version: str = "1"
 
     def spec(self, *, typed_result_limits: bool = False) -> ToolSpec:
         input_schema = _compact_input_schema(self.inputs.model_json_schema())
         output_schema = self.outputs.model_json_schema()
         spec = ToolSpec(
             name=self.name,
+            version=self.version,
             description=self.description,
             input_schema=input_schema,
             output_schema=output_schema,
@@ -583,11 +586,12 @@ _DEFINITIONS = (
     ),
     _Definition(
         "shot_prompt_propose",
-        "Propose exactly one image OR video prompt change after reading the shot. "
-        "Returns a pending proposal for explicit user Apply; never generates media.",
+        "Propose prompts after reading each shot. Omit both prompts to keep. "
+        "For all shots, set whole_scene_id. No generation.",
         ShotPromptProposalInput,
-        AgentProposalRead,
+        ShotPromptProposalRead,
         risk="PROPOSE",
+        version="2",
     ),
 )
 

@@ -320,6 +320,21 @@ an absent or stale read. Compare successful-call P95 with all timed attempts, fa
 and missing samples. Missing baseline tools, failures or missing timings prevent a positive
 comparison. An observed regression remains a failure even with other evidence missing.
 
+## 镜头提示词改稿
+
+`shot_prompt_propose` submits one proposal with one independently decidable prompt change per
+shot. Single-shot edits use the same tool. Every target must match a successful, untruncated
+shot read actually delivered to the model before its proposal, and the current saved version.
+For a whole-scene review the supplied changes and explicit keeps must cover the current
+scene inventory. A keep records its reason and observed version without creating an Apply item.
+A shot thread cannot expand to a scene. Existing v1 tool receipts remain historical evidence;
+they are not executed by the v2 contract.
+
+The original thread exposes pending proposals independently of its newest message. Review
+compares the frozen before and proposed values; a dirty selected shot cannot be accepted.
+Apply rechecks each selected target independently, preserves hand edits on conflict, and leaves
+unselected items pending. No generation, formal selection or export is authorized.
+
 ## 镜头批量制作提案
 
 在项目目标对话中，导演可以建议同一制作阶段的一组现有镜头，并为每个镜头指定已存在的模型绑定。计划使用镜头已保存的提示词、参考和制作设置。修改这些输入须先采用并保存，再预览批次。预览冻结镜头版本、实际解析的模型、有效输出设置、解析后的参考版本和素材、计划指纹及编译指纹，并显示本次操作数和用户可授权的上限。

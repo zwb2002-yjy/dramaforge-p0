@@ -64,6 +64,14 @@ _ERRORS: dict[str, tuple[str, bool, str]] = {
         "correct_input",
     ),
     "ToolInputInvalid": ("Arguments do not match the tool schema.", True, "correct_input"),
+    "ShotPromptReadRequired": (
+        "Read each target shot's current prompt via shots_list or shot_get, then propose again.",
+        True, "correct_input",
+    ),
+    "ShotPromptCoverageRequired": (
+        "For a whole scene, cover every current shot or ask to narrow the scope. "
+        "For unchanged shots include a reason but omit both prompt fields.", True, "correct_input",
+    ),
     "ToolPermissionDenied": ("Resource is unavailable in this scope.", False, "none"),
     "ToolExecutionFailed": ("The tool could not be completed.", True, "transient"),
     "ToolTimeout": ("The read timed out.", True, "transient"),

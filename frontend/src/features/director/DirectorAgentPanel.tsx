@@ -601,10 +601,11 @@ export function AgentProposalCard({
   onReadRefresh,
   onRegenerate,
   hideOtherScopes = false,
+  promptOnly = false,
 }: {
   proposalId: string;
   projectId: string;
-  shot: ShotLite;
+  shot?: ShotLite;
   dirty: boolean;
   threadId: string | null;
   queryPrefix: unknown[];
@@ -613,79 +614,155 @@ export function AgentProposalCard({
   onReadRefresh: () => Promise<void>;
   onRegenerate?: () => void;
   hideOtherScopes?: boolean;
+  promptOnly?: boolean;
 }) {
   const client = useQueryClient();
   const [error, setError] = useState<string | null>(null);
+  const [choices, setChoices] = useState<Record<string, "accepted" | "rejected">>({});
+  const key = [...queryPrefix, "proposal", proposalId];
   const proposal = useQuery({
-    queryKey: [...queryPrefix, "proposal", proposalId],
+    queryKey: key,
     queryFn: ({ signal }) => getDirectorAgentProposal(projectId, proposalId, signal),
     enabled,
     retry: false,
   });
   const value = proposal.data;
+  const itemShotId = (item: ProposalItem) =>
+    typeof item.payload.shot_id === "string" ? item.payload.shot_id : null;
+  const basis = (item: ProposalItem) => record(item.payload.prompt_basis);
+  const promptProposal =
+    Boolean(value?.items.length) &&
+    value?.items.every((item) => {
+      const observed = basis(item);
+      return (
+        PROMPT_FIELDS.has(item.command) &&
+        typeof itemShotId(item) === "string" &&
+        typeof item.expected_target_version === "number" &&
+        typeof observed?.before === "string" &&
+        typeof observed?.shot_number === "number" &&
+        (value.scope_type === "shot"
+          ? itemShotId(item) === value.scope_entity_id
+          : value.scope_type === "scene"
+            ? observed.scene_id === value.scope_entity_id
+            : value.scope_type === "project" && value.scope_entity_id === projectId)
+      );
+    }) === true;
+  const sameThread =
+    value?.project_id === projectId && value.thread_id === threadId && threadId !== null;
   const owned =
-    value?.project_id === projectId &&
-    value.thread_id === threadId &&
-    value.scope_type === "shot" &&
-    value.scope_entity_id === shot.id;
-  const pending: ProposalItem[] = owned
-    ? value.items.filter((item) => item.status === "pending")
-    : [];
-  const targetsCurrentShot = (item: ProposalItem) =>
-    SHOT_TARGETED_COMMANDS.has(item.command) || item.payload.shot_id === shot.id;
-  // Prompt commands keep their payload-shape guard; every other whitelisted command is applyable.
+    sameThread &&
+    (promptProposal ||
+      (!promptOnly && shot && value.scope_type === "shot" && value.scope_entity_id === shot.id));
+  const items = owned ? value.items : [];
+  const pending = items.filter((item) => item.status === "pending");
+  const keptShots = value?.kept_shots ?? [];
+  const batch = promptProposal && items.length + keptShots.length > 1;
+  // Prompt items carry exact shot IDs; legacy shot-scoped operations use the proposal target.
+  const targetsCurrentShot = (item: ProposalItem) => {
+    const id = itemShotId(item);
+    if (!shot) return false;
+    if (id) return id === shot.id;
+    return (
+      SHOT_TARGETED_COMMANDS.has(item.command) &&
+      value?.scope_type === "shot" &&
+      value.scope_entity_id === shot.id
+    );
+  };
   const isSupported = (item: ProposalItem) => {
     const promptField = PROMPT_FIELDS.get(item.command);
     if (!COMMAND_LABELS.has(item.command)) return false;
     if ("dialogue_speaker_change" in item.payload)
       return (
-        item.payload.shot_id === shot.id &&
+        itemShotId(item) === shot?.id &&
         typeof item.expected_target_version === "number" &&
         savedSpeakerChange(item.command, item.payload) !== null
       );
     if (!promptField) return true;
-    return item.payload.shot_id === shot.id && typeof item.payload[promptField] === "string";
+    return (
+      (promptProposal || itemShotId(item) === shot?.id) &&
+      typeof item.payload[promptField] === "string"
+    );
   };
-  // Only a version this shot owns can be compared locally; other targets rely on the backend.
-  const staleForShot = (item: ProposalItem) =>
-    targetsCurrentShot(item) &&
-    typeof item.expected_target_version === "number" &&
-    item.expected_target_version !== shot.version;
+  const staleForItem = (item: ProposalItem) => {
+    return (
+      shot &&
+      targetsCurrentShot(item) &&
+      typeof item.expected_target_version === "number" &&
+      item.expected_target_version !== shot.version
+    );
+  };
   const acceptBlocked = (item: ProposalItem) =>
-    !isSupported(item) || (targetsCurrentShot(item) && dirty) || staleForShot(item);
-  const stale = pending.some(staleForShot);
-  const staleSpeaker = pending.some(
-    (item) => staleForShot(item) && "dialogue_speaker_change" in item.payload,
+    !isSupported(item) || (targetsCurrentShot(item) && dirty) || staleForItem(item);
+  const stale = pending.some(staleForItem);
+  const staleForCurrentShot = pending.some(
+    (item) => targetsCurrentShot(item) && staleForItem(item),
   );
-  const unverified = pending.filter(
+  const staleSpeaker = pending.some(
+    (item) =>
+      targetsCurrentShot(item) && staleForItem(item) && "dialogue_speaker_change" in item.payload,
+  );
+  const unverified = pending.some(
     (item) => typeof item.expected_target_version === "number" && !targetsCurrentShot(item),
   );
+  type Decision = { item_id: string; decision: "accepted" | "rejected" };
+  const selected = pending.flatMap((item): Decision[] => {
+    const decision = choices[item.id];
+    return decision ? [{ item_id: item.id, decision }] : [];
+  });
+  const validDecision = ({ item_id, decision }: Decision) => {
+    const item = pending.find((candidate) => candidate.id === item_id);
+    return item && (decision !== "accepted" || !acceptBlocked(item));
+  };
+  function choose(item: ProposalItem, decision: Decision["decision"]) {
+    if (batch) {
+      setChoices((current) => {
+        const next = { ...current };
+        if (next[item.id] === decision) delete next[item.id];
+        else next[item.id] = decision;
+        return next;
+      });
+    } else {
+      decide.mutate([{ item_id: item.id, decision }]);
+    }
+  }
   const decide = useMutation({
     retry: false,
-    mutationFn: async ({ id, decision }: { id: string; decision: "accepted" | "rejected" }) => {
-      const item = pending.find((candidate) => candidate.id === id);
-      if (!owned || !item || (decision === "accepted" && acceptBlocked(item)))
-        throw new Error("请先保存镜头并重新核对提案。");
+    mutationFn: async (decisions: Decision[]) => {
+      if (!owned || !decisions.length || !decisions.every(validDecision))
+        throw new Error("请先保存修改或按最新镜头版本重新核对提案。");
       return applyDirectorAgentProposal(projectId, proposalId, {
-        decisions: [{ item_id: item.id, decision }],
+        decisions,
         continue_after_apply: false,
       });
     },
-    onSuccess: async (result) => {
-      if ((result.accepted?.length ?? 0) > 0) onApplied();
+    onSuccess: async (result, decisions) => {
+      if (
+        decisions.some(
+          (entry) =>
+            result.accepted?.includes(entry.item_id) &&
+            pending.some((item) => item.id === entry.item_id && targetsCurrentShot(item)),
+        ) ||
+        (!promptProposal && (result.accepted?.length ?? 0) > 0)
+      )
+        onApplied();
+      if ((result.accepted?.length ?? 0) > 0 || result.failed?.length) void onReadRefresh();
+      setChoices({});
       setError(failureNotice(result.failed));
-      await client.invalidateQueries({ queryKey: [...queryPrefix, "proposal", proposalId] });
+      await client.invalidateQueries({ queryKey: key });
     },
     onError: (failure) => {
-      setError(`${agentErrorMessage(failure)} 未覆盖你的输入，请重新核对版本。`);
-      void client.invalidateQueries({ queryKey: [...queryPrefix, "proposal", proposalId] });
+      setError(`${agentErrorMessage(failure)} 未覆盖你的输入，请重新核对目标镜头版本。`);
+      void client.invalidateQueries({ queryKey: key });
       void onReadRefresh();
     },
   });
   if (proposal.isError) return <p role="alert">提案读取失败，不能据此判断已采纳。{error}</p>;
   if (!value) return <p role="status">正在读取待采纳建议…</p>;
-  if (!owned) return hideOtherScopes ? null : <p role="alert">提案不属于当前镜头，已阻止操作。</p>;
-  if (!pending.length)
+  if (!owned)
+    return hideOtherScopes ? null : (
+      <p role="alert">提案不属于当前项目对话或目标范围，已阻止操作。</p>
+    );
+  if (!pending.length && !batch)
     return (
       <section data-testid="director-agent-proposal-result" aria-label="建议处理结果">
         <RecordList>
@@ -706,24 +783,47 @@ export function AgentProposalCard({
       data-testid="director-agent-proposal"
       aria-label="待采纳建议"
     >
-      <SectionHeader title="待采纳建议" />
-      <p>第 {shot.shot_number} 镜 · 请逐项核对。待选建议尚未采纳，也没有据此生成或导出。</p>
-      <CitationLinks citations={value?.citations} projectId={projectId} />
+      <SectionHeader title={pending.length ? "待采纳建议" : "改稿处理结果"} />
+      <p>
+        {batch
+          ? `已核对 ${items.length + keptShots.length} 个镜头 · ${items.length} 项修改 · ${keptShots.length} 项建议保留 · 新增媒体生成 0 次。`
+          : `${shot ? `第 ${shot.shot_number} 镜 · ` : ""}请逐项核对。待选建议尚未采纳，也没有据此生成或导出。`}
+      </p>
+      <CitationLinks citations={value.citations} projectId={projectId} />
       <RecordList>
-        {pending.map((item) => {
+        {(batch ? items : pending).map((item) => {
           const change = savedSpeakerChange(item.command, item.payload);
-          const label = change
+          const promptField = PROMPT_FIELDS.get(item.command);
+          const before = basis(item)?.before;
+          const number = basis(item)?.shot_number;
+          const command = change
             ? "安排对白说话人"
             : (COMMAND_LABELS.get(item.command) ?? item.command);
-          const promptField = PROMPT_FIELDS.get(item.command);
+          const label = typeof number === "number" ? `第 ${number} 镜 · ${command}` : command;
           const preview = promptField || change ? [] : payloadPreview(item.payload);
           const impact = impactPreview(item);
+          const status =
+            item.status === "accepted"
+              ? "已采纳"
+              : item.status === "rejected"
+                ? "已拒绝"
+                : item.status === "stale" || staleForItem(item)
+                  ? "版本已变化，手改未覆盖"
+                  : batch
+                    ? "待决定"
+                    : null;
           return (
             <RecordItem
               key={item.id}
               title={label}
               data-testid="director-agent-proposal-item"
-              status={!isSupported(item) && <span>当前界面不支持此建议</span>}
+              status={
+                status ? (
+                  <span>{status}</span>
+                ) : (
+                  !isSupported(item) && <span>当前界面不支持此建议</span>
+                )
+              }
             >
               <p data-testid="director-agent-rationale">{boundedText(item.rationale)}</p>
               {impact && <p data-testid="director-agent-impact">{impact}</p>}
@@ -731,10 +831,15 @@ export function AgentProposalCard({
                 <ShotSpeakerProposalDetail change={change} />
               ) : promptField ? (
                 <>
-                  <p>当前内容</p>
+                  <p>修改前 · 版本 {item.expected_target_version ?? "未知"}</p>
                   <p data-testid="director-agent-before" style={{ overflowWrap: "anywhere" }}>
-                    {promptField === "image_prompt" ? shot.image_prompt : shot.video_prompt}
+                    {(typeof before === "string" ? before : shot?.[promptField]) || "（空）"}
                   </p>
+                  {item.status !== "accepted" && shot && staleForItem(item) && (
+                    <p>
+                      最新内容 · 版本 {shot.version}：{shot[promptField] || "（空）"}
+                    </p>
+                  )}
                   <p>建议内容</p>
                   <p data-testid="director-agent-after" style={{ overflowWrap: "anywhere" }}>
                     {typeof item.payload[promptField] === "string"
@@ -750,42 +855,84 @@ export function AgentProposalCard({
                   </div>
                 )
               )}
-              <div className="df-section-actions">
-                <Button
-                  tone="accent"
-                  data-testid="director-agent-apply"
-                  disabled={acceptBlocked(item) || decide.isPending || !enabled}
-                  onClick={() => decide.mutate({ id: item.id, decision: "accepted" })}
-                >
-                  {pending.length > 1 ? `采纳${label}` : "采纳建议"}
-                </Button>
-                <Button
-                  data-testid="director-agent-reject"
-                  disabled={decide.isPending || !enabled}
-                  onClick={() => decide.mutate({ id: item.id, decision: "rejected" })}
-                >
-                  {pending.length > 1 ? `拒绝${label}` : "拒绝建议"}
-                </Button>
-              </div>
+              {item.status === "pending" && (
+                <div className="df-section-actions">
+                  <Button
+                    tone="accent"
+                    data-testid="director-agent-apply"
+                    aria-pressed={batch ? choices[item.id] === "accepted" : undefined}
+                    disabled={acceptBlocked(item) || decide.isPending || !enabled}
+                    onClick={() => choose(item, "accepted")}
+                  >
+                    {batch && typeof number === "number"
+                      ? `采纳第 ${number} 镜`
+                      : pending.length > 1
+                        ? `采纳${label}`
+                        : "采纳建议"}
+                  </Button>
+                  <Button
+                    data-testid="director-agent-reject"
+                    aria-pressed={batch ? choices[item.id] === "rejected" : undefined}
+                    disabled={decide.isPending || !enabled}
+                    onClick={() => choose(item, "rejected")}
+                  >
+                    {batch && typeof number === "number"
+                      ? `拒绝第 ${number} 镜`
+                      : pending.length > 1
+                        ? `拒绝${label}`
+                        : "拒绝建议"}
+                  </Button>
+                  {batch && choices[item.id] && (
+                    <Button
+                      disabled={decide.isPending || !enabled}
+                      onClick={() => choose(item, choices[item.id])}
+                    >
+                      暂缓
+                    </Button>
+                  )}
+                </div>
+              )}
             </RecordItem>
           );
         })}
+        {batch &&
+          keptShots.map((keep) => (
+            <RecordItem key={keep.shot_id} title={`第 ${keep.shot_number} 镜 · 建议保留`}>
+              <p>
+                核对版本 {keep.expected_version}：{keep.rationale}
+              </p>
+            </RecordItem>
+          ))}
       </RecordList>
+      {batch && pending.length > 0 && (
+        <>
+          <p>未作选择的项目暂缓处理。确认后只保存已选的改稿决定。</p>
+          <Button
+            tone="accent"
+            disabled={
+              !enabled || decide.isPending || !selected.length || !selected.every(validDecision)
+            }
+            onClick={() => decide.mutate(selected)}
+          >
+            确认所选决定（{selected.length}）
+          </Button>
+        </>
+      )}
       {stale && (
         <p role="status" data-testid="director-agent-stale">
           {staleSpeaker
             ? "镜头版本已变化，请在当前镜头重新选择说话人。"
-            : "镜头版本已变化，请重新核对建议。"}
-          {!staleSpeaker && onRegenerate && (
+            : "一个或多个镜头版本已变化，请切换到对应镜头重新核对建议。"}
+          {staleForCurrentShot && !batch && !staleSpeaker && onRegenerate && (
             <Button disabled={!enabled || dirty || decide.isPending} onClick={onRegenerate}>
               基于最新版本重新生成
             </Button>
           )}
         </p>
       )}
-      {unverified.length > 0 && (
+      {unverified && (
         <p role="status" data-testid="director-agent-unverified">
-          部分建议的目标不在本镜头，目标版本由后端核对；采纳失败时会显示原因。
+          非当前镜头的目标版本在确认时由后端核对；冲突不会覆盖已有修改。
         </p>
       )}
       {error && <p role="alert">{error}</p>}

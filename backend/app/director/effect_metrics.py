@@ -24,7 +24,7 @@ class ToolCallFacts:
     latency_ms: int | None
     result_bytes: int
     observed_versions: Mapping[str, int]
-    proposal_target: str | None = None
+    proposal_targets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -146,14 +146,16 @@ def proposal_targets_were_read(turn: TurnFacts) -> Verdict:
         if call.risk == "READ":
             reads.update(call.observed_versions)
         elif call.risk == "PROPOSE":
-            targets += 1
-            target = call.proposal_target
-            if not target or target not in call.observed_versions:
+            targets += len(call.proposal_targets) or 1
+            if not call.proposal_targets:
                 unknown += 1
-            elif target not in reads:
-                unread += 1
-            elif reads[target] != call.observed_versions[target]:
-                stale += 1
+            for target in call.proposal_targets:
+                if target not in call.observed_versions:
+                    unknown += 1
+                elif target not in reads:
+                    unread += 1
+                elif reads[target] != call.observed_versions[target]:
+                    stale += 1
     evidence: dict[str, object] = {
         "targets": targets, "unread": unread, "stale": stale, "unknown": unknown,
     }

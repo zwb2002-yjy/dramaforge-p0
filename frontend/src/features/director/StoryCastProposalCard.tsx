@@ -26,7 +26,7 @@ export function StoryCastProposalCard({
   onContinue: () => void;
 }) {
   const client = useQueryClient();
-  const key = ["direction-thread", projectId, threadId, "story-cast", proposalId];
+  const key = ["direction-thread", projectId, threadId, "shot-proposal", "proposal", proposalId];
   const read = useQuery({
     queryKey: key,
     retry: false,

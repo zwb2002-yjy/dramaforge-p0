@@ -18,7 +18,7 @@ from app.director.agent_audit import (
     public_summary,
     result_fingerprint,
 )
-from app.director.agent_proposals import create_agent_shot_proposal
+from app.director.agent_proposals import ShotPromptReadEvidence, create_agent_shot_proposal
 from app.director.agent_tools import ToolContext, ToolRegistry, ToolSpec
 from app.director.assistant_models import DirectorThread, DirectorToolCall
 from app.director.proposal_models import DirectorProposal
@@ -421,13 +421,14 @@ async def test_proposal_and_receipt_share_transaction_and_replay_existing_id(
     call = AgentToolCall(
         call_id="propose",
         name="shot_prompt_propose",
-        arguments={
+        arguments={"shots": [{
             "shot_id": str(world.shot_id),
             "expected_version": 1,
             "image_prompt": "Keep the original bridge arches.",
             "rationale": "Preserve facts.",
-        },
+        }]},
     )
+
     spec = _spec(call.name)
     for rollback in (True, False):
         async with world.factory() as session:
@@ -438,7 +439,14 @@ async def test_proposal_and_receipt_share_transaction_and_replay_existing_id(
                 context=world.context,
                 arguments=dict(call.arguments),
                 call_id=call.call_id,
+                read_evidence=[ShotPromptReadEvidence(
+                    shot_id=world.shot_id,
+                    version=1,
+                    field="image_prompt",
+                    read_call_id="shot-read",
+                )],
             )
+
             saved = await _complete(
                 session,
                 world,

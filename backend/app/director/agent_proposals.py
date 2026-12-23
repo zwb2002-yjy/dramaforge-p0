@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from hashlib import sha256
 from typing import TYPE_CHECKING, Literal, Self
 from uuid import UUID
@@ -32,7 +33,15 @@ if TYPE_CHECKING:
     from app.director.agent_tools import ToolContext
 
 
-class ShotPromptProposalInput(BaseModel):
+@dataclass(frozen=True)
+class ShotPromptReadEvidence:
+    shot_id: UUID
+    version: int
+    field: Literal["image_prompt", "video_prompt"]
+    read_call_id: str
+
+
+class ShotPromptEdit(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     shot_id: UUID
@@ -42,12 +51,37 @@ class ShotPromptProposalInput(BaseModel):
     rationale: str = Field(min_length=1, max_length=2000)
 
     @model_validator(mode="after")
-    def exactly_one_prompt(self) -> Self:
-        if (self.image_prompt is None) == (self.video_prompt is None):
-            raise ValueError("Provide exactly one of image_prompt and video_prompt.")
-        prompt = self.image_prompt if self.image_prompt is not None else self.video_prompt
-        if not prompt or not prompt.strip() or not self.rationale.strip():
+    def edit_or_keep(self) -> Self:
+        if self.image_prompt is not None and self.video_prompt is not None:
+            raise ValueError("Provide at most one image or video prompt.")
+        prompt = self.prompt
+        if (prompt is not None and not prompt.strip()) or not self.rationale.strip():
             raise ValueError("Prompt and rationale must not be blank.")
+        if prompt is None and len(self.rationale) > 160:
+            raise ValueError("Keep reasons must not exceed 160 characters.")
+        return self
+
+    @property
+    def prompt(self) -> str | None:
+        return self.image_prompt if self.image_prompt is not None else self.video_prompt
+
+    @property
+    def field(self) -> Literal["image_prompt", "video_prompt"]:
+        return "video_prompt" if self.video_prompt is not None else "image_prompt"
+
+
+class ShotPromptProposalInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    shots: list[ShotPromptEdit] = Field(min_length=1, max_length=20)
+    whole_scene_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def unique_targets(self) -> Self:
+        if len({item.shot_id for item in self.shots}) != len(self.shots):
+            raise ValueError("Review each shot at most once.")
+        if all(item.prompt is None for item in self.shots):
+            raise ValueError("An edit proposal must contain at least one changed prompt.")
         return self
 
 
@@ -57,6 +91,28 @@ class AgentProposalRead(BaseModel):
     proposal_ids: list[UUID]
     proposal_item_ids: list[UUID] = Field(default_factory=list)
     target_shot_id: UUID
+    status: Literal["pending"] = "pending"
+    requires_apply: Literal[True] = True
+    observed_versions: dict[str, int]
+
+
+class KeptShotPromptRead(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    shot_id: UUID
+    expected_version: int
+    rationale: str = Field(min_length=1, max_length=160)
+    shot_number: int
+    scene_id: UUID
+
+
+class ShotPromptProposalRead(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    proposal_ids: list[UUID]
+    proposal_item_ids: list[UUID] = Field(default_factory=list)
+    target_shot_ids: list[UUID]
+    kept_shots: list[KeptShotPromptRead] = Field(default_factory=list)
     status: Literal["pending"] = "pending"
     requires_apply: Literal[True] = True
     observed_versions: dict[str, int]
@@ -206,16 +262,13 @@ async def create_agent_shot_proposal(
     context: ToolContext,
     arguments: dict[str, object],
     call_id: str,
-) -> AgentProposalRead:
-    """Flush a pending proposal only; do not commit, Apply or execute production.
-
-    Caller MUST hold the Turn lease/lock and atomically store the unique tool
-    receipt keyed by turn + call_id with this proposal. A replay reads that
-    receipt; it must not call this function again. No parallel proposal journal.
-    """
+    read_evidence: list[ShotPromptReadEvidence],
+) -> ShotPromptProposalRead:
+    """Flush a pending proposal in the caller's leased, atomic tool-receipt transaction."""
     if not call_id or len(call_id) > 200:
         raise ValidationAppError("Invalid tool call identity")
     inputs = ShotPromptProposalInput.model_validate(arguments)
+    evidence_by_shot = {evidence.shot_id: evidence for evidence in read_evidence}
     reader = AgentReadService(
         session,
         actor_id=context.actor_id,
@@ -234,44 +287,127 @@ async def create_agent_shot_proposal(
         raise NotFoundError("Director thread not found")
     if thread.scope_type != context.scope_type or thread.scope_entity_id != context.scope_entity_id:
         raise ValidationAppError("Thread scope changed", details={"code": "ToolPermissionDenied"})
-    shot = await reader.shot(inputs.shot_id)
-    observed = {f"project:{project.id}": project.version, f"shot:{shot.id}": shot.version}
-    if context.scope_type in {"project", "story"}:
-        allowed = context.scope_entity_id == project.id
-    elif context.scope_type == "scene":
-        scene = await reader.scene(context.scope_entity_id)
-        observed[f"scene:{scene.id}"] = scene.version
-        allowed = shot.scene_id == scene.id
-    else:
-        allowed = context.scope_entity_id == shot.id
-    if not allowed:
+
+    scene = None
+    targets = inputs.shots
+    if context.scope_type == "shot" and (
+        inputs.whole_scene_id is not None or len(targets) != 1
+        or targets[0].shot_id != context.scope_entity_id
+    ):
         raise ValidationAppError(
-            "Shot is outside the current scope", details={"code": "ToolPermissionDenied"}
+            "Shot is outside the current scope", details={"code": "ToolPermissionDenied"},
         )
-    accepted_version = context.expected_versions.get(f"shot:{shot.id}", inputs.expected_version)
-    if shot.version != inputs.expected_version or shot.version != accepted_version:
-        raise ConflictError(
-            "The target changed; reread it before proposing an edit",
-            details={"code": "PROPOSAL_TARGET_CHANGED"},
+    if context.scope_type == "scene":
+        scene = await reader.scene(context.scope_entity_id)
+    elif context.scope_type in {"project", "story"}:
+        if context.scope_entity_id != project.id:
+            raise ValidationAppError(
+                "Project scope changed", details={"code": "ToolPermissionDenied"},
+            )
+    elif context.scope_type != "shot":
+        raise ValidationAppError(
+            "Shot prompt proposal is outside the current scope",
+            details={"code": "ToolPermissionDenied"},
         )
-    field = "image_prompt" if inputs.image_prompt is not None else "video_prompt"
-    prompt = inputs.image_prompt if inputs.image_prompt is not None else inputs.video_prompt
+
+    if inputs.whole_scene_id is not None:
+        if scene is not None and scene.id != inputs.whole_scene_id:
+            raise ValidationAppError(
+                "Scene is outside the current scope", details={"code": "ToolPermissionDenied"},
+            )
+        scene = await reader.scene(inputs.whole_scene_id)
+        inventory = await reader.shots(scene_id=scene.id, limit=21, offset=0)
+        if {shot.id for shot in inventory} != {item.shot_id for item in targets}:
+            raise ValidationAppError(
+                "List every shot in the scene as a change or explicitly kept.",
+                details={"code": "SHOT_PROMPT_COVERAGE_REQUIRED"},
+            )
+        inventory_by_id = {shot.id: shot for shot in inventory}
+    else:
+        inventory_by_id = {}
+
+    shots = []
+    kept_shots: list[KeptShotPromptRead] = []
+    observed = {f"project:{project.id}": project.version}
+    if scene is not None:
+        observed[f"scene:{scene.id}"] = scene.version
+    drafts: list[ProposalItemDraft] = []
+    for change in targets:
+        shot = inventory_by_id.get(change.shot_id) or await reader.shot(change.shot_id)
+        if scene is not None and shot.scene_id != scene.id:
+            raise ValidationAppError(
+                "Shot is outside the current scope", details={"code": "ToolPermissionDenied"},
+            )
+        accepted_version = context.expected_versions.get(f"shot:{shot.id}", change.expected_version)
+        if shot.version != change.expected_version or shot.version != accepted_version:
+            raise ConflictError(
+                "The target changed; reread it before proposing an edit",
+                details={"code": "PROPOSAL_TARGET_CHANGED"},
+            )
+        evidence = evidence_by_shot.get(shot.id)
+        if evidence is None or evidence.version != change.expected_version:
+            raise ValidationAppError(
+                "Read every target shot before proposing changes.",
+                details={"code": "SHOT_PROMPT_READ_BASIS_MISSING"},
+            )
+        observed[f"shot:{shot.id}"] = shot.version
+        prompt = change.prompt
+        if prompt is None:
+            kept_shots.append(KeptShotPromptRead(
+                shot_id=shot.id, expected_version=shot.version, rationale=change.rationale,
+                scene_id=shot.scene_id, shot_number=shot.shot_number,
+            ))
+            continue
+        field = change.field
+        if field != evidence.field:
+            raise ValidationAppError(
+                "Read the current prompt for every target shot before proposing changes.",
+                details={"code": "SHOT_PROMPT_READ_BASIS_MISSING"},
+            )
+        before = shot.image_prompt if field == "image_prompt" else shot.video_prompt
+        if prompt == before:
+            raise ValidationAppError(
+                "Mark an unchanged shot as kept; do not propose a no-op.",
+                details={"code": "SHOT_PROMPT_COVERAGE_REQUIRED"},
+            )
+        drafts.append(ProposalItemDraft(
+            command=f"shot.update_{field}",
+            payload={
+                "shot_id": str(shot.id), field: prompt,
+                "prompt_basis": {
+                    "shot_number": shot.shot_number, "scene_id": str(shot.scene_id),
+                    "before": before,
+                    "read_call_id": evidence.read_call_id,
+                },
+            },
+            expected_target_version=shot.version,
+            rationale=change.rationale,
+        ))
+        shots.append(shot)
+
+    if len(targets) == 1:
+        proposal_scope_type, proposal_scope_id = "shot", shots[0].id
+    elif scene is not None:
+        proposal_scope_type, proposal_scope_id = "scene", scene.id
+    else:
+        scene_ids = {shot.scene_id for shot in shots} | {keep.scene_id for keep in kept_shots}
+        if len(scene_ids) == 1:
+            proposal_scope_type, proposal_scope_id = "scene", next(iter(scene_ids))
+        else:
+            proposal_scope_type, proposal_scope_id = "project", project.id
+
     proposal, items = await create_proposal(
         session,
         thread=thread,
-        scope_type="shot",
-        scope_entity_id=shot.id,
+        scope_type=proposal_scope_type,
+        scope_entity_id=proposal_scope_id,
         created_by=context.actor_id,
-        items=[
-            ProposalItemDraft(
-                command=f"shot.update_{field}",
-                payload={"shot_id": str(shot.id), field: prompt},
-                expected_target_version=shot.version,
-                rationale=inputs.rationale,
-            )
-        ],
+        items=drafts,
     )
-    return AgentProposalRead(
-        proposal_ids=[proposal.id], proposal_item_ids=[item.id for item in items],
-        target_shot_id=shot.id, observed_versions=observed,
+    return ShotPromptProposalRead(
+        proposal_ids=[proposal.id],
+        proposal_item_ids=[item.id for item in items],
+        target_shot_ids=[shot.id for shot in shots],
+        kept_shots=kept_shots,
+        observed_versions=observed,
     )

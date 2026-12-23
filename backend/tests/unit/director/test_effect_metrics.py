@@ -110,7 +110,7 @@ def test_runtime_verdict_does_not_infer_zero_calls_when_count_is_missing_or_inva
 
 def test_persisted_facts_only_count_reads_that_succeeded():
     target = "shot:current"
-    write = ToolCallFacts("shot_prompt_propose", "PROPOSE", True, 8, 1024, {target: 4}, target)
+    write = ToolCallFacts("shot_prompt_propose", "PROPOSE", True, 8, 1024, {target: 4}, (target,))
     failed = ToolCallFacts("shot_get", "READ", False, 14, 512, {target: 4})
     turn = TurnFacts("completed", "agent", {}, {}, {}, {}, (write, failed))
     assert proposal_targets_were_read(turn).passed is False
@@ -124,7 +124,7 @@ def test_persisted_facts_only_count_reads_that_succeeded():
 def test_proposal_needs_a_prior_read_of_the_same_version_and_failed_reads_do_not_count():
     target = "shot:current"
     read = ToolCallFacts("shot_get", "READ", True, 12, 512, {target: 4})
-    write = ToolCallFacts("shot_prompt_propose", "PROPOSE", True, 8, 1024, {target: 4}, target)
+    write = ToolCallFacts("shot_prompt_propose", "PROPOSE", True, 8, 1024, {target: 4}, (target,))
     turn = TurnFacts(
         "completed", "agent", {}, {}, {}, {}, (write, read),
         requires_tools=True,
@@ -139,6 +139,18 @@ def test_proposal_needs_a_prior_read_of_the_same_version_and_failed_reads_do_not
     assert proposal_targets_were_read(repeated).passed is False
     failed = replace(turn, calls=(replace(read, ok=False),))
     assert no_zero_tool_completion(failed).passed is False
+
+
+def test_correct_first_target_does_not_hide_wrong_remaining_targets():
+    versions = {"shot:one": 4, "shot:two": 2, "shot:three": 3}
+    read = ToolCallFacts("shots_list", "READ", True, 12, 512, {"shot:one": 4, "shot:three": 2})
+    write = ToolCallFacts(
+        "shot_prompt_propose", "PROPOSE", True, 8, 1024, versions, tuple(versions),
+    )
+    turn = TurnFacts("completed", "agent", {}, {}, {}, {}, (read, write))
+    verdict = proposal_targets_were_read(turn)
+    assert verdict.passed is False
+    assert verdict.evidence == {"targets": 3, "unread": 1, "stale": 1, "unknown": 0}
 
 
 def test_perfect_recall_with_extra_calls_is_not_precise_tool_selection():

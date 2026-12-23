@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import json
 import os
+from collections import Counter
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -439,8 +440,8 @@ async def agent_runtime(agent_database: AgentDatabase) -> AsyncIterator[AgentRun
 class BarrierModel:
     resolution = {"model_id": "isolated-fake-text", "deployment_revision": "fixed"}
 
-    def __init__(self, response: AgentModelResponse) -> None:
-        self.response = response
+    def __init__(self, *responses: AgentModelResponse) -> None:
+        self.responses = list(responses)
         self.started = asyncio.Event()
         self.release = asyncio.Event()
         self.calls = 0
@@ -449,7 +450,7 @@ class BarrierModel:
         self.calls += 1
         self.started.set()
         await self.release.wait()
-        return self.response
+        return self.responses[min(self.calls - 1, len(self.responses) - 1)]
 
 
 async def test_parallel_reads_share_turn_receipts_without_losing_order(agent_runtime, monkeypatch):
@@ -636,6 +637,83 @@ async def _submit(
         model=model,
         checkpointer=MemorySaver(),
     )
+
+
+@pytest.mark.parametrize("reads", [2, 32])
+async def test_director_request_journal_bind_bytes(agent_runtime, reads):
+    """Measure actual text/JSON parameters submitted by the short and long Worker turns."""
+    runtime = agent_runtime
+    async with runtime.factory.begin() as session:
+        episode = Episode(project_id=runtime.project_id, episode_number=1)
+        session.add(episode)
+        await session.flush()
+        scene = Scene(
+            episode_id=episode.id, scene_number=1, location_name="Bridge", time_of_day="day",
+        )
+        session.add(scene)
+        await session.flush()
+        shots = [
+            Shot(
+                project_id=runtime.project_id, scene_id=scene.id,
+                shot_number=number, sort_order=number,
+                visual_description=f"Shot {number}. " + "Synthetic bridge-detail evidence. " * 13,
+            )
+            for number in range(1, reads + 1)
+        ]
+        session.add_all(shots)
+        await session.flush()
+        shot_ids = [shot.id for shot in shots]
+    actions = [
+        AgentModelResponse(tool_calls=[AgentToolCall(
+            call_id=f"read-{number}", name="shot_get", arguments={"shot_id": str(shot_id)},
+        )])
+        for number, shot_id in enumerate(shot_ids, 1)
+    ]
+    model = ScriptedModel(*actions, AgentModelResponse(text="Review complete."))
+    table_names = (
+        "director_turns", "director_invocations", "director_tool_calls", "director_messages",
+    )
+    text_bytes: Counter[str] = Counter()
+    statements: Counter[str] = Counter()
+    request_bytes: list[int] = []
+
+    def count_parameters(_conn, _cursor, _statement, parameters, context, executemany):
+        if not (context.isinsert or context.isupdate):
+            return
+        compiled = context.compiled
+        table_name = getattr(getattr(compiled.statement, "table", None), "name", None)
+        if table_name not in table_names:
+            return
+        statements[table_name] += 1
+        for row in parameters if executemany else [parameters]:
+            text_bytes[table_name] += sum(
+                len(value.encode("utf-8")) for value in row if isinstance(value, str)
+            )
+            names = compiled.positiontup
+            if table_name == "director_invocations" and "request_snapshot" in names:
+                snapshot = row[names.index("request_snapshot")]
+                assert isinstance(snapshot, str)
+                request_bytes.append(len(snapshot.encode("utf-8")))
+
+    event.listen(runtime.engine.sync_engine, "before_cursor_execute", count_parameters)
+    try:
+        result = await _submit(
+            runtime.service(), runtime.thread_id,
+            AgentRequest(content="Inspect the synthetic shots.", request_key="journal-bytes",
+                         limits={"context_bytes": 128000}),
+            model=model,
+        )
+    finally:
+        event.remove(runtime.engine.sync_engine, "before_cursor_execute", count_parameters)
+    assert (result.status, result.tool_calls, result.model_calls) == ("completed", reads, reads + 1)
+    assert len(request_bytes) == reads + 1
+    assert set(text_bytes) == set(table_names)
+    assert request_bytes[-1] > request_bytes[0]
+    print("Director Worker journal bytes:", json.dumps({
+        "reads": reads, "statements": dict(statements), "text_json_bind_bytes": dict(text_bytes),
+        "request_snapshot_bytes": sum(request_bytes),
+        "first_request_bytes": request_bytes[0], "last_request_bytes": request_bytes[-1],
+    }, sort_keys=True))
 
 
 @pytest.fixture(scope="module")
@@ -1812,20 +1890,23 @@ def _seed_proposal_shot(runtime: AgentRuntime) -> UUID:
         return shot.id
 
 
-def _proposal_response(shot_id: UUID) -> AgentModelResponse:
-    return AgentModelResponse(
-        tool_calls=[
-            AgentToolCall(
-                call_id="propose-atomic",
-                name="shot_prompt_propose",
-                arguments={
-                    "shot_id": str(shot_id),
-                    "expected_version": 1,
-                    "image_prompt": "Keep the documented bridge arches.",
-                    "rationale": "Preserve historical evidence.",
-                },
-            )
-        ]
+def _proposal_responses(shot_id: UUID) -> tuple[AgentModelResponse, AgentModelResponse]:
+    return (
+        AgentModelResponse(tool_calls=[AgentToolCall(
+            call_id="read-proposal-shot",
+            name="shot_get",
+            arguments={"shot_id": str(shot_id)},
+        )]),
+        AgentModelResponse(tool_calls=[AgentToolCall(
+            call_id="propose-atomic",
+            name="shot_prompt_propose",
+            arguments={"shots": [{
+                "shot_id": str(shot_id),
+                "expected_version": 1,
+                "image_prompt": "Keep the documented bridge arches.",
+                "rationale": "Preserve historical evidence.",
+            }]},
+        )]),
     )
 
 
@@ -1852,7 +1933,7 @@ async def test_cancelling_proposal_before_receipt_rolls_back_all_proposal_facts(
     runtime = agent_runtime
     shot_id = _seed_proposal_shot(runtime)
     service = runtime.service()
-    model = BarrierModel(_proposal_response(shot_id))
+    model = BarrierModel(*_proposal_responses(shot_id))
     model.release.set()
     request = AgentRequest(
         content="Suggest a bridge prompt",
@@ -1878,7 +1959,7 @@ async def test_cancelling_proposal_before_receipt_rolls_back_all_proposal_facts(
                             row_type.project_id == runtime.project_id,
                         )
                     )
-                    == 1
+                    == (2 if row_type is DirectorToolCall else 1)
                 )
             proposal_flushed.set()
             await release_proposal.wait()
@@ -1908,7 +1989,7 @@ async def test_cancelling_proposal_before_receipt_rolls_back_all_proposal_facts(
                                 row_type.project_id == runtime.project_id,
                             )
                         )
-                        == 0
+                        == (1 if row_type is DirectorToolCall else 0)
                     )
             running.cancel()
             await finish_entered.wait()
@@ -1930,7 +2011,7 @@ async def test_cancelling_proposal_before_receipt_rolls_back_all_proposal_facts(
             again = await _submit(
                 runtime.service(), runtime.thread_id, request, model=model, expect_created=False
             )
-            assert again.status == "cancelled" and again.proposal_ids == [] and model.calls == 1
+            assert again.status == "cancelled" and again.proposal_ids == [] and model.calls == 2
         with Session(runtime.database.engine) as session:
             for row_type in (DirectorProposal, DirectorProposalItem, DirectorToolCall):
                 assert (
@@ -1939,14 +2020,14 @@ async def test_cancelling_proposal_before_receipt_rolls_back_all_proposal_facts(
                             row_type.project_id == runtime.project_id,
                         )
                     )
-                    == 0
+                    == (1 if row_type is DirectorToolCall else 0)
                 )
-            invocation = session.scalar(
-                select(DirectorInvocation).where(
+            invocation_statuses = list(session.scalars(
+                select(DirectorInvocation.status).where(
                     DirectorInvocation.project_id == runtime.project_id,
                 )
-            )
-            assert invocation is not None and invocation.status == "completed"
+            ))
+            assert invocation_statuses == ["completed", "completed"]
         _assert_no_media_or_shot_mutation(runtime, shot_id)
     finally:
         release_proposal.set()
@@ -1962,7 +2043,7 @@ async def test_stop_after_proposal_commit_preserves_one_pending_proposal_and_rec
     runtime = agent_runtime
     shot_id = _seed_proposal_shot(runtime)
     service = runtime.service()
-    model = BarrierModel(_proposal_response(shot_id))
+    model = BarrierModel(*_proposal_responses(shot_id))
     model.release.set()
     request = AgentRequest(content="Suggest a bridge prompt", request_key="committed-proposal-stop")
     finish_entered = asyncio.Event()
@@ -1994,6 +2075,7 @@ async def test_stop_after_proposal_commit_preserves_one_pending_proposal_and_rec
                 audit = session.scalar(
                     select(DirectorToolCall).where(
                         DirectorToolCall.turn_id == turn_id,
+                        DirectorToolCall.call_id == "propose-atomic",
                     )
                 )
                 assert audit is not None and audit.status == "completed" and audit.result["ok"]
@@ -2020,7 +2102,7 @@ async def test_stop_after_proposal_commit_preserves_one_pending_proposal_and_rec
                 turn_id, model=model, checkpointer=MemorySaver()
             )
             assert replayed.status == "cancelled" and replayed.proposal_ids == [proposal_id]
-            assert model.calls == 1
+            assert model.calls == 2
         with Session(runtime.database.engine) as session:
             for row_type in (DirectorProposal, DirectorProposalItem, DirectorToolCall):
                 assert (
@@ -2029,7 +2111,7 @@ async def test_stop_after_proposal_commit_preserves_one_pending_proposal_and_rec
                             row_type.project_id == runtime.project_id,
                         )
                     )
-                    == 1
+                    == (2 if row_type is DirectorToolCall else 1)
                 )
             proposal = session.get(DirectorProposal, proposal_id)
             item = session.scalar(
@@ -2040,6 +2122,7 @@ async def test_stop_after_proposal_commit_preserves_one_pending_proposal_and_rec
             audit = session.scalar(
                 select(DirectorToolCall).where(
                     DirectorToolCall.turn_id == turn_id,
+                    DirectorToolCall.call_id == "propose-atomic",
                 )
             )
             assert proposal is not None and proposal.status == "pending"

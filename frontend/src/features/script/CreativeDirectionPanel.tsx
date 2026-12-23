@@ -1266,6 +1266,7 @@ function ProjectDiscussion({
   const visibleProposalIds = [
     ...new Set([
       ...shotProposalIds,
+      ...(thread.data?.pending_proposal_ids ?? []),
       ...(turnSummary?.proposal_ids ?? []),
       ...(live?.proposalIds ?? []),
     ]),
@@ -2508,30 +2509,36 @@ function ProjectDiscussion({
               onContinue={() => fillPrompt("根据已确认的人物和故事，继续制定完整制作方案。")}
             />
           ))}
-        {shotScope &&
-          shotScope.shot.id === scopedShot &&
-          threadId &&
+        {threadId &&
           visibleProposalIds.map((proposalId) => (
             <AgentProposalCard
-              key={`${scopedShot}:${proposalId}`}
+              key={proposalId}
               proposalId={proposalId}
               projectId={projectId}
-              shot={shotScope.shot}
-              dirty={shotScope.dirty}
+              shot={shotScope?.shot.id === scopedShot ? shotScope?.shot : undefined}
+              dirty={shotScope?.dirty ?? false}
               threadId={threadId}
               queryPrefix={["direction-thread", projectId, threadId, "shot-proposal"]}
               enabled
               hideOtherScopes
+              promptOnly={!scopedShot}
               onRegenerate={
                 !awaitingReply && !scopePending && composerReady
                   ? regenerateShotSuggestion
                   : undefined
               }
-              onApplied={shotScope.onApplied}
+              onApplied={() => shotScope?.onApplied()}
               onReadRefresh={async () => {
-                await queryClient.invalidateQueries({
-                  queryKey: queryKeys.scene.workspace(projectId, shotScope.shot.scene_id),
-                });
+                await Promise.all([
+                  queryClient.invalidateQueries({
+                    queryKey: queryKeys.scene.workspaceRoot(projectId),
+                  }),
+                  queryClient.invalidateQueries({ queryKey: queryKeys.shot.list(projectId) }),
+                  queryClient.invalidateQueries({
+                    queryKey: ["direction-thread", projectId, threadId],
+                    exact: true,
+                  }),
+                ]);
               }}
             />
           ))}

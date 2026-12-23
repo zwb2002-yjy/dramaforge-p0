@@ -59,6 +59,7 @@ from app.director.personal_skill import (
     update_personal_skill,
 )
 from app.director.proposal_bridge import FilmPlanBridge, ProposalBridge
+from app.director.proposal_models import DirectorProposal
 from app.director.text_transport import (
     ResolvedAgentTextModel,
 )
@@ -271,10 +272,25 @@ class DirectorAgentService:
                     .offset(page_offset)
                 )
             )
+            pending_proposals = list(await session.scalars(
+                select(DirectorProposal.id).where(
+                    DirectorProposal.project_id == thread.project_id,
+                    DirectorProposal.thread_id == thread.id,
+                    DirectorProposal.created_by == self.actor_id,
+                    DirectorProposal.status == "pending",
+                    select(DirectorTurn.id).where(
+                        DirectorTurn.project_id == thread.project_id,
+                        DirectorTurn.thread_id == thread.id,
+                        DirectorTurn.turn_kind == "agent",
+                        DirectorTurn.proposal_id == DirectorProposal.id,
+                    ).exists(),
+                ).order_by(DirectorProposal.created_at.desc(), DirectorProposal.id).limit(20)
+            )) if offset is None else []
             return {
                 "id": thread.id,
                 "scope_type": thread.scope_type,
                 "scope_entity_id": thread.scope_entity_id,
+                "pending_proposal_ids": pending_proposals,
                 "messages": [
                     {
                         "id": row.id,

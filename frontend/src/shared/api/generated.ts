@@ -7833,6 +7833,8 @@ export interface components {
             items: components["schemas"]["DirectorAgentProposalItemRead"][];
             /** Citations */
             citations?: components["schemas"]["LibraryCitation"][];
+            /** Kept Shots */
+            kept_shots?: components["schemas"]["KeptShotPromptRead"][];
         };
         /** DirectorAgentRetryBody */
         DirectorAgentRetryBody: {
@@ -7872,6 +7874,8 @@ export interface components {
             scope_entity_id: string;
             /** Messages */
             messages: components["schemas"]["DirectorAgentMessageRead"][];
+            /** Pending Proposal Ids */
+            pending_proposal_ids?: string[];
             memory?: components["schemas"]["DirectorMemoryRead"] | null;
             personal_creative_skill?: components["schemas"]["DirectorPersonalSkillRead"] | null;
             /** Offset */
@@ -10384,6 +10388,25 @@ export interface components {
             description?: string | null;
         };
         JsonValue: unknown;
+        /** KeptShotPromptRead */
+        KeptShotPromptRead: {
+            /**
+             * Shot Id
+             * Format: uuid
+             */
+            shot_id: string;
+            /** Expected Version */
+            expected_version: number;
+            /** Rationale */
+            rationale: string;
+            /** Shot Number */
+            shot_number: number;
+            /**
+             * Scene Id
+             * Format: uuid
+             */
+            scene_id: string;
+        };
         /** KnowledgeAppend */
         KnowledgeAppend: {
             /** Request Key */

@@ -13,7 +13,7 @@ from typing import Literal, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, ValidationError
 from sqlalchemy import String, func, or_, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -43,6 +43,7 @@ from app.director.agent_contracts import (
     AgentUIContext,
 )
 from app.director.agent_memory import DirectorMemoryRead
+from app.director.agent_proposals import KeptShotPromptRead
 from app.director.agent_service import DirectorAgentService
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.interjections import DirectorInterjectionBody, DirectorInterjectionRead
@@ -305,6 +306,7 @@ class DirectorAgentMessageRead(BaseModel):
 
 class DirectorAgentThreadRead(DirectorAgentThreadRef):
     messages: list[DirectorAgentMessageRead]
+    pending_proposal_ids: list[UUID] = Field(default_factory=list)
     memory: DirectorMemoryRead | None = None
     personal_creative_skill: DirectorPersonalSkillRead | None = None
     offset: int
@@ -351,6 +353,10 @@ class DirectorAgentProposalRead(BaseModel):
     status: str
     items: list[DirectorAgentProposalItemRead]
     citations: list[LibraryCitation] = Field(default_factory=list)
+    kept_shots: list[KeptShotPromptRead] = Field(default_factory=list)
+
+
+_KEPT_SHOTS = TypeAdapter(list[KeptShotPromptRead])
 
 
 async def _director_proposal(
@@ -436,15 +442,22 @@ async def read_director_agent_proposal(
         DirectorProposalItem.proposal_id == proposal.id,
         DirectorProposalItem.project_id == project_id,
     ).order_by(DirectorProposalItem.created_at, DirectorProposalItem.id)))
-    snapshot = await session.scalar(select(DirectorTurn.output_snapshot).where(
+    origin = (await session.execute(select(
+        DirectorTurn.output_snapshot["proposal_citations"],
+        DirectorTurn.output_snapshot["kept_shots"],
+    ).where(
         DirectorTurn.project_id == project.id,
         DirectorTurn.thread_id == proposal.thread_id,
         DirectorTurn.proposal_id == proposal.id,
-    ).order_by(DirectorTurn.created_at.desc()).limit(1))
+    ).order_by(DirectorTurn.created_at.desc()).limit(1))).one_or_none()
     citations = await visible_citations(
         session, actor_id=user.id, workspace_id=project.workspace_id, project_id=project.id,
-        stored=snapshot.get("proposal_citations") if isinstance(snapshot, dict) else None,
+        stored=origin[0] if origin is not None else None,
     )
+    try:
+        kept_shots = _KEPT_SHOTS.validate_python(origin[1] or []) if origin is not None else []
+    except ValidationError:
+        kept_shots = []  # An unverifiable review note is not a confirmed unchanged shot.
     rows = [DirectorAgentProposalItemRead.model_validate(item) for item in items]
     cast_document = next(
         (item for item in rows if STORY_CAST_FIELD in item.payload and item.status == "accepted"),
@@ -470,6 +483,7 @@ async def read_director_agent_proposal(
         status=proposal.status,
         items=rows,
         citations=[LibraryCitation.model_validate(item) for item in citations],
+        kept_shots=kept_shots,
     )
 
 

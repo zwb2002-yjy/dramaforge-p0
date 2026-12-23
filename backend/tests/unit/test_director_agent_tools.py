@@ -19,6 +19,7 @@ from app.director.agent_facts import has_execution_artifact_receipt
 from app.director.agent_proposals import (
     DeliveryPlanProposalInput,
     ShotPromptProposalInput,
+    ShotPromptReadEvidence,
     create_agent_shot_proposal,
 )
 from app.director.agent_tools import (
@@ -38,7 +39,8 @@ from app.director.creative_capabilities.agent_skills import build_agent_skill_co
 from app.director.film_revision import FilmRevisionBase
 from app.director.master_run_models import DirectorMasterRun
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
-from app.execution.models import Artifact
+from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
+from app.execution.models import Artifact, ProviderOperation
 from app.production.application.run_facts import ProductionRunFacts
 from app.production.shot_reference_bindings import BindingCreate, ShotReferenceService
 from app.shared.base import Base
@@ -814,6 +816,18 @@ async def _thread(world: World, session: AsyncSession) -> None:
     await session.flush()
 
 
+def _prompt_read(
+    shot_id: UUID, *, version: int = 1,
+    field: Literal["image_prompt", "video_prompt"] = "image_prompt",
+) -> ShotPromptReadEvidence:
+    return ShotPromptReadEvidence(
+        shot_id=shot_id,
+        version=version,
+        field=field,
+        read_call_id=f"shot-read-{shot_id.hex}",
+    )
+
+
 async def test_prompt_proposal_is_pending_and_leaves_shot_unchanged(world: World) -> None:
     async with world.factory() as session:
         await _thread(world, session)
@@ -824,11 +838,14 @@ async def test_prompt_proposal_is_pending_and_leaves_shot_unchanged(world: World
             session,
             context=world.context,
             call_id="propose-1",
+            read_evidence=[_prompt_read(world.shot_ids[0])],
             arguments={
-                "shot_id": str(world.shot_ids[0]),
-                "expected_version": 1,
-                "image_prompt": "Use the documented stone bridge structure.",
-                "rationale": "Preserve the reference architecture.",
+                "shots": [{
+                    "shot_id": str(world.shot_ids[0]),
+                    "expected_version": 1,
+                    "image_prompt": "Use the documented stone bridge structure.",
+                    "rationale": "Preserve the reference architecture.",
+                }],
             },
         )
         proposal = await session.get(DirectorProposal, result.proposal_ids[0])
@@ -842,10 +859,151 @@ async def test_prompt_proposal_is_pending_and_leaves_shot_unchanged(world: World
         assert item and item.command == "shot.update_image_prompt" and item.status == "pending"
         assert item.expected_target_version == 1
         assert shot and shot.image_prompt == original_prompt and shot.version == 1
-        assert result.requires_apply and result.observed_versions[f"shot:{shot.id}"] == 1
+        assert result.requires_apply and result.target_shot_ids == [shot.id]
+        assert result.observed_versions[f"shot:{shot.id}"] == 1
+        assert await session.scalar(select(ProviderOperation.id)) is None
         await session.rollback()
     async with world.factory() as session:
         assert await session.get(DirectorProposal, result.proposal_ids[0]) is None
+
+
+@pytest.mark.parametrize("manual_conflict", [False, True])
+async def test_multi_shot_prompt_proposal_is_read_bound_and_partially_recoverable(
+    world: World, manual_conflict: bool,
+) -> None:
+    async with world.factory() as session:
+        await _thread(world, session)
+        project = await session.get(Project, world.context.project_id)
+        actor = await session.get(User, world.context.actor_id)
+        assert project is not None and actor is not None
+        extra_shots = [
+            Shot(
+                project_id=project.id,
+                scene_id=world.scene_id,
+                shot_number=index,
+                sort_order=index,
+                visual_description=f"Bridge {index}",
+                image_prompt=f"Original prompt {index}.",
+                video_prompt=f"Original video {index}.",
+            )
+            for index in range(3, 6)
+        ]
+        session.add_all(extra_shots)
+        await session.flush()
+        shot_ids = [*world.shot_ids, *(shot.id for shot in extra_shots)]
+        changes = [
+            {
+                "shot_id": str(shot_id),
+                "expected_version": 1,
+                "image_prompt": f"Dusk lighting for shot {index}.",
+                "rationale": f"Keep the existing scene facts in shot {index}.",
+            }
+            for index, shot_id in enumerate(shot_ids, start=1)
+            if index != 3
+        ]
+        proposal_read = await create_agent_shot_proposal(
+            session,
+            context=world.context,
+            call_id="multi-propose",
+            read_evidence=[_prompt_read(shot_id) for shot_id in shot_ids],
+            arguments={
+                "whole_scene_id": str(world.scene_id),
+                "shots": [*changes, {
+                    "shot_id": str(shot_ids[2]), "expected_version": 1,
+                    "rationale": "This interior does not show daylight.",
+                }],
+            },
+        )
+        proposal = await session.get(DirectorProposal, proposal_read.proposal_ids[0])
+        items = list(await session.scalars(
+            select(DirectorProposalItem).where(
+                DirectorProposalItem.proposal_id == proposal_read.proposal_ids[0],
+            )
+        ))
+        item_by_shot = {UUID(item.payload["shot_id"]): item for item in items}
+        assert proposal and proposal.status == "pending" and proposal.scope_type == "scene"
+        assert len(items) == 4 and proposal_read.target_shot_ids == [*shot_ids[:2], *shot_ids[3:]]
+        assert [keep.shot_id for keep in proposal_read.kept_shots] == [shot_ids[2]]
+        assert all(item.status == "pending" and item.expected_target_version == 1 for item in items)
+        for shot_id in shot_ids:
+            shot = await session.get(Shot, shot_id)
+            assert shot is not None and shot.version == 1
+        assert await session.scalar(select(ProviderOperation.id)) is None
+
+        conflicted = await session.get(Shot, shot_ids[1])
+        assert conflicted is not None
+        if manual_conflict:
+            conflicted.image_prompt = "Manual edit after proposal."
+            conflicted.version = 2
+        result = await ProposalService(session, actor=actor).partial_apply(
+            project=project,
+            proposal_id=proposal.id,
+            apply_input=PartialApplyInput(decisions=[
+                ProposalDecision(item_id=item_by_shot[shot_ids[0]].id, decision="accepted"),
+                ProposalDecision(item_id=item_by_shot[shot_ids[1]].id, decision="accepted"),
+                ProposalDecision(item_id=item_by_shot[shot_ids[3]].id, decision="rejected"),
+            ]),
+        )
+        assert result.accepted == [
+            item_by_shot[shot_id].id for shot_id in shot_ids[:1 if manual_conflict else 2]
+        ]
+        assert result.rejected == [item_by_shot[shot_ids[3]].id]
+        if manual_conflict:
+            assert result.failed[0]["item_id"] == str(item_by_shot[shot_ids[1]].id)
+            assert item_by_shot[shot_ids[1]].status == "stale"
+        else:
+            assert not result.failed and item_by_shot[shot_ids[1]].status == "accepted"
+        assert item_by_shot[shot_ids[4]].status == "pending"
+        assert (await session.get(Shot, shot_ids[0])).image_prompt == "Dusk lighting for shot 1."
+        assert conflicted.image_prompt == (
+            "Manual edit after proposal." if manual_conflict else "Dusk lighting for shot 2."
+        )
+        assert conflicted.version == 2
+
+        await ProposalService(session, actor=actor).partial_apply(
+            project=project,
+            proposal_id=proposal.id,
+            apply_input=PartialApplyInput(decisions=[
+                ProposalDecision(item_id=item_by_shot[shot_ids[0]].id, decision="accepted"),
+            ]),
+        )
+        assert (await session.get(Shot, shot_ids[0])).version == 2
+        assert await session.scalar(select(ProviderOperation.id)) is None
+        await session.commit()
+
+    async with world.factory() as session:
+        for index in range(2, 5):
+            unchanged = await session.get(Shot, shot_ids[index])
+            assert unchanged is not None and unchanged.version == 1
+            assert unchanged.image_prompt == f"Original prompt {index + 1}."
+            assert unchanged.video_prompt == f"Original video {index + 1}."
+        assert (await session.get(DirectorProposalItem, item_by_shot[shot_ids[4]].id)).status == (
+            "pending"
+        )
+
+
+async def test_prompt_proposal_requires_each_targets_same_version_read(world: World) -> None:
+    async with world.factory() as session:
+        await _thread(world, session)
+        with pytest.raises(ValidationAppError) as missing:
+            await create_agent_shot_proposal(
+                session,
+                context=world.context,
+                call_id="missing-read",
+                read_evidence=[_prompt_read(world.shot_ids[0])],
+                arguments={"shots": [
+                    {
+                        "shot_id": str(world.shot_ids[0]), "expected_version": 1,
+                        "image_prompt": "First change.", "rationale": "Read first.",
+                    },
+                    {
+                        "shot_id": str(world.shot_ids[1]), "expected_version": 1,
+                        "image_prompt": "Second change.", "rationale": "Read second.",
+                    },
+                ]},
+            )
+        assert missing.value.details["code"] == "SHOT_PROMPT_READ_BASIS_MISSING"
+        assert list(await session.scalars(select(DirectorProposal))) == []
 
 
 async def test_proposal_requires_current_version_and_scope(world: World) -> None:
@@ -856,12 +1014,13 @@ async def test_proposal_requires_current_version_and_scope(world: World) -> None
                 session,
                 context=world.context,
                 call_id="stale",
-                arguments={
+                read_evidence=[_prompt_read(world.shot_ids[0], version=2, field="video_prompt")],
+                arguments={"shots": [{
                     "shot_id": str(world.shot_ids[0]),
                     "expected_version": 2,
                     "video_prompt": "A gentle pan.",
                     "rationale": "Improve flow.",
-                },
+                }]},
             )
         wrong_context = world.context.model_copy(
             update={
@@ -874,46 +1033,52 @@ async def test_proposal_requires_current_version_and_scope(world: World) -> None
                 session,
                 context=wrong_context,
                 call_id="scope",
-                arguments={
+                read_evidence=[],
+                arguments={"shots": [{
                     "shot_id": str(world.shot_ids[1]),
                     "expected_version": 1,
                     "video_prompt": "A gentle pan.",
                     "rationale": "Improve flow.",
-                },
+                }]},
             )
         assert list(await session.scalars(select(DirectorProposal))) == []
 
 
-@pytest.mark.parametrize(
-    "prompts",
-    [
-        {},
-        {"image_prompt": "a", "video_prompt": "b"},
-        {"image_prompt": " "},
-        {"video_prompt": "a", "apply": True},
-    ],
-)
-def test_proposal_schema_rejects_ambiguous_or_executable_input(prompts: dict[str, object]) -> None:
-    with pytest.raises(ValidationError):
-        ShotPromptProposalInput.model_validate(
-            {
-                "shot_id": str(uuid4()),
-                "expected_version": 1,
-                "rationale": "reason",
-                **prompts,
-            }
-        )
-
+def test_proposal_schema_rejects_ambiguous_or_executable_input() -> None:
+    shot_id = str(uuid4())
+    invalid_changes = [
+        [],
+        [{"shot_id": shot_id, "expected_version": 1, "rationale": "reason"}],
+        [{
+            "shot_id": shot_id, "expected_version": 1, "rationale": "reason",
+            "image_prompt": "a", "video_prompt": "b",
+        }],
+        [{
+            "shot_id": shot_id, "expected_version": 1, "rationale": "reason",
+            "image_prompt": " ",
+        }],
+        [{
+            "shot_id": shot_id, "expected_version": 1, "rationale": "reason",
+            "video_prompt": "a", "apply": True,
+        }],
+        [
+            {"shot_id": shot_id, "expected_version": 1, "rationale": "one", "image_prompt": "a"},
+            {"shot_id": shot_id, "expected_version": 1, "rationale": "two", "image_prompt": "b"},
+        ],
+    ]
+    for changes in invalid_changes:
+        with pytest.raises(ValidationError):
+            ShotPromptProposalInput.model_validate({"shots": changes})
 
 async def test_standalone_read_executor_cannot_write_proposals(world: World) -> None:
     result = await world.executor.execute(
         name="shot_prompt_propose",
-        arguments={
+        arguments={"shots": [{
             "shot_id": str(world.shot_ids[0]),
             "expected_version": 1,
             "image_prompt": "A bridge.",
             "rationale": "Reason.",
-        },
+        }]},
         call_id="proposal",
         context=world.context,
     )

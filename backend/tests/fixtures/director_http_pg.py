@@ -105,12 +105,12 @@ class SyntheticChat:
             receipt = json.loads(last["content"])
             assert receipt["ok"] is True and receipt["data"]["id"] == str(self.shot_id)
             name, call_id = "shot_prompt_propose", "propose-shot"
-            arguments = {
+            arguments = {"shots": [{
                 "shot_id": receipt["data"]["id"],
                 "expected_version": receipt["data"]["version"],
                 "image_prompt": SUGGESTED_PROMPT,
                 "rationale": "Preserve the supplied cultural reference.",
-            }
+            }]}
         else:
             raise AssertionError("The Agent must stop at the pending proposal")
         return httpx.Response(

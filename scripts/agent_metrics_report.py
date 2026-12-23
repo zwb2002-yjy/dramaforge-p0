@@ -60,7 +60,8 @@ CALL_QUERY = """
 SELECT turn_id, tool_name, status, result->'provenance'->>'risk' AS risk,
        result->'ok' AS ok, result->'observed_versions' AS versions,
        result->'latency_ms' AS latency, octet_length(result::text) AS bytes,
-       result->'data'->>'target_shot_id' AS shot, result->'data'->>'plan_id' AS plan
+       result->'data'->'target_shot_ids' AS shots,
+       result->'data'->>'target_shot_id' AS historical_shot, result->'data'->>'plan_id' AS plan
 FROM director_tool_calls
 WHERE project_id = :project AND turn_id = ANY(:turns)
 ORDER BY step, id
@@ -92,15 +93,18 @@ async def report(
             if (version := nonnegative_int(raw_version)) is not None and version > 0
             and isinstance(key, str)
         }
-        target = None
-        if row["tool_name"] == "shot_prompt_propose" and row["shot"]:
-            target = f"shot:{row['shot']}"
+        targets: tuple[str, ...] = ()
+        if row["tool_name"] == "shot_prompt_propose":
+            if isinstance(row["shots"], list):
+                targets = tuple(f"shot:{shot}" for shot in row["shots"] if isinstance(shot, str))
+            elif row["historical_shot"]:
+                targets = (f"shot:{row['historical_shot']}",)
         elif row["tool_name"] == "project_delivery_plan_propose" and row["plan"]:
-            target = f"project:{project}"
+            targets = (f"project:{project}",)
         by_turn.setdefault(row["turn_id"], []).append(ToolCallFacts(
             row["tool_name"], row["risk"] or "unknown",
             row["status"] == "completed" and row["ok"] is True,
-            nonnegative_int(row["latency"]), row["bytes"], versions, target,
+            nonnegative_int(row["latency"]), row["bytes"], versions, targets,
         ))
 
     output = []

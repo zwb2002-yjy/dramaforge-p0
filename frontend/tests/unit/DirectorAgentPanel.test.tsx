@@ -114,6 +114,8 @@ function setup({
   applyLost = false,
   items,
   applyFailure,
+  proposalScopeType = "shot",
+  proposalScopeId = shot.id,
 }: {
   restored?: boolean;
   receiptErrorStatus?: number;
@@ -123,6 +125,8 @@ function setup({
   applyLost?: boolean;
   items?: ProposalItemInput[];
   applyFailure?: string;
+  proposalScopeType?: string;
+  proposalScopeId?: string;
 } = {}) {
   const calls: { path: string; method: string; body: Record<string, unknown> }[] = [];
   const known = restored || running;
@@ -133,6 +137,8 @@ function setup({
       : null;
   let currentProposal = {
     ...structuredClone(proposal),
+    scope_type: proposalScopeType,
+    scope_entity_id: proposalScopeId,
     items: (items ?? structuredClone(proposal).items).map((item) => ({
       rationale: "Keep the documented arches.",
       benefit: "",
@@ -224,19 +230,19 @@ function setup({
           rejected: [],
           failed: [{ item_id: decisions[0].item_id, error: applyFailure }],
         });
-      const accepted = decisions[0].decision === "accepted";
+      const next = currentProposal.items.map((item) => ({
+        ...item,
+        status: decisions.find((decision) => decision.item_id === item.id)?.decision ?? item.status,
+      }));
       currentProposal = {
         ...currentProposal,
-        status: "applied",
-        items: currentProposal.items.map((item) => ({
-          ...item,
-          status: accepted ? "accepted" : "rejected",
-        })),
+        status: next.some((item) => item.status === "pending") ? "pending" : "applied",
+        items: next,
       };
       if (applyLost) throw new TypeError("Apply receipt was lost after commit");
       return json({
-        accepted: accepted ? ["item-1"] : [],
-        rejected: accepted ? [] : ["item-1"],
+        accepted: decisions.filter((d) => d.decision === "accepted").map((d) => d.item_id),
+        rejected: decisions.filter((d) => d.decision === "rejected").map((d) => d.item_id),
         failed: [],
       });
     }
@@ -335,6 +341,75 @@ describe("DirectorAgentPanel", () => {
     expect(screen.getByTestId("director-agent-after")).toHaveTextContent("New prompt");
   });
 
+  it("keeps batch decisions in the original chat and protects a dirty target", async () => {
+    const second = {
+      id: "item-2",
+      command: "shot.update_image_prompt",
+      payload: {
+        shot_id: "shot-2",
+        image_prompt: "New prompt 2",
+        prompt_basis: { shot_number: 2, scene_id: "scene-1", before: "Old prompt 2" },
+      },
+      expected_target_version: 5,
+    };
+    const world = setup({
+      restored: true,
+      proposalScopeType: "scene",
+      proposalScopeId: "scene-1",
+      items: [
+        {
+          id: "item-1",
+          command: "shot.update_image_prompt",
+          payload: {
+            shot_id: "shot-1",
+            image_prompt: "New prompt 1",
+            prompt_basis: { shot_number: 1, scene_id: "scene-1", before: "Old prompt" },
+          },
+          expected_target_version: 5,
+        },
+        second,
+      ],
+    });
+    const panel = (target?: ShotLite, dirty = false) => (
+      <QueryClientProvider client={world.client}>
+        <AgentProposalCard
+          proposalId="proposal-1"
+          projectId="project-1"
+          shot={target}
+          dirty={dirty}
+          threadId="thread-1"
+          queryPrefix={["multi-shot-proposal"]}
+          enabled
+          onApplied={world.applied}
+          onReadRefresh={async () => {}}
+          hideOtherScopes
+          promptOnly
+        />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(panel(shot, true));
+    await screen.findByText("New prompt 2");
+    expect(screen.getByTestId("director-agent-proposal")).toHaveTextContent("已核对 2 个镜头");
+    expect(screen.getByTestId("director-agent-proposal")).toHaveTextContent("Old prompt 2");
+    expect(screen.getByRole("button", { name: "采纳第 1 镜" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "采纳第 2 镜" }));
+    expect(world.calls.some((call) => call.path.endsWith("/apply"))).toBe(false);
+
+    rerender(panel());
+    expect(await screen.findByTestId("director-agent-proposal")).toHaveTextContent("New prompt 1");
+    expect(screen.getByTestId("director-agent-proposal")).toHaveTextContent("Old prompt 2");
+    expect(screen.getByRole("button", { name: "采纳第 2 镜" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "确认所选决定（1）" }));
+    expect(await screen.findByText("已采纳")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "采纳第 1 镜" })).toBeEnabled();
+    expect(world.calls.find((call) => call.path.endsWith("/apply"))?.body).toEqual({
+      decisions: [{ item_id: "item-2", decision: "accepted" }],
+      continue_after_apply: false,
+    });
+  });
   it("stops at a pending proposal without offering to cancel or continuing the turn", async () => {
     const world = setup({ restored: true });
     seedPending();

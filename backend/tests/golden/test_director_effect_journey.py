@@ -76,8 +76,8 @@ def _read_facts(rows: list[DirectorToolCall]) -> tuple[ToolCallFacts, ...]:
         row.result.get("latency_ms"),
         len(json.dumps(row.result, ensure_ascii=False).encode()),
         row.result.get("observed_versions", {}),
-        f"shot:{row.result['data']['target_shot_id']}"
-        if row.tool_name == "shot_prompt_propose" and row.result.get("ok") else None,
+        tuple(f"shot:{shot}" for shot in row.result["data"]["target_shot_ids"])
+        if row.tool_name == "shot_prompt_propose" and row.result.get("ok") else (),
     ) for row in rows)
 
 
@@ -113,10 +113,12 @@ class GoldenUpstream:
                 response = AgentModelResponse(
                     tool_calls=[AgentToolCall(
                         call_id="proposal", name="shot_prompt_propose",
-                        arguments={"shot_id": str(self.shot_id),
-                                   "expected_version": evidence["data"]["version"],
-                                   "image_prompt": "从低处拍桥下水面，保留灯影。",
-                                   "rationale": "沿用分镜中的石桥。"},
+                        arguments={"shots": [{
+                            "shot_id": str(self.shot_id),
+                            "expected_version": evidence["data"]["version"],
+                            "image_prompt": "从低处拍桥下水面，保留灯影。",
+                            "rationale": "沿用分镜中的石桥。",
+                        }]},
                     )],
                 )
             elif self.turn == 20:
@@ -210,7 +212,9 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
             result = await world.service.execute_queued(
                 accepted.turn_id, model=model, stream=GoldenStream(), checkpointer=MemorySaver(),
             )
-            assert result.status == ("failed" if accepted_ordinal == 20 else "completed"), result
+            assert result.status == ("failed" if accepted_ordinal == 20 else "completed"), (
+                accepted_ordinal, result.stop_reason, result.model_calls, result.tool_calls,
+            )
             async with world.factory() as session:
                 turn = await session.get(DirectorTurn, result.turn_id)
                 assert turn is not None
@@ -312,7 +316,7 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
                           for call in facts.calls),
         "zero_tool_completions": sum(no_zero_tool_completion(facts).passed is False
                                      for facts in collected),
-        "proposal_turns": sum(any(call.proposal_target for call in facts.calls)
+        "proposal_turns": sum(any(call.proposal_targets for call in facts.calls)
                               for facts in collected),
         "long_turn_context": dict(collected[16].context),
         "utilization_median": median(utilization),
@@ -321,7 +325,7 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
         **latency_not_regressed((call for facts in collected for call in facts.calls), {}).evidence,
     }))
 
-async def test_twenty_turn_scope_veto_and_exception_survive_compaction(agent_world, monkeypatch):
+async def test_thirty_turn_scope_veto_and_exception_survive_compaction(agent_world, monkeypatch):
     world = agent_world
     permissions = _selected_research_fixture(monkeypatch)
     thread = await world.service.open_thread(AgentThreadCreate())
@@ -378,7 +382,7 @@ async def test_twenty_turn_scope_veto_and_exception_survive_compaction(agent_wor
                 for item in notes] == [required[index] for index in indices]
         return compared
 
-    for number in range(1, 21):
+    for number in range(1, 31):
         content = f"第{number}轮，讨论灯会镜头。"
         model = ScriptedModel(AgentModelResponse(text="继续讨论。"))
         research_ref = None
@@ -398,7 +402,7 @@ async def test_twenty_turn_scope_veto_and_exception_survive_compaction(agent_wor
                 result_id=uuid4(), revision_id=uuid4(), content_hash="a" * 64,
             )
             model = ScriptedModel(AgentModelResponse(text=protected_reply))
-        if number == 20:
+        if number == 30:
             model = Recap()
         result = await submit(world, thread.id, AgentRequest(
             content=content, request_key=f"scope-journey-{number}", ui_context=focus,

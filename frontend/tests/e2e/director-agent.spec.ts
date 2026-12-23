@@ -484,6 +484,102 @@ test("Project conversation requires explicit Apply to save the selected shot's p
   ).toEqual([]);
 });
 
+test("five-shot prompt review accepts a mixed decision and survives focus changes and reload", async ({
+  page,
+}) => {
+  const mock = await installAgentMock(page);
+  const proposalId = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
+  const items = [1, 2, 4, 5].map((number) => ({
+    id: `edit-${number}`,
+    command: "shot.update_image_prompt",
+    payload: {
+      shot_id: number === 1 ? SHOT_ID : number === 2 ? SECOND_SHOT_ID : `shot-${number}`,
+      image_prompt: `第${number}镜保留人物服装，调整为傍晚光线。`,
+      prompt_basis: { scene_id: SCENE_ID, shot_number: number, before: `原来的第${number}镜。` },
+    },
+    expected_target_version: 1,
+    status: "pending",
+    rationale: "统一外景光线。",
+    benefit: "",
+    cost: "",
+    risk: "",
+    impact: "",
+  }));
+  const writes: unknown[] = [];
+  await page.route(`**${BASE}/proposals/${proposalId}`, (route) =>
+    route.fulfill({
+      json: {
+        id: proposalId,
+        project_id: PROJECT_ID,
+        thread_id: PROJECT_THREAD,
+        scope_type: "scene",
+        scope_entity_id: SCENE_ID,
+        status: "pending",
+        items,
+        kept_shots: [
+          {
+            shot_id: "shot-3",
+            expected_version: 1,
+            shot_number: 3,
+            scene_id: SCENE_ID,
+            rationale: "室内不受自然光变化影响。",
+          },
+        ],
+      },
+    }),
+  );
+  await page.route(`**${BASE}/proposals/${proposalId}/apply`, async (route) => {
+    const body = route.request().postDataJSON();
+    writes.push(body);
+    for (const { item_id, decision } of body.decisions) {
+      const item = items.find((row) => row.id === item_id);
+      if (item) item.status = decision;
+    }
+    await route.fulfill({
+      json: { accepted: ["edit-1", "edit-2"], rejected: ["edit-4"], failed: [] },
+    });
+  });
+
+  await openAgent(page);
+  await page
+    .getByLabel("给导演的想法", { exact: true })
+    .fill("把这一场所有外景改成傍晚，保留人物、服装和对白。");
+  await page.getByTestId("director-agent-send").click();
+  const card = page.getByTestId("director-agent-proposal");
+  await expect(card).toContainText("已核对 5 个镜头");
+  await expect(card).toContainText("室内不受自然光变化影响");
+  await expect(card).toContainText("新增媒体生成 0 次");
+  await card.getByRole("button", { name: "采纳第 1 镜" }).click();
+  await card.getByRole("button", { name: "采纳第 2 镜" }).click();
+  await card.getByRole("button", { name: "拒绝第 4 镜" }).click();
+  expect(writes).toEqual([]);
+  await card.getByRole("button", { name: "确认所选决定（3）" }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes).toEqual([
+    {
+      decisions: [
+        { item_id: "edit-1", decision: "accepted" },
+        { item_id: "edit-2", decision: "accepted" },
+        { item_id: "edit-4", decision: "rejected" },
+      ],
+      continue_after_apply: false,
+    },
+  ]);
+  await expect(card.getByText("已采纳", { exact: true })).toHaveCount(2);
+  await page.getByTestId(`shot-strip-card-${SECOND_SHOT_ID}`).click();
+  await expect(card).toContainText("已拒绝");
+  await page.reload();
+  await expect(card.getByRole("button", { name: "采纳第 5 镜" })).toBeVisible();
+  await expect(card.getByText("已采纳", { exact: true })).toHaveCount(2);
+  expect(writes).toHaveLength(1);
+  expect(
+    mock.professional.editing.requests.filter(
+      (item) =>
+        item.method !== "GET" && /\/(design|executions|execution-plan|formal)$/.test(item.path),
+    ),
+  ).toEqual([]);
+});
+
 test("unsaved shot drafts block Agent send and Apply without discarding local edits", async ({
   page,
 }) => {
