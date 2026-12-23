@@ -528,13 +528,19 @@ async def test_effect_report_reads_scoped_receipts_and_backfills_only_single_cal
 
     tenant, other = runtime.database.tenants
     async with runtime.factory.begin() as session:
+        # The module fixture also owns an older receipt without a recorded duration.
+        start = await session.scalar(select(func.now()))
         single = _turn(
             tenant, model_resolution={"text_context_budget": {"context_window_tokens": 1000}},
-            response_summary={"model_calls": 1}, token_usage={"prompt_tokens": 600},
+            intent_snapshot={"intent": "supplement", "goal_state": {}, "tools": ["project_get"]},
+            response_summary={"model_calls": 1, "tool_calls": 1},
+            token_usage={"prompt_tokens": 600},
         )
         multiple = _turn(
             tenant, model_resolution={"text_context_budget": {"context_window_tokens": 1000}},
-            response_summary={"model_calls": 2}, token_usage={"prompt_tokens": 600},
+            intent_snapshot={"intent": "create_goal", "tools": []},
+            response_summary={"model_calls": 2, "tool_calls": 0},
+            token_usage={"prompt_tokens": 600},
         )
         separate = _turn(other, response_summary={"model_calls": 1})
         session.add_all((single, multiple, separate))
@@ -550,16 +556,60 @@ async def test_effect_report_reads_scoped_receipts_and_backfills_only_single_cal
 
     database = runtime.database.engine.url.database
     assert database is not None
-    report = await metrics.report(
-        _async_url(database), tenant.project_id,
-        datetime.now(UTC) - timedelta(hours=1), 20, {"project_get": 10},
-    )
+    async def read_report(since=start, limit=20):
+        return await metrics.report(
+            _async_url(database), tenant.project_id, since, limit, {"project_get": 10},
+        )
+
+    historical = await read_report(datetime.now(UTC) - timedelta(hours=1))
+    assert historical["tool_latency"]["P8"] is None
+    assert historical["tool_latency"]["missing_latency"]["project_get"] >= 1
+    report = await read_report()
     rows = {row["turn_id"]: row for row in report["turns"]}
     assert str(separate.id) not in rows
     assert rows[str(single.id)]["facts_read"] == 1
     assert rows[str(single.id)]["utilization"] == 0.6
+    assert rows[str(single.id)]["nonzero_tool_completion"] is True
+    assert rows[str(multiple.id)]["nonzero_tool_completion"] is None
     assert rows[str(multiple.id)]["utilization"] is None
     assert report["tool_latency"]["P8"] is True
+
+    async with runtime.factory.begin() as session:
+        failed = _turn(
+            tenant, intent_snapshot={"intent": "create_goal", "tools": ["project_get"]},
+            response_summary={"tool_calls": 1},
+        )
+        late = _turn(tenant, response_summary={
+            "tool_calls": 2,
+            "context": {"prompt_tokens": 500, "window_tokens": 1000,
+                        "prompt_bytes": 2000, "tools_schema_bytes": 200},
+        })
+        session.add_all([failed, late])
+        await session.flush()
+        versions = {f"project:{tenant.project_id}": 1}
+        session.add(_tool(tenant, turn_id=failed.id, result={"ok": False, "latency_ms": 900}))
+        session.add(_tool(
+            tenant, turn_id=late.id, step=1, tool_name="project_delivery_plan_propose",
+            result={"ok": True, "observed_versions": versions, "latency_ms": 4,
+                    "provenance": {"risk": "PROPOSE"}, "data": {"plan_id": str(uuid4())}},
+        ))
+        session.add(_tool(tenant, turn_id=late.id, step=2, result={
+            "ok": True, "observed_versions": versions,
+            "provenance": {"risk": "READ"}, "latency_ms": 5,
+        }))
+    updated = await read_report()
+    rows = {row["turn_id"]: row for row in updated["turns"]}
+    assert rows[str(failed.id)]["nonzero_tool_completion"] is False
+    assert rows[str(late.id)]["proposal_targets_read"] is False
+    assert rows[str(late.id)]["proposal_reads"]["unread"] == 1
+    assert updated["proposal_turns"] == {
+        "total": 1, "in_bounds": 1, "context_unknown": 0,
+        "prior_read_verified": 0, "unknown": 0, "in_bounds_but_unread": 1,
+    }
+    assert updated["tool_latency"]["P8"] is None
+    assert updated["tool_latency"]["failures"] == {"project_get": 1}
+    limited = await read_report(limit=1)
+    assert limited["sample"] == {"returned": 1, "truncated": True}
 
 
 async def _cancel_pending(*tasks: asyncio.Task) -> None:

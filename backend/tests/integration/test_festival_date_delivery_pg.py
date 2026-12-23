@@ -25,6 +25,7 @@ from app.runtime.scheduler import RedisStreamPublisher
 from app.storage import minio_store
 from app.workers import director, jobs
 from pg_support import pytestmark as pytestmark
+from PIL import Image
 from sqlalchemy import select
 from tests.fixtures.director_http_pg import (
     _accept,
@@ -117,7 +118,8 @@ async def festival_promo(http_agent, agent_destinations, formal_checkpoint, monk
             workspace_id=agent.workspace_id, project_id=project.id, name="Festival Director",
             created_by=actor.id, updated_by=actor.id, bindings=profile.bindings,
         ))
-        source = await _licensed_still(db, actor, project, store)
+        # The first source defines the output canvas. Use a readable 16:9 caption size.
+        source = await _licensed_still(db, actor, project, store, size=(640, 360))
         await db.commit()
     notices = [await _notice(agent, store, title, date) for title, date in (
         ("初稿公告", "正月十四"), ("修订公告", "正月十五"),
@@ -252,6 +254,22 @@ async def test_corrected_festival_date_reaches_formal_story_and_both_exports(
     assert not agent.chat.fixture_errors
 
 
+def _caption_bounds(tmp_path, label):
+    # Both clips use the same dark blue still. Only the burned text is bright.
+    film._ffmpeg(
+        "-i", tmp_path / f"{label}.mp4", "-vf", "fps=1", tmp_path / f"{label}-%d.png",
+    )
+    frames = sorted(tmp_path.glob(f"{label}-*.png"))
+    assert len(frames) == 4
+    bounds = []
+    for path in frames:
+        with Image.open(path) as frame:
+            box = frame.convert("L").point(lambda y: 255 if y > 160 else 0).getbbox()
+            assert box and box[1] > frame.height // 2
+            bounds.append(box)
+    return bounds
+
+
 async def _caption_redelivery(world, original_plan, original, files, tmp_path):
     goal = await film._goal(world)
     assert goal["status"] == "succeeded"
@@ -335,6 +353,14 @@ async def _caption_redelivery(world, original_plan, original, files, tmp_path):
         "1", "00:00:00,000 --> 00:00:02,000", FIRST_CAPTION, "",
         "2", "00:00:02,000 --> 00:00:04,000", REVISED_CAPTION,
     ]
+    # A new container hash and a correct sidecar alone cannot prove the video changed.
+    previous = _caption_bounds(tmp_path, "festival-original")
+    current = _caption_bounds(tmp_path, "festival-revised")
+    for index, (old, new) in enumerate(zip(previous, current, strict=True)):
+        if index < 2:
+            assert max(abs(a - b) for a, b in zip(old, new, strict=True)) <= 1
+        else:
+            assert new[0] < old[0] and new[2] > old[2]
     assert await film._export_files(
         world, original, tmp_path, "festival-original-retained", DATE_CAPTION,
     ) == files

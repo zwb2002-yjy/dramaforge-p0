@@ -235,8 +235,13 @@ async def test_current_series_needs_two_complete_matching_packages(pg_session, m
         timeline_version=saved.version, export_id=first_package.export_id,
     )
     assert wrong.blockers == ["DELIVERY_CURRENT_EXPORT_MISSING"]
+    assert first_package.srt_artifact_id != episode_two.srt_artifact_id
+    for package, expected in ((first_package, "Episode one"), (episode_two, "Episode two")):
+        subtitle = await db.get(Artifact, package.srt_artifact_id)
+        content = await store.get_bytes(object_key=subtitle.object_key)
+        cues = content.decode("utf-8").strip().split("\n\n")
+        assert all(cue.splitlines()[2:] == [expected] for cue in cues)
     subtitle = await db.get(Artifact, episode_two.srt_artifact_id)
-    assert await store.get_bytes(object_key=subtitle.object_key)
     subtitle.deleted_at = datetime.now(UTC)
     await db.flush()
     incomplete = await series_delivery_summary(db, project)

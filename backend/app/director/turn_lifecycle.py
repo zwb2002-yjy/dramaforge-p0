@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 from pydantic import (
     TypeAdapter,
 )
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assets.vision_media import VisionFrame, prepare_vision_frame, resolve_visual_source
@@ -56,14 +57,14 @@ from app.director.agent_tools import (
     ToolRegistry,
     openai_tools_from_specs,
 )
-from app.director.assistant_models import DirectorMessage
+from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.checkpoint_resume import (
     AUTOMATIC_CONTINUATION_REASONS,
     can_continue_checkpoint,
     resume_context,
 )
 from app.director.director_telemetry import observe_director_settlement
-from app.director.effect_metrics import runtime_effect_verdict
+from app.director.effect_metrics import requires_tools, runtime_effect_verdict
 from app.director.frame_review import frame_review_answer
 from app.director.interjections import consume_interjections
 from app.director.library_citations import select_citations, visible_citations
@@ -686,11 +687,24 @@ class TurnLifecycle:
                     **turn.output_snapshot, "halt_receipt": receipt.model_dump(mode="json"),
                 }
             if turn.status == "completed":
+                tool_results: tuple[bool, ...] = ()
+                if turn.response_summary.get("tool_calls") and requires_tools(turn.intent_snapshot):
+                    receipts = await session.execute(
+                        select(DirectorToolCall.status, DirectorToolCall.result["ok"].as_boolean())
+                        .where(
+                            DirectorToolCall.project_id == turn.project_id,
+                            DirectorToolCall.turn_id == turn.id,
+                        )
+                    )
+                    tool_results = tuple(
+                        status == "completed" and ok is True for status, ok in receipts
+                    )
                 effect = runtime_effect_verdict(
                     turn_status=turn.status,
                     turn_kind=turn.turn_kind,
                     intent_snapshot=turn.intent_snapshot,
                     response_summary=turn.response_summary,
+                    tool_results=tool_results,
                 )
                 turn.response_summary = {**turn.response_summary, "effect": effect}
             turn.output_hash = fingerprint(turn.output_snapshot)

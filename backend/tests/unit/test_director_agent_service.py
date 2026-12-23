@@ -2140,8 +2140,9 @@ def read_shot(shot_id: UUID, call_id: str = "read-shot") -> AgentModelResponse:
     )
 
 
+@pytest.mark.parametrize("intent", ["conversation", "create_goal"])
 async def test_real_tool_result_reaches_model_and_answer_is_durable(
-    agent_world: AgentWorld,
+    agent_world: AgentWorld, intent,
 ) -> None:
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
@@ -2152,7 +2153,7 @@ async def test_real_tool_result_reaches_model_and_answer_is_durable(
     result = await submit(
         world,
         thread.id,
-        AgentRequest(content="Read my shot", request_key="read-1"),
+        AgentRequest(content="Read my shot", request_key="read-1", intent=intent),
         model=model,
     )
     assert result.status == "completed" and result.model_calls == 2 and result.tool_calls == 1
@@ -2166,6 +2167,13 @@ async def test_real_tool_result_reaches_model_and_answer_is_durable(
         audits = list(await session.scalars(select(DirectorToolCall)))
         assert len(invocations) == 2 and all(row.status == "completed" for row in invocations)
         assert len(audits) == 1 and audits[0].result["ok"] is True
+        turn = await session.get(DirectorTurn, result.turn_id)
+        assert turn is not None
+        effect = turn.response_summary["effect"]["no_zero_tool_completion"]
+        if intent == "create_goal":
+            assert effect["passed"] is True and effect["evidence"]["successful_calls"] == 1
+        else:
+            assert effect["passed"] is None and effect["applicable"] is False
         assert await session.scalar(select(func.count(NodeRun.id))) == 0
         assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
         shot = await session.get(Shot, world.shot_id)
@@ -2768,7 +2776,10 @@ async def test_explicit_speaker_choice_uses_the_ordinary_durable_apply(
         assert await session.scalar(select(func.count(ProviderOperation.id))) == 0
 
 
-async def test_model_receives_only_safe_proposal_field_diagnostics(agent_world: AgentWorld) -> None:
+@pytest.mark.parametrize("intent", ["conversation", "create_goal"])
+async def test_model_receives_only_safe_proposal_field_diagnostics(
+    agent_world: AgentWorld, intent,
+) -> None:
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
     model = ScriptedModel(AgentModelResponse(tool_calls=[AgentToolCall(
@@ -2780,7 +2791,7 @@ async def test_model_receives_only_safe_proposal_field_diagnostics(agent_world: 
         },
     )]), AgentModelResponse(text="The input needs correction."))
     result = await submit(world, thread.id, AgentRequest(
-        content="检验提案参数", request_key="proposal-field-error",
+        content="检验提案参数", request_key="proposal-field-error", intent=intent,
     ), model=model)
     assert result.status == "completed" and len(model.calls) == 2
     [tool] = [message for message in model.calls[1]["messages"] if message.role == "tool"]
@@ -2790,6 +2801,17 @@ async def test_model_receives_only_safe_proposal_field_diagnostics(agent_world: 
             DirectorToolCall.turn_id == result.turn_id,
         ))
         assert record is not None and record.result == rendered
+        assert record.status == "completed" and rendered["ok"] is False
+        turn = await session.get(DirectorTurn, result.turn_id)
+        assert turn is not None
+        verdict = turn.response_summary["effect"]["no_zero_tool_completion"]
+        if intent == "create_goal":
+            assert verdict["passed"] is False
+            assert verdict["evidence"] == {
+                "calls": 1, "successful_calls": 0, "requires_tools": True,
+            }
+        else:
+            assert verdict["passed"] is None and verdict["applicable"] is False
     assert rendered["error"]["retry_class"] == "correct_input"
     assert {(issue["field"], issue["reason"])
             for issue in rendered["error"]["details"]["input_issues"]} == {
