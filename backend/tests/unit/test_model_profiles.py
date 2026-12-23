@@ -1,9 +1,8 @@
 """ProductionModelProfile service tests (spec §116 M10: CRUD / validation /
-simple mode / version conflict / snapshot)."""
+version conflict / snapshot)."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
 from uuid import uuid4
 
 import pytest
@@ -14,34 +13,21 @@ from app.providers.model_profiles.errors import (
     MODEL_PROFILE_NATIVE_OPTION_INVALID,
     MODEL_PROFILE_VERSION_CONFLICT,
 )
-from app.providers.model_profiles.models import ModelSlotBinding, SimpleModeSelection
+from app.providers.model_profiles.models import ModelSlotBinding
 from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.model_profiles.service import (
     ProductionModelProfileService,
     parse_bindings,
 )
 from app.providers.model_profiles.slots import ModelSlot
-from app.shared.base import Base
 from model_profile_helpers import (
-    TEST_IMAGE_A,
     TEST_TEXT_A,
     TEST_TEXT_B,
     TEST_VIDEO_I2V,
     build_test_registry,
 )
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
-
-@pytest.fixture
-async def session() -> AsyncGenerator[AsyncSession, None]:
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    async with factory() as s:
-        yield s
-    await engine.dispose()
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @pytest.fixture
@@ -89,7 +75,6 @@ async def test_create_workspace_default_and_read(session: AsyncSession, world, s
         name="默认制作方案",
         bindings={
             ModelSlot.PLANNING_SCRIPT: _binding(ModelSlot.PLANNING_SCRIPT, TEST_TEXT_A),
-            ModelSlot.VISUAL_KEYFRAME: _binding(ModelSlot.VISUAL_KEYFRAME, TEST_IMAGE_A),
         },
         is_default=True,
     )
@@ -227,34 +212,31 @@ async def test_validation_rejects_unknown_native_option(
     assert exc_info.value.details["code"] == MODEL_PROFILE_NATIVE_OPTION_INVALID
 
 
-async def test_simple_mode_maps_groups_to_slots(session: AsyncSession, world, service) -> None:
+async def test_editing_text_keeps_other_unavailable_text_without_revalidating_it(
+    session: AsyncSession, world, service
+) -> None:
     profile = await service.create(
         workspace_id=world["workspace"].id,
         actor_id=world["user"].id,
-        name="方案",
+        name="Text profile",
         bindings={},
-        is_default=True,
     )
+    stale = {"model_id": "litellm/changed-connection/chat", "native_options": {}, "enabled": True}
+    profile.bindings = {"planning.script": stale}
     await session.flush()
-    updated = await service.apply_simple_mode(
+    updated = await service.update(
         profile_id=profile.id,
-        selection=SimpleModeSelection(
-            llm_model_id=TEST_TEXT_A,
-            image_model_id=TEST_IMAGE_A,
-            video_model_id=TEST_VIDEO_I2V,
-        ),
         actor_id=world["user"].id,
         expected_version=1,
+        bindings={
+            ModelSlot.PLANNING_SCRIPT: _binding(ModelSlot.PLANNING_SCRIPT, stale["model_id"]),
+            ModelSlot.PLANNING_BRIEF: _binding(ModelSlot.PLANNING_BRIEF, TEST_TEXT_A),
+        },
     )
-    await session.flush()
     parsed = parse_bindings(updated.bindings)
+    assert parsed[ModelSlot.PLANNING_SCRIPT].model_id == stale["model_id"]
     assert parsed[ModelSlot.PLANNING_BRIEF].model_id == TEST_TEXT_A
-    assert parsed[ModelSlot.PLANNING_SCRIPT].model_id == TEST_TEXT_A
-    assert parsed[ModelSlot.PLANNING_STORYBOARD].model_id == TEST_TEXT_A
-    assert parsed[ModelSlot.VISUAL_CHARACTER].model_id == TEST_IMAGE_A
-    assert parsed[ModelSlot.VISUAL_STORYBOARD].model_id == TEST_IMAGE_A
-    assert parsed[ModelSlot.VISUAL_KEYFRAME].model_id == TEST_IMAGE_A
-    assert parsed[ModelSlot.VIDEO_SHOT].model_id == TEST_VIDEO_I2V
+    assert updated.version == 2
 
 
 async def test_copy_from_snapshots_workspace_default(session: AsyncSession, world, service) -> None:

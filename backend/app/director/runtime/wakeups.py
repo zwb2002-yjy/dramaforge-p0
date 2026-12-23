@@ -11,10 +11,10 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.access.guard import select_access_scope
 from app.contracts.director_runtime import ResumeSignal, RuntimeInput, StopRequest
 from app.director.runtime.executor import DirectorRuntimeExecutor
 from app.director.runtime.models import DirectorRuntimeWakeup
-from app.shared.db import set_rls_context
 from app.shared.errors import ConflictError
 
 RuntimeWakeupKind = Literal["start", "resume", "stop", "recovery"]
@@ -147,7 +147,7 @@ async def claim_runtime_wakeup(
         scope = result.mappings().one_or_none()
         if scope is None:
             return None
-        await set_rls_context(
+        await select_access_scope(
             session,
             user_id=scope["owner_user_id"],
             workspace_id=scope["workspace_id"],
@@ -191,7 +191,7 @@ async def finish_runtime_wakeup(
     error: Exception | None,
 ) -> None:
     async with factory() as session:
-        await set_rls_context(
+        await select_access_scope(
             session,
             user_id=wakeup.owner_user_id,
             workspace_id=wakeup.workspace_id,
@@ -234,7 +234,7 @@ async def process_runtime_wakeup(
     error: Exception | None = None
     try:
         async with factory() as session:
-            await set_rls_context(
+            await select_access_scope(
                 session,
                 user_id=wakeup.owner_user_id,
                 workspace_id=wakeup.workspace_id,

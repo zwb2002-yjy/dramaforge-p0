@@ -40,22 +40,10 @@ diagnostics, run Uvicorn inside the API container on its existing port 8000.
 
 ## Run workers
 
-The default, director and heavy workers are Compose services. Inspect or restart
-them with `docker compose logs` and `docker compose restart`; do not install or
-run the worker toolchain directly on the host.
+The Compose `worker` service supervises the outbox dispatcher and the default, director and heavy Arq queues. Inspect the process group with `docker compose logs worker`. Its health check verifies that each process is ready for the current admission mode.
 
-| Service | Queue | Role |
-|---|---|---|
-| `worker-default` | `dramaforge:default` | media, review and continuity jobs |
-| `worker-director` | `dramaforge:director` | bounded Director turns, event intake and wakeup replay; Provider calls disabled |
-| `worker-heavy` | `dramaforge:heavy` | heavy media jobs |
-| `dispatcher` | — | resident transactional-Outbox dispatcher |
-
-Each worker first runs `python -m app.workers.main <kind>` to print its
-ready line, then starts `arq app.workers.<kind>.WorkerSettings`.
+The API prepares the PostgreSQL schema and model catalog before opening its listener. API and worker use the application database. LiteLLM owns a separate database in the same PostgreSQL instance.
 
 ## Quality
 
-The Docker quality gate runs directory and canonical-surface scans, ruff, mypy,
-unit tests, PostgreSQL migration and integration tests, and exports the OpenAPI
-contract before the frontend gate.
+See the [development checks](../README.md#开发与验证) for the locked container toolchain. Alembic defines the schema and the API exports the OpenAPI contract.

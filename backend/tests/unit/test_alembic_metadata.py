@@ -7,8 +7,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+from app.model_registry import load_all_models
 from app.shared.base import Base
-from app.shared.model_registry import load_all_models
 
 
 def test_all_orm_models_are_registered_for_migrations() -> None:
@@ -50,6 +50,8 @@ def test_fresh_alembic_environment_loads_models_before_exposing_metadata() -> No
         context.configure = lambda **kwargs: None
         context.begin_transaction = contextlib.nullcontext
         context.run_migrations = lambda: None
+        context.get_context = lambda: type("MigrationContext", (), {"opts": {}})()
+        context.get_starting_revision_argument = lambda: None
 
         runpy.run_path("alembic/env.py")
         required = {

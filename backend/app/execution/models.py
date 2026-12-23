@@ -1,6 +1,6 @@
 """Execution-layer models for graph nodes, runs, artifacts and provider operations.
 
-RLS policies land in S1-RLS-0.1. Product path must use Worker, not request-thread spike.
+Production execution runs through the worker.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
@@ -36,6 +37,7 @@ _node_type = Enum(
     "video",
     "video_review",
     "voice",
+    "voice_concat",
     "subtitle",
     "composite",
     "continuity_review",
@@ -246,8 +248,22 @@ class NodeRun(Base):
     __tablename__ = "node_runs"
     __table_args__ = (
         UniqueConstraint("project_id", "idempotency_key", name="uq_node_runs_idempotency"),
+        UniqueConstraint("id", "project_id", name="uq_node_run_scope"),
         UniqueConstraint(
             "graph_node_id", "attempt_no", name="node_runs_graph_node_id_attempt_no_key"
+        ),
+        CheckConstraint(
+            "(CAST(status AS TEXT) <> 'cached') OR reused_from_run_id IS NOT NULL",
+            name="ck_node_runs_cached_reused",
+        ),
+        CheckConstraint(
+            "(CAST(status AS TEXT) NOT IN ('completed', 'cached', 'completed_after_cancel')) "
+            "OR result_artifact_id IS NOT NULL",
+            name="ck_node_runs_completed_artifact",
+        ),
+        CheckConstraint(
+            "(CAST(status AS TEXT) <> 'cached') OR (provider_cost = 0 AND platform_cost = 0)",
+            name="ck_node_runs_cached_zero_cost",
         ),
     )
 
@@ -281,6 +297,7 @@ class NodeRun(Base):
     error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
     error_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cancellation_requested_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -329,7 +346,9 @@ class ShotHumanLock(Base):
     project_id: Mapped[UUID] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
-    shot_id: Mapped[UUID] = mapped_column(nullable=False)
+    shot_id: Mapped[UUID] = mapped_column(
+        ForeignKey("shots.id", ondelete="CASCADE"), nullable=False
+    )
     locked: Mapped[bool] = mapped_column(nullable=False, default=True)
     locked_by: Mapped[UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -462,6 +481,28 @@ Index(
     "idx_node_runs_reused_from",
     NodeRun.__table__.c.reused_from_run_id,
     postgresql_where=text("reused_from_run_id IS NOT NULL"),
+)
+# Match queued_node_run_contexts/due_node_runs, including cancellation before start.
+# Due-time filtering remains in the query; the ordered index excludes terminal history.
+Index(
+    "idx_node_runs_queued_order",
+    NodeRun.__table__.c.created_at,
+    NodeRun.__table__.c.id,
+    postgresql_where=text(
+        "status = 'queued' OR (status = 'cancel_requested' AND started_at IS NULL)"
+    ),
+    sqlite_where=text(
+        "status = 'queued' OR (status = 'cancel_requested' AND started_at IS NULL)"
+    ),
+)
+# Director diagnostics read one Shot's runs newest-first. Without this index the
+# JSON filter and the ordered page load scan the project's whole run history.
+Index(
+    "idx_node_runs_shot_trace_index",
+    NodeRun.__table__.c.project_id,
+    NodeRun.__table__.c.input_snapshot.op("->>")("shot_id"),
+    NodeRun.__table__.c.created_at.desc(),
+    NodeRun.__table__.c.id.desc(),
 )
 Index("ix_provider_operations_connection_id", ProviderOperation.__table__.c.connection_id)
 Index(

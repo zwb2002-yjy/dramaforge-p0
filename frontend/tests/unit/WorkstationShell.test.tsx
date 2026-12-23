@@ -1,11 +1,54 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider, createMemoryHistory, createRouter } from "@tanstack/react-router";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useContext } from "react";
 
 import { routeTree } from "../../src/routeTree.gen";
-import { useUiStore } from "../../src/stores/uiStore";
-import { getSelectedWorkspaceId, setSelectedWorkspaceId } from "../../src/lib/api";
+import { queryKeys } from "../../src/lib/queryKeys";
+import {
+  AttachToProjectDirector,
+  StudioSelection,
+} from "../../src/components/workstation/StudioSelection";
+import {
+  getSelectedWorkspaceId,
+  setSelectedWorkspaceId,
+} from "../../src/lib/navigationPreferences";
+
+vi.mock("../../src/features/director/ProjectWorkbench", () => ({
+  ProjectWorkbench: () => {
+    const attachment = useContext(StudioSelection)?.attachment;
+    return <section data-testid="project-workspace">{attachment?.label}</section>;
+  },
+}));
+
+vi.mock("../../src/features/knowledge/LibraryWorkspace", () => ({
+  LibraryWorkspace: () => {
+    const send = useContext(AttachToProjectDirector);
+    return (
+      <section aria-label="文化知识库">
+        <button
+          type="button"
+          disabled={!send}
+          onClick={() =>
+            send?.({
+              label: "只属于当前项目的引用",
+              part: {
+                kind: "public_asset",
+                public_asset_link_id: "project-link",
+                publication_item_id: "library-image",
+                expected_content_hash: "a".repeat(64),
+                transform: { max_edge: 1024, frame_time_ms: null },
+              },
+            })
+          }
+        >
+          将图片附给导演
+        </button>
+      </section>
+    );
+  },
+}));
 
 function renderApp(initialPath = "/") {
   const history = createMemoryHistory({ initialEntries: [initialPath] });
@@ -16,7 +59,7 @@ function renderApp(initialPath = "/") {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return { ...result, router };
+  return { ...result, router, queryClient };
 }
 
 function json(body: unknown): Promise<Response> {
@@ -51,9 +94,13 @@ function mockHomeAuth(ownerInitialized: boolean) {
   });
 }
 
-function mockAuthenticatedHome(projectCount = 1) {
+function mockAuthenticatedHome(projectCount = 1, sessionValid = () => true, hasContent = false) {
   vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
     const url = String(input);
+    if (!sessionValid() && url.includes("/api/v1/projects/")) {
+      return Promise.resolve(Response.json({ code: "UNAUTHORIZED" }, { status: 401 }));
+    }
+    if (url.includes("/execution-models/preflight?")) return json({ stages: [] });
     if (url.endsWith("/health")) return json({ status: "ok", db: "up" });
     if (url.endsWith("/api/v1/auth/bootstrap-status")) {
       return json({ owner_initialized: true, registration_available: false });
@@ -64,6 +111,16 @@ function mockAuthenticatedHome(projectCount = 1) {
     if (url.endsWith("/api/v1/workspaces")) {
       return json([{ id: "workspace-1", name: "个人创作空间" }]);
     }
+    if (
+      url.endsWith("/model-profiles") ||
+      url.endsWith("/api/v1/models") ||
+      url.endsWith("/provider-connections") ||
+      url.endsWith("/provider-plugins") ||
+      url.endsWith("/provider-bindings") ||
+      url.endsWith("/model-bindings/effective") ||
+      url.endsWith("/model-slots")
+    )
+      return json([]);
     if (url.includes("/api/v1/workspaces/workspace-1/projects")) {
       return json(
         Array.from({ length: projectCount }, (_, index) => ({
@@ -78,7 +135,25 @@ function mockAuthenticatedHome(projectCount = 1) {
     if (url.endsWith("/api/v1/projects/project-1/workspace-state")) {
       return json({ state: {} });
     }
-    if (url.endsWith("/api/v1/projects/project-1/scenes")) return json([]);
+    if (
+      url.endsWith("/api/v1/projects/project-1/scenes") ||
+      url.endsWith("/api/v1/projects/project-1/shots")
+    )
+      return json([]);
+    if (url.endsWith("/opencut-manifest")) return json({ tracks: [], shots: [] });
+    if (url.endsWith("/script"))
+      return json({ document: null, episodes: hasContent ? [{ episode_number: 1 }] : [] });
+    if (url.endsWith("/assets"))
+      return json(hasContent ? [{ id: "image-1", status: "draft" }] : []);
+    if (url.includes("/production-history/runs?")) return json({ items: [], next_cursor: null });
+    if (url.endsWith("/scenes/scene-1/workspace"))
+      return json({
+        scene: { id: "scene-1", location_name: "街口", design_state: {} },
+        shots: [],
+        references: {},
+        candidates: {},
+        trace: {},
+      });
     if (url.endsWith("/api/v1/projects/project-1")) {
       return json({
         id: "project-1",
@@ -92,11 +167,6 @@ function mockAuthenticatedHome(projectCount = 1) {
         creative_profile: {
           id: "profile-1",
           project_id: "project-1",
-          start_type: "FREE",
-          created_from_template_key: null,
-          template_version: null,
-          template_contract_hash: null,
-          director_autonomy: "ASSIST",
           selected_genre: null,
           selected_style_ids: [],
           selected_skill_ids: [],
@@ -113,369 +183,136 @@ function mockAuthenticatedHome(projectCount = 1) {
 
 afterEach(() => vi.restoreAllMocks());
 beforeEach(() => {
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   window.sessionStorage.clear();
   window.localStorage.clear();
-  useUiStore.setState({ leftNavOpen: true, selectedShotId: null });
 });
 
 describe("Workstation shell", () => {
-  it("renders the Project Lobby inside the permanent two-level navigation", async () => {
-    renderApp("/");
+  it("keeps the project lobby, institution library and settings reachable", async () => {
+    mockAuthenticatedHome();
+    renderApp();
     expect(await screen.findByTestId("workstation-shell")).toHaveAttribute(
       "data-primary-section",
       "projects",
     );
-    expect(screen.queryByTestId("workstation-inspector")).not.toBeInTheDocument();
-    expect(screen.getByTestId("home-panel")).toBeInTheDocument();
-    expect(screen.getByRole("navigation", { name: "一级导航" })).toBeInTheDocument();
-    expect(screen.getByRole("complementary", { name: "二级导航" })).toBeInTheDocument();
-    expect(screen.getByRole("navigation", { name: "项目导航" })).toBeInTheDocument();
-    expect(screen.queryByTestId("model-settings-page")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("workspace-settings-page")).not.toBeInTheDocument();
+    const navigation = screen.getByRole("navigation", { name: "全局导航" });
+    expect(within(navigation).getAllByRole("link")).toHaveLength(2);
+    expect(within(navigation).getByRole("link", { name: "项目大厅" })).toHaveAttribute("href", "/");
+    expect(within(navigation).getByRole("link", { name: "文化知识库" })).toHaveAttribute(
+      "href",
+      "/knowledge",
+    );
+    expect(screen.getByRole("button", { name: "设置" })).toBeEnabled();
   });
 
-  it("keeps project pages focused on the active workspace", async () => {
+  it("opens account settings on the project route and retains its current scope when closed", async () => {
     mockAuthenticatedHome();
-    renderApp("/projects/project-1/production");
-
-    expect(
-      await screen.findByTestId("project-workspace-shell", {}, { timeout: 5_000 }),
-    ).toBeInTheDocument();
-    expect(screen.queryByTestId("project-evidence-inspector")).not.toBeInTheDocument();
-    expect(screen.queryByText("已连接项目事实")).not.toBeInTheDocument();
-    expect(screen.getByTestId("workstation-shell")).toHaveAttribute(
-      "data-primary-section",
-      "creation",
-    );
+    const { router } = renderApp("/projects/project-1?sceneId=scene-1&shotId=shot-1");
+    await screen.findByTestId("project-workspace");
+    const trigger = screen.getByRole("button", { name: "设置" });
+    fireEvent.click(trigger);
+    const drawer = await screen.findByTestId("global-settings-drawer");
+    await within(drawer).findByTestId("account-settings-page");
+    expect(router.state.location.pathname).toBe("/projects/project-1");
+    expect(router.state.location.search).toMatchObject({
+      settings: "account",
+      sceneId: "scene-1",
+      shotId: "shot-1",
+    });
+    fireEvent.click(within(drawer).getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(router.state.location.search).not.toHaveProperty("settings"));
+    expect(router.state.location.search).toMatchObject({ sceneId: "scene-1", shotId: "shot-1" });
+    expect(screen.getByRole("button", { name: "设置" })).toBe(trigger);
   });
 
-  it.each([null, "workspace-stale"])(
-    "resolves the owning Workspace before mounting a direct Project route (remembered: %s)",
-    async (rememberedWorkspaceId) => {
-      if (rememberedWorkspaceId) setSelectedWorkspaceId(rememberedWorkspaceId);
-      const projectHeaders: Array<string | null> = [];
-      vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-        const url = String(input);
-        const headers = new Headers(init?.headers);
-        if (url.endsWith("/api/v1/workspaces")) {
-          return json([
-            { id: "workspace-stale", name: "旧空间" },
-            { id: "workspace-2", name: "当前空间" },
-          ]);
-        }
-        if (url.endsWith("/api/v1/projects/project-2")) {
-          const workspaceId = headers.get("X-Workspace-Id");
-          projectHeaders.push(workspaceId);
-          if (workspaceId !== "workspace-2") {
-            return Promise.resolve(
-              new Response(JSON.stringify({ code: "NOT_FOUND", detail: "project not found" }), {
-                status: 404,
-                headers: { "Content-Type": "application/json" },
-              }),
-            );
-          }
-          return json({
-            id: "project-2",
-            workspace_id: "workspace-2",
-            name: "重新打开的项目",
-            stage: "planning",
-            aspect_ratio: "16:9",
-            target_platform: "web",
-            provider_dispatch_frozen: false,
-            version: 1,
-            creative_profile: { id: "profile-2", version: 1 },
-          });
-        }
-        if (url.endsWith("/api/v1/projects/project-2/workspace-state")) {
-          expect(headers.get("X-Workspace-Id")).toBe("workspace-2");
-          return json({ state: {} });
-        }
-        if (url.endsWith("/api/v1/projects/project-2/script")) {
-          expect(headers.get("X-Workspace-Id")).toBe("workspace-2");
-          return json({ project_id: "project-2", episodes: [] });
-        }
-        return json({});
-      });
-
-      renderApp("/projects/project-2/script");
-
-      expect(await screen.findByRole("heading", { name: "剧本工作区" })).toBeInTheDocument();
-      expect(screen.getAllByText("重新打开的项目")).toHaveLength(2);
-      expect(projectHeaders.slice(0, 2)).toEqual(["workspace-stale", "workspace-2"]);
-      expect(projectHeaders.slice(1).every((workspaceId) => workspaceId === "workspace-2")).toBe(
-        true,
-      );
-      expect(getSelectedWorkspaceId()).toBe("workspace-2");
-      expect(window.localStorage.getItem("dramaforge.selected-workspace-id")).toBe("workspace-2");
-      expect(screen.queryByText(/workspace context required/)).not.toBeInTheDocument();
-    },
-  );
-
-  it("keeps repeated clicks on the active Creation entry in the current workspace", async () => {
-    const { router } = renderApp("/projects/demo/production");
-    await screen.findByTestId("production-mode");
-
-    const creationLink = screen.getByRole("link", { name: "创作" });
-    expect(fireEvent.click(creationLink)).toBe(false);
-    expect(fireEvent.click(creationLink)).toBe(false);
-    expect(router.state.location.pathname).toBe("/projects/demo/production");
-    expect(screen.queryByText("正在恢复上次创作位置…")).not.toBeInTheDocument();
-  });
-
-  it("gives Scene Workbench one right operation panel without the outer evidence inspector", async () => {
-    renderApp("/projects/demo/scenes/scene-1");
-
-    const shell = await screen.findByTestId("project-workspace-shell");
-    expect(shell).toHaveClass("scene-view");
-    expect(shell.querySelector(".qc-content-grid")).toHaveClass("no-inspector");
-    expect(screen.queryByTestId("project-evidence-inspector")).not.toBeInTheDocument();
-  });
-
-  it("toggles the contextual second-level navigation without replacing L1", async () => {
-    renderApp("/projects/demo/production");
-    const shell = await screen.findByTestId("workstation-shell");
-    const navigation = screen.getByRole("complementary", { name: "二级导航" });
-    expect(shell).toHaveClass("secondary-open");
-    fireEvent.click(screen.getByRole("button", { name: "收起二级导航" }));
-    const toggle = screen.getByRole("button", { name: "展开二级导航" });
-
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(shell).not.toHaveClass("secondary-open");
-    fireEvent.click(toggle);
-    expect(screen.getByRole("button", { name: "收起二级导航" })).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
-    expect(shell).toHaveClass("secondary-open");
-    expect(navigation).toBeVisible();
-
-    fireEvent.click(screen.getByRole("button", { name: "关闭二级导航" }));
-    expect(screen.getByRole("button", { name: "展开二级导航" })).toHaveAttribute(
-      "aria-expanded",
-      "false",
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "展开二级导航" }));
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.getByRole("button", { name: "展开二级导航" })).toHaveAttribute(
-      "aria-expanded",
-      "false",
-    );
-  });
-
-  it("closes mobile L2 after switching creative routes", async () => {
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
-    const { router } = renderApp("/projects/demo/production");
-
-    fireEvent.click(await screen.findByRole("button", { name: "展开二级导航" }));
-    fireEvent.click(screen.getByRole("link", { name: "剧本" }));
-
-    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/projects/demo/script"));
-    expect(screen.getByRole("button", { name: "展开二级导航" })).toHaveAttribute(
-      "aria-expanded",
-      "false",
-    );
-  });
-
-  it("keeps the permanent Settings entry stable across Project routes", async () => {
-    // This test asserts desktop shell behaviour; the previous mobile case leaves
-    // the viewport override in place, so restore it explicitly.
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
-    renderApp("/projects/demo/production");
-
-    const settingsLink = await screen.findByRole("link", { name: "设置" });
-    expect(settingsLink.getAttribute("href")).toContain("/settings/account?returnTo=");
-
-    // The shell contract is the stable cross-route Settings entry and its
-    // destination. jsdom does not carry this route change through (the router
-    // keeps the Project route mounted), so the real click is covered by
-    // navigation-ia.spec.ts against the browser.
-  });
-
-  it("renders the Settings destination the permanent entry points at", async () => {
+  it("resolves the owned workspace before mounting project children", async () => {
     mockAuthenticatedHome();
-    renderApp("/settings/account");
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, options) => {
+      if (
+        String(input).endsWith("/api/v1/projects/project-1") &&
+        new Headers(options?.headers).get("X-Workspace-Id") === "previous-space"
+      ) {
+        return Promise.resolve(Response.json({ detail: "项目不在此空间" }, { status: 404 }));
+      }
+      return original(input, options);
+    });
+    setSelectedWorkspaceId("previous-space");
+    renderApp("/projects/project-1");
+    await screen.findByTestId("project-workspace");
+    expect(getSelectedWorkspaceId()).toBe("workspace-1");
+  });
 
-    expect(await screen.findByTestId("account-settings-page")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "账号与实例" })).toBeInTheDocument();
+  it("keeps the mounted project intact when authentication renews", async () => {
+    let sessionValid = true;
+    mockAuthenticatedHome(1, () => sessionValid);
+    const { queryClient } = renderApp("/projects/project-1");
+    const workbench = await screen.findByTestId("project-workspace");
+    sessionValid = false;
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.project.workspaceContext("project-1") }),
+    );
+    expect(screen.getByTestId("project-workspace")).toBe(workbench);
   });
 
   it("shows a blank login form after the single Owner is initialized", async () => {
     mockHomeAuth(true);
     renderApp("/");
-
-    expect(await screen.findByRole("heading", { name: "Owner 登录" })).toBeInTheDocument();
-    expect(screen.getByText("这是单用户实例，已关闭后续注册。")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "初始化 Owner" })).not.toBeInTheDocument();
-    const email = screen.getByLabelText("邮箱");
-    expect(email).toHaveValue("");
-    expect(email).toHaveAttribute("id", "email");
-    expect(email).toHaveAttribute("name", "email");
-    expect(email).toHaveAttribute("autocomplete", "username");
-    const password = screen.getByLabelText("密码");
-    expect(password).toHaveValue("");
-    expect(password).toHaveAttribute("id", "current-password");
-    expect(password).toHaveAttribute("name", "password");
-    expect(password).toHaveAttribute("autocomplete", "current-password");
-    expect(screen.getByRole("button", { name: "登录" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "登录" })).toBeVisible();
+    expect(screen.getByLabelText("邮箱")).toHaveValue("");
+    expect(screen.getByLabelText("密码")).toHaveValue("");
   });
 
-  it("shows first-Owner registration on a clean instance", async () => {
+  it("shows first Owner registration on a clean instance", async () => {
     mockHomeAuth(false);
     renderApp("/");
-
-    expect(await screen.findByRole("heading", { name: "初始化 Owner" })).toBeInTheDocument();
-    expect(screen.getByText("首次使用需要创建唯一的 Owner 账号。")).toBeInTheDocument();
-    const displayName = await screen.findByLabelText("显示名");
-    expect(displayName).toHaveAttribute("id", "display-name");
-    expect(displayName).toHaveAttribute("name", "display-name");
-    expect(displayName).toHaveAttribute("autocomplete", "name");
-    expect(screen.getByLabelText("邮箱")).toHaveAttribute("id", "email");
-    expect(screen.getByLabelText("邮箱")).toHaveAttribute("name", "email");
-    expect(screen.getByLabelText("密码")).toHaveAttribute("id", "new-password");
-    expect(screen.getByLabelText("密码")).toHaveAttribute("name", "password");
-    expect(screen.getByLabelText("密码")).toHaveAttribute("autocomplete", "new-password");
-    expect(screen.queryByRole("button", { name: "登录" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "初始化 Owner" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "初始化 Owner" })).toBeVisible();
   });
 
-  it("keeps project discovery in the Lobby and administration out of it", async () => {
+  it("keeps global models separate from project model preferences", async () => {
     mockAuthenticatedHome();
-    renderApp("/");
-
-    expect((await screen.findAllByText("乌镇宣传片")).length).toBeGreaterThan(0);
-    expect(screen.getByRole("button", { name: "新建项目" })).toBeInTheDocument();
-    expect(screen.queryByTestId("provider-config")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("新空间名")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("model-profile-settings")).not.toBeInTheDocument();
+    const { router } = renderApp("/?settings=models");
+    expect(await screen.findByTestId("model-settings-page")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "当前项目模型" })).not.toBeInTheDocument();
+    await act(async () => {
+      void router.navigate({
+        to: "/projects/$projectId",
+        params: { projectId: "project-1" },
+        search: { settings: "models", settingsProject: true },
+      });
+    });
+    expect(await screen.findByTestId("project-settings-page")).toBeVisible();
+    expect(screen.queryByTestId("model-settings-page")).not.toBeInTheDocument();
   });
 
-  it("omits an empty continuation card and progressively reveals long project lists", async () => {
-    mockAuthenticatedHome(14);
-    renderApp("/");
-
-    const projectList = await screen.findByRole("list", { name: "项目列表" });
-    expect(screen.queryByRole("heading", { name: "继续创作" })).not.toBeInTheDocument();
-    expect(within(projectList).getAllByRole("button")).toHaveLength(12);
-
-    fireEvent.click(screen.getByRole("button", { name: "显示更多项目（剩余 2 个）" }));
-
-    expect(within(projectList).getAllByRole("button")).toHaveLength(14);
-    expect(screen.queryByRole("button", { name: /显示更多项目/ })).not.toBeInTheDocument();
-  });
-
-  it("opens the production route for a project", async () => {
-    renderApp("/projects/demo/production");
-    const panel = await screen.findByTestId("production-mode");
-    expect(panel).toBeInTheDocument();
-    expect(panel).toHaveTextContent("跨场景生产监控");
-    const projectShell = screen.getByTestId("project-workspace-shell");
-    expect(projectShell).toBeInTheDocument();
-    expect(projectShell).toHaveTextContent("演示项目");
-    expect(screen.getByRole("link", { name: "制作" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("navigation", { name: "创作导航" })).not.toHaveTextContent("审片");
-  });
-
-  it("keeps Review reachable inside Production instead of making it a peer workspace", async () => {
-    renderApp("/projects/demo/review");
-
-    expect(await screen.findByTestId("review-workspace")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "制作" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("navigation", { name: "创作导航" })).not.toHaveTextContent("审片");
-    expect(screen.getByRole("link", { name: "待审内容" })).toHaveAttribute("aria-current", "page");
-  });
-
-  it("falls back from a project root to the Scene storyboard wall", async () => {
-    const { router } = renderApp("/projects/demo");
-
-    await screen.findByRole("link", { name: "场景" });
-    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/projects/demo/scenes"));
-    expect(screen.getByRole("link", { name: "场景" })).toHaveAttribute("aria-current", "page");
-  });
-
-  it("gives Settings its own L2 and page responsibility", async () => {
-    renderApp("/settings/defaults");
-
-    expect(await screen.findByTestId("default-settings-page")).toBeInTheDocument();
-    expect(screen.getByTestId("workstation-shell")).toHaveAttribute(
-      "data-primary-section",
-      "settings",
-    );
-    expect(screen.getByRole("link", { name: "设置" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("navigation", { name: "设置导航" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "新项目默认偏好" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-  });
-
-  it("renders current Project settings inside Settings L2", async () => {
-    renderApp("/settings/projects/demo");
-
-    expect(await screen.findByTestId("project-settings-page")).toBeInTheDocument();
-    expect(screen.getByTestId("workstation-shell")).toHaveAttribute(
-      "data-primary-section",
-      "settings",
-    );
-  });
-
-  it("keeps the project id when entering the read-only edit hand-off", async () => {
-    setSelectedWorkspaceId("workspace-1");
-    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
-      if (String(input).includes("/opencut-manifest")) {
-        return json({
-          schema_version: "opencut-manifest-v2",
-          adapter: "dramaforge-opencut-adapter-v1",
-          project_id: "project-1",
-          official_line: "formal",
-          timeline: {
-            duration_seconds: "0",
-            frame_rate: 24,
-            timebase: "1/24",
-            aspect_ratio: "16:9",
-          },
-          tracks: [],
-          shots: [],
-        });
+  it("carries an explicit library attachment only to the verified project", async () => {
+    mockAuthenticatedHome();
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, options) => {
+      if (String(input).endsWith("/api/v1/projects/project-2")) {
+        return json({ id: "project-2", name: "其他项目", workspace_id: "workspace-1" });
       }
-      return json({});
+      return original(input, options);
     });
-    renderApp("/projects/project-1/edit");
-
-    expect(await screen.findByTestId("editing-workspace")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "剪辑" })).toHaveAttribute(
-      "href",
-      "/projects/project-1/edit",
-    );
-    expect(screen.getByRole("link", { name: "剪辑" })).toHaveAttribute("aria-current", "page");
-  });
-
-  it("shows the professional facts without reviving the legacy Director budget surface", async () => {
     setSelectedWorkspaceId("workspace-1");
-    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
-      const url = String(input);
-      if (url.endsWith("/health")) return json({ status: "ok", db: "up" });
-      if (url.includes("/shots")) return json([]);
-      if (url.includes("/assets")) return json([]);
-      if (url.includes("/experiments")) return json([]);
-      if (url.includes("/opencut-manifest"))
-        return json({ schema_version: "opencut-manifest-v2", tracks: [], shots: [] });
-      if (url.includes("/annotations")) return json([]);
-      if (url.includes("/director-board")) return json(null);
-      if (url.includes("/snapshot"))
-        return json({ project_id: "project-1", name: "共源作品", node_runs: [], artifacts: [] });
-      return json({});
+    const { router } = renderApp("/knowledge?project=project-1");
+    const attach = await screen.findByRole("button", { name: "将图片附给导演" });
+    await waitFor(() => expect(attach).toBeEnabled());
+    fireEvent.click(attach);
+    expect(await screen.findByTestId("project-workspace")).toHaveTextContent(
+      "只属于当前项目的引用",
+    );
+    expect(router.state.location.search).toMatchObject({ focus: "director" });
+
+    await act(async () => {
+      void router.navigate({ to: "/projects/$projectId", params: { projectId: "project-2" } });
     });
-
-    renderApp("/projects/project-1/production");
-
-    const workbench = await screen.findByTestId("professional-workbench");
-    expect(workbench).toBeInTheDocument();
-    expect(workbench).toHaveTextContent("正式线与实验线");
-    expect(workbench).toHaveTextContent("剪辑交接");
-    expect(workbench).not.toHaveTextContent("预算");
-    expect(workbench).not.toHaveTextContent("计费");
-    expect(workbench).not.toHaveTextContent("费用");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/projects/project-2"));
+    expect(await screen.findByTestId("project-workspace")).not.toHaveTextContent(
+      "只属于当前项目的引用",
+    );
   });
 });

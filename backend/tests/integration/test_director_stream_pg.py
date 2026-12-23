@@ -8,12 +8,12 @@ from app.contracts.domain_events import ExecutionAccepted
 from app.director import event_consumer
 from app.director.inbox_models import DirectorInbox, DirectorWakeup
 from app.production.application.events import append_production_notice
+from pg_support import _alembic, _async_url, _create_database, _drop_database
+from pg_support import pytestmark as pytestmark
 from redis.asyncio import Redis
 from redis.exceptions import ResponseError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_director_turn_lifecycle_pg import _alembic, _async_url, _create_database, _drop_database
-from test_director_turn_lifecycle_pg import pytestmark as pytestmark
 from tests.unit.test_workbench_execution import _seed
 
 
@@ -25,9 +25,7 @@ async def test_commit_before_ack_and_reclaim_ignores_untrusted_payload(monkeypat
     monkeypatch.setattr(event_consumer, "PRODUCTION_STREAM", stream)
     await _create_database(dbname)
     engine = create_async_engine(_async_url(dbname))
-    app_engine = create_async_engine(
-        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(dbname))
     redis = Redis.from_url(os.environ["TEST_DIRECTOR_REDIS_URL"], decode_responses=True)
     try:
         _alembic(dbname)
@@ -102,10 +100,10 @@ async def test_commit_before_ack_and_reclaim_ignores_untrusted_payload(monkeypat
 @pytest.mark.skipif(not os.environ.get("TEST_DIRECTOR_REDIS_URL"), reason="isolated Redis required")
 @pytest.mark.asyncio
 async def test_real_publish_before_database_commit_redelivers_one_inbox(monkeypatch):
+    from app.access.guard import select_access_scope
     from app.events.models import OutboxEvent
     from app.events.outbox import OutboxDispatcher
     from app.runtime.scheduler import RedisStreamPublisher
-    from app.shared.db import set_rls_context
 
     dbname = f"dramaforge_d2_publish_{uuid4().hex[:8]}"
     topic = f"test:director:{uuid4().hex}"
@@ -113,9 +111,7 @@ async def test_real_publish_before_database_commit_redelivers_one_inbox(monkeypa
     monkeypatch.setattr(event_consumer, "PRODUCTION_STREAM", stream)
     await _create_database(dbname)
     engine = create_async_engine(_async_url(dbname))
-    app_engine = create_async_engine(
-        _async_url(dbname), connect_args={"server_settings": {"role": "dramaforge_app"}},
-    )
+    app_engine = create_async_engine(_async_url(dbname))
     redis = Redis.from_url(os.environ["TEST_DIRECTOR_REDIS_URL"], decode_responses=True)
 
     class IsolatedPublisher(RedisStreamPublisher):
@@ -140,7 +136,7 @@ async def test_real_publish_before_database_commit_redelivers_one_inbox(monkeypa
         # rollback of the publisher's database transaction, as after a crash.
         for commit in (False, True):
             async with factory() as session:
-                await set_rls_context(session, user_id=actor.id,
+                await select_access_scope(session, user_id=actor.id,
                                       workspace_id=project.workspace_id, project_id=project.id)
                 dispatcher = OutboxDispatcher(session, publisher=publisher)
                 event = await dispatcher.claim_one_by_event_id(

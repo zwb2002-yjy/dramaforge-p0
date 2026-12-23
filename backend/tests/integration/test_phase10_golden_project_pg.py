@@ -15,19 +15,19 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from app.api.v1.opencut import opencut_manifest
+from app.access.guard import select_access_scope
+from app.api.v1.review_editing import opencut_manifest
 from app.assets.models import Asset, AssetVersionReference
 from app.delivery.models import Export
 from app.director.assistant_models import DirectorMessage, DirectorThread
 from app.director.proposal_models import DirectorProposalItem
 from app.editing.models import EditSession
 from app.execution.models import Artifact, NodeRun
-from app.production.golden_project import seed_golden_project
-from app.production.models import ProductionExperiment, ShotExperiment
-from app.shared.db import set_rls_context
+from app.production.models import ExperimentBranch
 from pg_support import available, database_url
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from tests.golden_project import seed_golden_project
 
 
 def _postgres_is_available() -> bool:
@@ -55,7 +55,7 @@ async def pg_session() -> AsyncGenerator[AsyncSession, None]:
 @pytest.mark.asyncio
 async def test_golden_professional_project_covers_p10_06_pg(pg_session: AsyncSession) -> None:
     golden = await seed_golden_project(pg_session, suffix=uuid4().hex[:8])
-    await set_rls_context(
+    await select_access_scope(
         pg_session,
         user_id=golden.user.id,
         workspace_id=golden.workspace.id,
@@ -104,18 +104,9 @@ async def test_golden_professional_project_covers_p10_06_pg(pg_session: AsyncSes
     assert len(runs) >= 2
 
     # Experiment branch.
-    experiment = await pg_session.get(ProductionExperiment, golden.experiment.id)
+    experiment = await pg_session.get(ExperimentBranch, golden.experiment.id)
     assert experiment is not None
-    shot_experiments = (
-        (
-            await pg_session.execute(
-                select(ShotExperiment).where(ShotExperiment.project_id == golden.project.id)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    assert len(shot_experiments) >= 1
+    assert experiment.source_shot_id == shot_one.id
 
     # Review + repair.
     assert golden.open_annotation is not None and golden.open_annotation.status == "open"
@@ -161,7 +152,10 @@ async def test_golden_professional_project_covers_p10_06_pg(pg_session: AsyncSes
     # Edit session.
     edit = await pg_session.get(EditSession, golden.edit_session_id)
     assert edit is not None and edit.project_id == golden.project.id
-    assert edit.timeline.get("clips")
+    clips = edit.timeline["clips"]
+    assert [(clip["shot_id"], clip["artifact_id"]) for clip in clips] == [
+        (str(shot_one.id), str(golden.video.id))
+    ]
 
     # Export.
     export = await pg_session.get(Export, golden.export.id)
@@ -172,7 +166,7 @@ async def test_golden_professional_project_covers_p10_06_pg(pg_session: AsyncSes
 async def test_opencut_manifest_uses_formal_video_pointer_pg(pg_session: AsyncSession) -> None:
     """A successful video -> formal command -> GET manifest chain stays formal-only."""
     golden = await seed_golden_project(pg_session, suffix=uuid4().hex[:8])
-    await set_rls_context(
+    await select_access_scope(
         pg_session,
         user_id=golden.user.id,
         workspace_id=golden.workspace.id,

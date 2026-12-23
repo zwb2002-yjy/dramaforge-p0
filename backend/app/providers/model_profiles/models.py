@@ -16,16 +16,6 @@ from app.providers.capabilities import Capability
 from app.providers.model_profiles.slots import ModelSlot
 
 
-class GenerationPolicy(BaseModel):
-    """Placeholder for P1 fallback policy (spec §87/§88).
-
-    P0 selects only the default model — fallback is owned by
-    ``GenerationPolicy`` / ``ModelSelector`` later, never by the Profile. Kept
-    as a typed field so a future binding can carry it without a migration."""
-
-    name: str = "default"
-
-
 class ModelSlotBinding(BaseModel):
     """One slot→model assignment inside a profile (spec §12).
 
@@ -35,7 +25,6 @@ class ModelSlotBinding(BaseModel):
     slot: ModelSlot
     model_id: str
     native_options: dict[str, Any] = Field(default_factory=dict)
-    generation_policy: GenerationPolicy | None = None
     enabled: bool = True
 
 
@@ -88,14 +77,3 @@ class ModelBackendBinding(BaseModel):
     provider_id: str
     model_family: str | None = None
     connection_id: str | None = None
-
-
-class SimpleModeSelection(BaseModel):
-    """Simple-mode LLM / Image / Video selection (spec §30/§77).
-
-    Converted into a bindings patch by the service — never stored as a second
-    source of truth."""
-
-    llm_model_id: str | None = None
-    image_model_id: str | None = None
-    video_model_id: str | None = None

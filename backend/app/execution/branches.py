@@ -9,17 +9,29 @@ upstream artifacts, but formal runs never consume an unadopted experiment.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.shared.execution_branch import experiment_id, is_experiment_run
+
+if TYPE_CHECKING:
+    from app.execution.models import NodeRun
 
 
-def experiment_id(snapshot: Mapping[str, Any] | None) -> str | None:
-    if not snapshot:
-        return None
-    value = snapshot.get("experiment_id")
-    if value is None:
-        return None
-    normalized = str(value).strip()
-    return normalized or None
+async def is_retired_experiment_run(session: AsyncSession, run: NodeRun) -> bool:
+    if is_experiment_run(run.input_snapshot):
+        return True
+    from app.production.models import ExperimentBranch
+
+    # Historical adoption queued formal downstream and missing prerequisite
+    # runs. The accepted decision persisted their exact IDs on the same project.
+    recorded = await session.scalars(select(
+        ExperimentBranch.comparison["downstream_run_ids"],
+    ).where(ExperimentBranch.project_id == run.project_id))
+    run_id = str(run.id)
+    return any(isinstance(run_ids, list) and run_id in run_ids for run_ids in recorded)
 
 
 def branch_priority(

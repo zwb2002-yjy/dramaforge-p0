@@ -5,10 +5,16 @@ Builds a structured, secret-free trace of one NodeRun from:
   Asset Versions, Model Binding, Capability, Approximation),
 - ProviderOperation (actual provider/model, redacted request summary),
 - Artifact produced by the run.
+
+The run-level facts (status, operation status, outcome-unknown flag, error
+summary) come from ``trace_query.node_run_fact``, the same projection the
+Scene/Shot trace and the Director diagnostic publish, so this endpoint cannot
+describe a run differently from them.
 """
 
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import Any, cast
 from uuid import UUID
 
@@ -17,11 +23,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.execution.models import Artifact, NodeRun, ProviderOperation
+from app.production.trace_query import node_run_fact
+from app.providers.runtime import SubmissionDiagnostics
 from app.shared.errors import NotFoundError
 
 
 class ExecutionTraceRead(BaseModel):
-    """Secret-free execution trace response."""
+    """Secret-free execution trace response (a projection of ``NodeRunFact``)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -41,6 +49,9 @@ class ExecutionTraceRead(BaseModel):
     # unknown, reconcile before retrying" instead of offering a blind retry.
     operation_status: str | None = None
     operation_outcome_unknown: bool = False
+    error_code: str | None = None
+    error_summary: str | None = None
+    submission_diagnostics: SubmissionDiagnostics | None = None
     effective_request_redacted: dict[str, JsonValue] = Field(default_factory=dict)
     artifact: dict[str, JsonValue] | None = None
 
@@ -80,12 +91,24 @@ async def build_execution_trace(
     ).scalar_one_or_none()
 
     artifact = (
-        await session.execute(
-            select(Artifact).where(Artifact.produced_by_run_id == run.id).limit(1)
+        (
+            await session.execute(
+                select(Artifact).where(Artifact.produced_by_run_id == run.id).limit(1)
+            )
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
 
     references = plan.get("planned_references")
+    submission = None
+    stored_submission = (
+        (operation.response_summary or {}).get("submission_diagnostics") if operation else None
+    )
+    if isinstance(stored_submission, dict):
+        # Historical/invalid metadata is not reconstructed into new proof.
+        with suppress(ValueError):
+            submission = SubmissionDiagnostics.model_validate(stored_submission)
     resolved_versions: list[dict[str, JsonValue]] = []
     if isinstance(references, list):
         for reference in references:
@@ -104,15 +127,11 @@ async def build_execution_trace(
                 item["fingerprint"] = reference["fingerprint"]
             resolved_versions.append(item)
 
+    fact = node_run_fact(run, operation)
     return ExecutionTraceRead(
-        run_id=run.id,
-        node_key=(
-            str(run.input_snapshot["node_key"])
-            if isinstance(run.input_snapshot, dict)
-            and isinstance(run.input_snapshot.get("node_key"), str)
-            else None
-        ),
-        status=run.status,
+        run_id=fact.node_run_id,
+        node_key=fact.node_key,
+        status=fact.status,
         director_intent=plan.get("semantic_intent") or {},
         prompt=plan.get("prompt"),
         resolved_asset_versions=resolved_versions,
@@ -128,9 +147,11 @@ async def build_execution_trace(
         approximations=list(plan.get("accepted_approximations") or []),
         actual_provider=operation.actual_provider if operation else None,
         actual_model=operation.actual_model if operation else None,
-        operation_status=(operation.status or None) if operation else None,
-        operation_outcome_unknown=operation is not None
-        and operation.status == "unknown_submission",
+        operation_status=fact.operation_status,
+        operation_outcome_unknown=fact.operation_outcome_unknown,
+        error_code=fact.error_code,
+        error_summary=fact.error_summary,
+        submission_diagnostics=submission,
         effective_request_redacted=(
             cast(dict[str, JsonValue], operation.request_summary) if operation else {}
         ),

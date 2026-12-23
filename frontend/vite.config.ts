@@ -1,4 +1,6 @@
-/// <reference types="vitest/config" />
+// This file is loaded by the production image build (`npm run build`), whose
+// Docker context excludes `tests/` (see frontend/.dockerignore). Keep every
+// test-only import in vitest.config.ts; scripts/check-build-context.mjs enforces it.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -8,6 +10,7 @@ import { defineConfig } from "vite";
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const apiTarget = process.env.DRAMAFORGE_API_URL ?? "http://127.0.0.1:8080";
+const usePolling = process.env.DRAMAFORGE_VITE_POLLING === "true";
 
 export default defineConfig({
   cacheDir: "./tmp/vite-cache",
@@ -25,6 +28,18 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    watch: {
+      // Docker Desktop does not always propagate Windows bind-mount rename
+      // events into the Linux container. The live preview opts into polling;
+      // ordinary host development keeps native events and their lower cost.
+      usePolling,
+      interval: usePolling ? 250 : undefined,
+      // Editors that write atomically create `.<name>.<pid>.<id>.tmpdir/`
+      // next to the target file and rename it into place. Watching that
+      // transient directory throws EBUSY on Windows and kills the dev server,
+      // so it is ignored; the final file is still watched normally.
+      ignored: ["**/.*.tmpdir/**", "**/*.tmpdir/**"],
+    },
     proxy: {
       // The local development gateway is published on port 8080.
       "/api": apiTarget,
@@ -41,21 +56,17 @@ export default defineConfig({
           if (id.includes("react-dom")) return "vendor-react";
           if (id.includes("react-router")) return "vendor-tanstack";
           if (id.includes("@tanstack")) return "vendor-tanstack";
-          if (id.includes("zustand")) return "vendor-zustand";
+          if (
+            id.includes("/antd/") ||
+            id.includes("/@ant-design/") ||
+            id.includes("/@rc-component/")
+          )
+            return "vendor-antd";
           if (id.includes("lucide-react")) return "vendor-lucide";
           if (id.includes("react")) return "vendor-react";
           return undefined;
         },
       },
     },
-  },
-  test: {
-    environment: "jsdom",
-    globals: true,
-    setupFiles: ["./tests/unit/setup.ts"],
-    include: ["tests/unit/**/*.{test,spec}.{ts,tsx}"],
-    // Whole-test budget for the same reason; the per-query margin lives in
-    // tests/unit/setup.ts.
-    testTimeout: 15_000,
   },
 });

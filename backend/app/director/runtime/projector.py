@@ -4,8 +4,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.contracts.director_runtime import RuntimeView
+from app.contracts.domain_events import DirectorTurnChanged
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import TERMINAL_TURN_STATUSES, DirectorTurnService
+from app.production.application.events import append_production_notice
 from app.shared.errors import ConflictError, NotFoundError
 
 
@@ -64,12 +66,20 @@ class DirectorRuntimeProjector:
         }
         if view.proposal_id is not None:
             updates["proposal_id"] = view.proposal_id
-        return await self._turns.compare_and_set(
+        projected = await self._turns.compare_and_set(
             turn=turn,
             expected_statuses=(turn.status,),
             target_status=view.status,
             updates=updates,
         )
+        await append_production_notice(
+            self._session, project_id=projected.project_id, actor_id=projected.actor_id,
+            notice=DirectorTurnChanged(
+                turn_id=projected.id,
+                shot_id=projected.scope_entity_id if projected.scope_type == "shot" else None,
+            ),
+        )
+        return projected
 
 
 __all__ = ["DirectorRuntimeProjector"]

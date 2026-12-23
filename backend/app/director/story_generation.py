@@ -9,21 +9,28 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.models import Project, User
+from app.access.creative_direction import direction_forbidden_phrases, require_story_avoids
+from app.access.guard import select_access_scope
+from app.access.models import Project, ProjectCreativeProfile, User
 from app.assets.models import Episode, Scene, ScriptDocument, Shot
 from app.assets.script_import import parse_script_markdown
 from app.config import get_settings
+from app.director.runtime.capabilities import require_director_runtime_available
 from app.director.runtime.start import DirectorRuntimeStartService
+from app.director.story_expression import direction_hash, selected_direction_expressions
 from app.director.story_proposal import StoryProposalResult, create_story_proposal
+from app.director.story_text_sources import prepare_story_text_check, require_proposal_text_sources
 from app.director.text_transport import (
     DirectorInvocationEvidence,
-    DirectorTextTransport,
+    DirectorTextRuntimeAdapter,
     StructuredDirectorTextResult,
+    content_hash,
 )
 from app.director.turn_models import DirectorTurn
 from app.providers.model_profiles.slots import ModelSlot
-from app.shared.db import set_rls_context
 from app.shared.errors import AppError, ConflictError, ValidationAppError
+from app.shared.story_expression import DirectionExpressionSnapshot
+from app.shared.story_provenance import StoryEntityVersion
 
 
 class _StrictModel(BaseModel):
@@ -164,10 +171,10 @@ class StoryGenerationService:
         self,
         session: AsyncSession,
         *,
-        text_transport: DirectorTextTransport | None = None,
+        text_transport: DirectorTextRuntimeAdapter | None = None,
     ) -> None:
         self._session = session
-        self._text_transport = text_transport or DirectorTextTransport(session)
+        self._text_transport = text_transport or DirectorTextRuntimeAdapter(session)
 
     async def generate_proposal(
         self,
@@ -176,7 +183,11 @@ class StoryGenerationService:
         actor: User,
         request: StoryGenerationRequest,
     ) -> GeneratedStoryProposal:
-        context, versions = await self._story_context(project)
+        require_director_runtime_available(get_settings())
+        context, versions, members, directions = await self._story_context(project)
+        thread_id, check_sources = await prepare_story_text_check(
+            self._session, project=project, actor=actor, members=members, direction=directions,
+        )
         text_result = await self._text_transport.generate_structured(
             project=project,
             actor=actor,
@@ -188,6 +199,8 @@ class StoryGenerationService:
             system_instruction=(
                 "Act as a screenwriter for a short-form film. Convert the user's brief into one "
                 "bounded Episode with ordered Scenes and Shots. Preserve explicit user intent. "
+                "Do not use words or phrases listed in current_story.forbidden_phrases. "
+                "Put each exact_expression_phrase once in one shot's visual or dialogue. "
                 "Return creative facts only; never return commands or database/media identifiers."
             ),
             input_versions=versions,
@@ -202,8 +215,14 @@ class StoryGenerationService:
                 "current_story": context,
             },
             output_type=StoryDraftCandidate,
+            source_thread_id=thread_id,
+            check_sources=check_sources,
+            # Rejecting one generated draft rejects that Proposal, not the
+            # user's reusable Story brief. A new explicit Generate action owns
+            # a new request key and may ask the model for another draft.
+            allow_rejected_context_retry=True,
         )
-        _current_context, current_versions = await self._story_context(project)
+        _, current_versions, _, _ = await self._story_context(project)
         if current_versions != versions:
             await self._text_transport.mark_stale(
                 text_result.turn,
@@ -217,7 +236,12 @@ class StoryGenerationService:
                 },
             )
         try:
+            if text_result.turn.proposal_id is None:
+                require_proposal_text_sources(text_result.turn, thread_id)
             draft_text = render_story_markdown(text_result.value)
+            phrases = context.get("forbidden_phrases", ())
+            if isinstance(phrases, list):
+                require_story_avoids(draft_text, phrases)
             # Defense in depth: the exact rendered draft handed to the existing
             # proposal service must satisfy its parser before proposal rows exist.
             parse_script_markdown(draft_text)
@@ -229,6 +253,7 @@ class StoryGenerationService:
                 filename=request.filename,
                 draft_text=draft_text,
                 idempotency_key=request.request_key,
+                direction_expressions=directions,
             )
         except Exception as exc:  # noqa: BLE001 - persist the post-model failure
             await self._record_proposal_failure(
@@ -250,9 +275,11 @@ class StoryGenerationService:
         await self._text_transport.mark_awaiting_user(
             text_result.turn,
             proposal_id=proposal.proposal.id,
+            allow_rejected_context_retry=True,
         )
         await DirectorRuntimeStartService(
-            self._session, settings=get_settings(),
+            self._session,
+            settings=get_settings(),
         ).accept_existing_new_turn(
             project=project,
             actor=actor,
@@ -269,7 +296,12 @@ class StoryGenerationService:
             evidence=text_result.evidence,
         )
 
-    async def _story_context(self, project: Project) -> tuple[dict[str, object], dict[str, object]]:
+    async def _story_context(
+        self, project: Project,
+    ) -> tuple[
+        dict[str, object], dict[str, object], list[StoryEntityVersion],
+        DirectionExpressionSnapshot | None,
+    ]:
         document = await self._session.scalar(
             select(ScriptDocument)
             .where(ScriptDocument.project_id == project.id)
@@ -369,7 +401,37 @@ class StoryGenerationService:
             "scenes": {str(scene.id): scene.version for scene in scenes},
             "shots": {str(shot.id): shot.version for shot in shots},
         }
-        return context, versions
+        # Only the selected direction and owner-written exclusions enter the story brief.
+        profile = (await self._session.execute(select(
+            ProjectCreativeProfile.id,
+            ProjectCreativeProfile.version,
+            ProjectCreativeProfile.strategy_snapshot,
+        ).where(ProjectCreativeProfile.project_id == project.id))).one_or_none()
+        strategy = (profile.strategy_snapshot or {}) if profile is not None else {}
+        directions = (
+            selected_direction_expressions(profile.id, profile.version, strategy)
+            if profile is not None else None
+        )
+        if directions is not None:
+            context["exact_expression_phrases"] = [
+                point.manuscript_phrase for point in directions.points
+            ]
+            versions["direction_expressions_hash"] = direction_hash(directions)
+        direction = strategy.get("creative_direction")
+        if isinstance(direction, str) and direction:
+            context["creative_direction"] = direction
+            versions["creative_direction_hash"] = content_hash(direction)
+        forbidden = direction_forbidden_phrases(strategy)
+        if forbidden:
+            context["forbidden_phrases"] = forbidden
+            versions["creative_direction_exclusions_hash"] = content_hash(forbidden)
+        members = [
+            *(StoryEntityVersion(kind="episode", id=row.id, version=row.version)
+              for row in episodes),
+            *(StoryEntityVersion(kind="scene", id=row.id, version=row.version) for row in scenes),
+            *(StoryEntityVersion(kind="shot", id=row.id, version=row.version) for row in shots),
+        ]
+        return context, versions, members, directions
 
     async def _record_proposal_failure(
         self,
@@ -384,7 +446,7 @@ class StoryGenerationService:
         project_id = project.id
         actor_id = actor.id
         await self._session.rollback()
-        await set_rls_context(
+        await select_access_scope(
             self._session,
             user_id=actor_id,
             workspace_id=workspace_id,

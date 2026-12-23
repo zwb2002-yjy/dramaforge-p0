@@ -79,6 +79,7 @@ async function installStoryMock(page: Page) {
   }, "workspace-story");
   let acceptedEpisodeOnly = false;
   let generationBody: Record<string, unknown> | null = null;
+  const unmatched: string[] = [];
   await page.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -86,8 +87,36 @@ async function installStoryMock(page: Page) {
     const method = request.method();
     const path = url.pathname;
     if (path === "/api/v1/auth/csrf") return json(route, { csrf_token: "csrf-e2e" });
+    if (path === "/api/v1/auth/me" && method === "GET") {
+      return json(route, { id: "owner-story", display_name: "创作者", email: "story@example.com" });
+    }
+    if (path === "/api/v1/status" && method === "GET") {
+      return json(route, { runtime_admission_mode: "normal" });
+    }
+    if (path === `/api/v1/projects/${PROJECT_ID}/director/threads` && method === "GET") {
+      return json(route, null);
+    }
     if (path === `/api/v1/projects/${PROJECT_ID}/script`) {
       return json(route, scriptWorkspace(acceptedEpisodeOnly));
+    }
+    // Explicit background surfaces the Script workspace reads. They stay
+    // explicit so the catch-all below really means "unexpected request".
+    if (path === `/api/v1/projects/${PROJECT_ID}`) return json(route, { id: PROJECT_ID });
+    // Read-only project surfaces the workbench loads next to the script workspace.
+    if (path === `/api/v1/projects/${PROJECT_ID}/scenes` && method === "GET") {
+      return json(route, []);
+    }
+    if (path === `/api/v1/projects/${PROJECT_ID}/shots` && method === "GET") {
+      return json(route, []);
+    }
+    if (path === "/api/v1/events/stream") {
+      return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+    }
+    if (path === `/api/v1/projects/${PROJECT_ID}/workspace-state`) {
+      return json(route, method === "PATCH" ? {} : { selected_shot_id: null });
+    }
+    if (path === `/api/v1/projects/${PROJECT_ID}/story/proposals` && method === "GET") {
+      return json(route, []);
     }
     if (path === `/api/v1/projects/${PROJECT_ID}/story/proposals/generate` && method === "POST") {
       generationBody = request.postDataJSON();
@@ -165,48 +194,64 @@ async function installStoryMock(page: Page) {
         failed: [],
       });
     }
-    return route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+    if (path === `/api/v1/projects/${PROJECT_ID}/creative-direction` && method === "GET") {
+      return json(route, { profile_version: 1, direction: "" });
+    }
+    // Unknown API calls are recorded and asserted empty by each test: a silent
+    // 200 {} would let a missing mock look like a healthy response.
+    unmatched.push(`${method} ${path}`);
+    return json(route, {});
   });
   return {
     generationBody: () => generationBody,
+    unmatched,
   };
 }
 
 test("Story proposal: create typed diff, partial accept only the episode", async ({ page }) => {
-  await installStoryMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/script`);
+  const state = await installStoryMock(page);
+  await page.goto(`/projects/${PROJECT_ID}?tool=script`);
   await expect(page.getByTestId("story-proposal-composer")).toBeVisible();
 
   await page.getByLabel("故事方向").fill("双人冲突反转短剧");
+  await page.getByRole("button", { name: "手工编辑或导入" }).click();
   await page.getByLabel("剧本文本").fill(DRAFT);
   await page.getByTestId("story-proposal-create").click();
 
   await expect(page.getByTestId("story-proposal-preview")).toBeVisible();
+  await expect(page.getByTestId("story-proposal-create")).toHaveCount(0);
   await expect(page.getByTestId(/story-operation-create/)).toHaveCount(3);
 
   // Partial accept: only keep the Episode operation checked.
-  const sceneCheckbox = page.getByLabel("采用 Scene 1.1");
-  const shotCheckbox = page.getByLabel("采用 Shot 1.1.1");
+  const sceneCheckbox = page.getByLabel("采用 场景 1.1");
+  const shotCheckbox = page.getByLabel("采用 镜头 1.1.1");
   await sceneCheckbox.uncheck();
   await shotCheckbox.uncheck();
   await page.getByTestId("story-proposal-apply-selected").click();
 
-  await expect(page.getByRole("status")).toContainText("Story 更新完成");
+  await expect(page.getByTestId("project-script-page").getByRole("status")).toContainText(
+    "故事更新完成",
+  );
   await expect(page.getByTestId("script-episodes")).toContainText("双人冲突");
   await expect(page.getByTestId("script-episodes")).not.toContainText("咖啡厅");
+  expect(state.unmatched).toEqual([]);
 });
 
 test("Story proposal: a brief generates an audited draft and reject-all keeps Story empty", async ({
   page,
 }) => {
   const state = await installStoryMock(page);
-  await page.goto(`/projects/${PROJECT_ID}/script`);
+  await page.goto(`/projects/${PROJECT_ID}?tool=script`);
   await expect(page.getByTestId("script-empty")).toBeVisible();
   await page.getByLabel("故事方向").fill("雨夜车站的克制告别");
   await page.getByTestId("story-proposal-generate").click();
 
   await expect(page.getByTestId("story-proposal-preview")).toBeVisible();
   await expect(page.getByLabel("剧本文本")).toHaveValue(DRAFT);
+  await expect(page.getByLabel("剧本文本")).not.toBeVisible();
+  await page.getByRole("button", { name: "手工编辑或导入" }).click();
+  await expect(page.getByTestId("story-proposal-create")).toHaveCount(0);
+  await expect(page.getByTestId("story-draft-preview").locator(".qc-script-raw")).toHaveText(DRAFT);
   await expect(page.getByTestId("story-generation-evidence")).toContainText("upstream/story-e2e");
   await expect(page.getByTestId("story-generation-evidence")).toContainText("0.005 USD");
   expect(state.generationBody()).toEqual({
@@ -216,7 +261,12 @@ test("Story proposal: a brief generates an audited draft and reject-all keeps St
   });
 
   await page.getByTestId("story-proposal-reject-all").click();
-  await expect(page.getByRole("status")).toContainText("拒绝 3");
+  await expect(page.getByTestId("project-script-page").getByRole("status")).toContainText("拒绝 3");
   await expect(page.getByTestId("script-empty")).toBeVisible();
   await expect(page.getByTestId("script-episodes")).toHaveCount(0);
+
+  await page.getByTestId("story-proposal-generate").click();
+  await expect(page.getByTestId("story-proposal-preview")).toBeVisible();
+  await expect(page.getByLabel("剧本文本")).toHaveValue(DRAFT);
+  expect(state.unmatched).toEqual([]);
 });

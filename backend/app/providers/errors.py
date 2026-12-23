@@ -33,6 +33,9 @@ class ProviderErrorCode(StrEnum):
     INVALID_REQUEST = "invalid_request"
     AUTH_FAILED = "auth_failed"
     RATE_LIMITED = "rate_limited"
+    INSUFFICIENT_BALANCE = "insufficient_balance"
+    QUOTA_EXHAUSTED = "quota_exhausted"
+    CONTEXT_LENGTH_EXCEEDED = "context_length_exceeded"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     MODEL_UNAVAILABLE = "model_unavailable"
     UNSUPPORTED_CAPABILITY = "unsupported_capability"
@@ -140,23 +143,6 @@ class SubmissionOutcomeUnknownError(ProviderError):
             status_code=503,
         )
 
-
-class CancelNotSupportedError(ProviderError):
-    def __init__(self, message: str = "provider does not support cancel") -> None:
-        super().__init__(
-            ProviderErrorCode.CANCEL_NOT_SUPPORTED,
-            message,
-            status_code=409,
-        )
-
-
-class ResumeNotSupportedError(ProviderError):
-    def __init__(self, message: str = "provider does not support resume") -> None:
-        super().__init__(
-            ProviderErrorCode.RESUME_NOT_SUPPORTED,
-            message,
-            status_code=422,
-        )
 
 
 class ProviderStateMappingError(ProviderError):

@@ -10,7 +10,6 @@ or touches production/execution facts.
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
@@ -29,15 +28,22 @@ from pydantic import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.guard import select_access_scope
 from app.access.models import User
 from app.access.projects import ProjectService
 from app.config import get_settings
 from app.director.assistant_models import DirectorThread
+from app.director.forbidden_fields import is_forbidden_field, reject_forbidden_fields
+from app.director.proposal_creation import ProposalItemDraft, create_proposal
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
+from app.director.runtime.capabilities import require_director_runtime_available
 from app.director.runtime.start import DirectorRuntimeStartService
-from app.director.text_transport import DirectorInvocationEvidence, DirectorTextTransport
+from app.director.story_text_sources import (
+    prepare_editing_text_check,
+    require_proposal_text_sources,
+)
+from app.director.text_transport import DirectorInvocationEvidence, DirectorTextRuntimeAdapter
 from app.director.turn_models import DirectorTurn
-from app.director.turn_service import DirectorTurnService
 from app.editing.adapter import EditingAdapter
 from app.editing.models import EditSession
 from app.editing.proposal_plan import (
@@ -46,8 +52,8 @@ from app.editing.proposal_plan import (
     SetClipDurationOperation,
     SetClipSubtitleOperation,
 )
+from app.editing.timeline_schema import timeline_hash
 from app.providers.model_profiles.slots import ModelSlot
-from app.shared.db import set_rls_context
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
 
 
@@ -67,15 +73,6 @@ class EditingDirectorSuggestionRequest(BaseModel):
         if not normalized:
             raise ValueError("user_instruction must not be blank")
         return normalized
-
-
-class EditingProactiveSuggestionRequest(BaseModel):
-    """No user instruction; the server analyzes the current timeline."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    expected_session_version: int = Field(ge=1)
-    request_key: str = Field(min_length=8, max_length=200, pattern=r"^[A-Za-z0-9._:-]+$")
 
 
 class EditingDirectorClipContext(BaseModel):
@@ -104,76 +101,31 @@ class EditingDirectorSuggestionContext(BaseModel):
     user_instruction: str = Field(min_length=1, max_length=4000)
 
 
-_FORBIDDEN_PLAN_FIELDS = frozenset(
+_FORBIDDEN_PLAN_EXTRAS = frozenset(
     {
-        "artifact",
-        "artifact_id",
-        "artifact_ids",
-        "artifact_url",
-        "column",
-        "execution",
-        "execution_id",
-        "execution_plan",
         "field_path",
         "from",
         "json_patch",
-        "node_run",
-        "node_run_id",
-        "node_run_ids",
-        "patch",
         "path",
-        "production_lineage",
-        "provider",
-        "provider_model_id",
-        "provider_operation",
         "raw_replacement",
-        "raw_sql",
         "replacement",
         "replacement_payload",
-        "runtime",
-        "runtime_id",
-        "sql",
-        "sql_query",
-        "table",
         "to",
-        "worker",
-        "worker_queue",
     }
 )
 
 
-def _normalize_key(key: object) -> str:
-    text = str(key).strip().replace("-", "_").replace(" ", "_")
-    text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", text)
-    text = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", text)
-    return re.sub(r"_+", "_", text).lower()
-
-
 def _is_forbidden_plan_field(key: object) -> bool:
-    normalized = _normalize_key(key)
-    return normalized in _FORBIDDEN_PLAN_FIELDS or normalized.startswith(
-        (
-            "artifact_",
-            "execution_",
-            "node_run_",
-            "provider_",
-            "raw_sql_",
-            "runtime_",
-            "sql_",
-            "worker_",
-        )
-    )
+    return is_forbidden_field(key, extra_keys=_FORBIDDEN_PLAN_EXTRAS)
 
 
 def _reject_forbidden_plan_fields(value: object, *, path: str = "candidate") -> None:
-    if isinstance(value, Mapping):
-        for key, nested in value.items():
-            if _is_forbidden_plan_field(key):
-                raise ValueError(f"{path} contains forbidden field: {key}")
-            _reject_forbidden_plan_fields(nested, path=f"{path}.{key}")
-    elif isinstance(value, list | tuple):
-        for index, nested in enumerate(value):
-            _reject_forbidden_plan_fields(nested, path=f"{path}[{index}]")
+    reject_forbidden_fields(
+        value,
+        path=path,
+        extra_keys=_FORBIDDEN_PLAN_EXTRAS,
+        message="contains forbidden field",
+    )
 
 
 def _sanitize_design_metadata(value: object) -> object:
@@ -230,12 +182,6 @@ class EditingDirectorSuggestionResult(EditingDirectorSuggestionCandidate):
     @property
     def candidate(self) -> EditingDirectorSuggestionCandidate:
         """Return the validated candidate represented by this persisted result."""
-
-        return self._candidate
-
-    @property
-    def suggestion(self) -> EditingDirectorSuggestionCandidate:
-        """Compatibility alias for callers using the HTTP response vocabulary."""
 
         return self._candidate
 
@@ -391,11 +337,11 @@ class EditingDirectorSuggestionService:
         session: AsyncSession,
         *,
         transport: EditingDirectorSuggestionTransport | None = None,
-        text_transport: DirectorTextTransport | None = None,
+        text_transport: DirectorTextRuntimeAdapter | None = None,
     ) -> None:
         self._session = session
         self._transport = transport
-        self._text_transport = text_transport or DirectorTextTransport(session)
+        self._text_transport = text_transport or DirectorTextRuntimeAdapter(session)
 
     async def suggest(
         self,
@@ -404,16 +350,9 @@ class EditingDirectorSuggestionService:
         session_id: UUID,
         actor: User,
         request: EditingDirectorSuggestionRequest,
-        proactive: bool = False,
     ) -> EditingDirectorSuggestionResult:
         project = await ProjectService(self._session).get_project_for_owner(
             project_id=project_id, actor=actor
-        )
-        autonomy_version = (
-            await DirectorTurnService(self._session).require_proactive_authorization(
-                project_id=project.id,
-            )
-            if proactive else None
         )
         adapter = EditingAdapter(self._session)
         edit_session = await adapter.load_timeline(
@@ -447,6 +386,13 @@ class EditingDirectorSuggestionService:
                     await self._transport.generate(context)
                 )
             else:
+                require_director_runtime_available(get_settings())
+                thread_id, check_sources = await prepare_editing_text_check(
+                    self._session, project=project, actor=actor, edit_session_id=edit_session.id,
+                    timeline_version=context.session_version, timeline_hash=timeline_hash(
+                        edit_session.timeline,
+                    ),
+                )
                 text_result = await self._text_transport.generate_structured(
                     project=project,
                     actor=actor,
@@ -462,13 +408,14 @@ class EditingDirectorSuggestionService:
                         "never request media regeneration."
                     ),
                     input_versions={
-                        **({"creative_profile": autonomy_version} if proactive else {}),
                         "project": project.version,
                         "edit_session": edit_session.version,
                     },
                     intent_snapshot={"user_instruction": request.user_instruction},
                     context_payload={"timeline": context.model_dump(mode="json")},
                     output_type=EditingDirectorSuggestionCandidate,
+                    source_thread_id=thread_id,
+                    check_sources=check_sources,
                 )
                 candidate = text_result.value
         except ValidationError as exc:
@@ -581,6 +528,8 @@ class EditingDirectorSuggestionService:
             )
 
         try:
+            if text_result is not None:
+                require_proposal_text_sources(text_result.turn, thread_id)
             thread = await self._session.scalar(
                 select(DirectorThread).where(
                     DirectorThread.project_id == project.id,
@@ -598,36 +547,29 @@ class EditingDirectorSuggestionService:
                 self._session.add(thread)
                 await self._session.flush()
 
-            proposal = DirectorProposal(
-                project_id=project.id,
-                thread_id=thread.id,
+            proposal, items = await create_proposal(
+                self._session,
+                thread=thread,
                 scope_type="edit_session",
                 scope_entity_id=edit_session.id,
-                status="pending",
                 created_by=actor.id,
+                items=[
+                    ProposalItemDraft(
+                        command="edit_session.apply_timeline_plan",
+                        payload={
+                            "edit_session_id": str(edit_session.id),
+                            "plan": candidate.plan.model_dump(mode="json"),
+                        },
+                        expected_target_version=context.session_version,
+                        rationale=candidate.rationale,
+                        benefit=candidate.benefit,
+                        cost=candidate.cost,
+                        risk=candidate.risk,
+                        impact=candidate.impact,
+                    )
+                ],
             )
-            self._session.add(proposal)
-            await self._session.flush()
-            item = DirectorProposalItem(
-                proposal_id=proposal.id,
-                project_id=project.id,
-                command="edit_session.apply_timeline_plan",
-                payload={
-                    "edit_session_id": str(edit_session.id),
-                    "plan": candidate.plan.model_dump(mode="json"),
-                },
-                expected_target_version=context.session_version,
-                rationale=candidate.rationale,
-                benefit=candidate.benefit,
-                cost=candidate.cost,
-                risk=candidate.risk,
-                impact=candidate.impact,
-                status="pending",
-            )
-            self._session.add(item)
-            # Both ids are read from rows created in this invocation; never a
-            # timestamp-based "latest" query.
-            await self._session.flush()
+            item = items[0]
         except Exception as exc:  # noqa: BLE001 - keep text evidence durable
             if text_result is not None:
                 await self._record_persistence_failure(
@@ -654,7 +596,8 @@ class EditingDirectorSuggestionService:
                 proposal_id=proposal.id,
             )
             await DirectorRuntimeStartService(
-                self._session, settings=get_settings(),
+                self._session,
+                settings=get_settings(),
             ).accept_existing_new_turn(
                 project=project,
                 actor=actor,
@@ -699,7 +642,7 @@ class EditingDirectorSuggestionService:
         exc: Exception,
     ) -> None:
         await self._session.rollback()
-        await set_rls_context(
+        await select_access_scope(
             self._session,
             user_id=actor_id,
             workspace_id=workspace_id,
@@ -713,31 +656,7 @@ class EditingDirectorSuggestionService:
                 wait_reason="proposal_invalid",
             )
 
-    async def suggest_proactive(
-        self,
-        *,
-        project_id: UUID,
-        session_id: UUID,
-        actor: User,
-        request: EditingProactiveSuggestionRequest,
-    ) -> EditingDirectorSuggestionResult:
-        """Generate one server-driven editing suggestion without user input."""
-
-        return await self.suggest(
-            project_id=project_id,
-            session_id=session_id,
-            actor=actor,
-            proactive=True,
-            request=EditingDirectorSuggestionRequest(
-                expected_session_version=request.expected_session_version,
-                user_instruction="主动分析当前时间线节奏与转场，不要求用户输入",
-                request_key=request.request_key,
-            ),
-        )
-
-
 __all__ = [
-    "EditingProactiveSuggestionRequest",
     "DeterministicEditingDirectorSuggestionTransport",
     "EditingDirectorClipContext",
     "EditingDirectorSuggestionCandidate",

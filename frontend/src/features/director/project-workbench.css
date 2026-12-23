@@ -1,0 +1,262 @@
+.project-studio {
+  --studio-screen: #181c24;
+  --studio-screen-raised: #232a35;
+  --studio-screen-border: #434e62;
+  --studio-screen-text: #e9eef7;
+  --studio-screen-muted: #acb9ce;
+  min-width: 0;
+  max-width: 100%;
+  padding: clamp(12px, 2vw, 28px);
+}
+
+.project-studio-tools,
+.project-studio-templates,
+.project-studio-back {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--df-space-2);
+}
+
+.project-studio-tools {
+  min-width: 0;
+}
+
+.project-studio-tools button[aria-pressed="true"],
+.project-studio-templates button[aria-pressed="true"] {
+  background: var(--df-surface-2);
+  color: var(--df-text-primary);
+}
+
+.project-studio-grid,
+.project-studio-conversation,
+.project-studio-work,
+.project-studio-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--df-space-3);
+}
+
+.project-studio-grid {
+  align-items: start;
+  gap: var(--df-space-4);
+}
+
+.project-studio-tool-drawer:not(.ant-drawer-open) {
+  display: none;
+}
+
+.project-studio-tool-drawer > .ant-drawer-content-wrapper > .ant-drawer-section {
+  max-block-size: max(14rem, 56dvh);
+  border: 1px solid var(--df-border-subtle);
+  border-radius: var(--df-radius-container);
+}
+
+.project-studio-tool-drawer > .ant-drawer-content-wrapper > .ant-drawer-section > .ant-drawer-body {
+  padding: clamp(var(--df-space-2), 1.25vw, var(--df-space-4));
+}
+
+@media (min-width: 1000px) {
+  .project-studio-grid {
+    grid-template-columns: 8rem minmax(0, 1fr) clamp(19rem, 28vw, 29rem);
+  }
+
+  .project-studio-tools,
+  .project-studio-conversation {
+    position: sticky;
+    top: calc(var(--df-workstation-top) + var(--df-space-4));
+  }
+
+  .project-studio-tools {
+    display: grid;
+    align-items: stretch;
+    padding-inline-end: var(--df-space-2);
+    border-inline-end: 1px solid var(--df-border-subtle);
+  }
+
+  .project-studio-tools button {
+    justify-content: start;
+  }
+
+  .project-studio-conversation {
+    max-block-size: max(16rem, calc(var(--df-workstation-height) - 2 * var(--df-space-4)));
+    overflow-y: auto;
+    scrollbar-width: thin;
+    padding: 2px;
+  }
+
+  .project-studio-tool-drawer > .ant-drawer-content-wrapper > .ant-drawer-section {
+    max-block-size: max(18rem, calc(var(--df-workstation-height) - 2 * var(--df-space-4)));
+  }
+}
+
+.project-studio-start {
+  padding: clamp(12px, 2vw, 28px) 0 var(--df-space-1);
+}
+
+.project-studio-start h1 {
+  margin: 0 0 var(--df-space-4);
+  font-size: clamp(1.5rem, 3vw, 2.25rem);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.project-studio-templates > button {
+  flex: 1 1 min(100%, 132px);
+  min-height: 56px;
+}
+
+.project-studio-drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--df-space-2);
+  min-width: 0;
+  padding: var(--df-space-2);
+  border: 1px dashed var(--df-border);
+  border-radius: var(--df-radius-container);
+  color: var(--df-text-secondary);
+}
+
+.project-studio-drop[data-dragging="true"] {
+  border-color: var(--df-brass);
+  background: var(--df-surface-2);
+}
+
+.project-studio-drop [role="alert"] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.project-screening {
+  min-width: 0;
+  border: 1px solid var(--studio-screen-border);
+  border-radius: var(--df-radius-container);
+  background: var(--studio-screen);
+  color: var(--studio-screen-text);
+  padding: clamp(12px, 2vw, 20px);
+}
+
+.project-screening-header,
+.project-screening-actions,
+.project-screening-modes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--df-space-2);
+}
+
+.project-screening-header {
+  justify-content: space-between;
+  margin-bottom: var(--df-space-3);
+}
+
+.project-screening-header > h2 {
+  margin: 0;
+  color: inherit;
+  font-size: 1.125rem;
+}
+
+.project-screening-actions {
+  margin-bottom: var(--df-space-3);
+}
+
+.project-screening-modes button,
+.project-screening-actions button,
+.project-screening-actions select {
+  border-color: var(--studio-screen-border);
+  background: var(--studio-screen-raised);
+  color: var(--studio-screen-text);
+}
+
+.project-screening-actions select {
+  margin-inline-start: var(--df-space-2);
+  max-width: 100%;
+  padding: var(--df-space-1) var(--df-space-2);
+  border-radius: var(--df-radius-control);
+}
+
+.project-screening-modes button[aria-pressed="true"] {
+  border-color: #a6b9db;
+  background: #3a4d69;
+  color: white;
+}
+
+.project-screening-shot > h3 {
+  margin: var(--df-space-2) 0;
+  color: inherit;
+}
+
+.project-storyboard-text {
+  color: var(--studio-screen-text);
+  overflow-wrap: anywhere;
+}
+
+.project-storyboard-text > :is(p, blockquote) {
+  margin: 0 0 var(--df-space-2);
+  white-space: pre-wrap;
+}
+
+.project-storyboard-text blockquote {
+  padding-inline-start: var(--df-space-2);
+  border-inline-start: 2px solid var(--studio-screen-border);
+  color: var(--studio-screen-muted);
+}
+
+.project-screening-empty {
+  display: grid;
+  place-items: center;
+  min-height: 12rem;
+  margin: 0;
+  padding: var(--df-space-4);
+  border: 1px dashed var(--studio-screen-border);
+  border-radius: var(--df-radius-control);
+  color: var(--studio-screen-muted);
+  text-align: center;
+}
+
+.project-screening .qc-cinematic-canvas {
+  min-width: 0;
+}
+
+.project-screening .qc-canvas-media,
+.project-screening .final-film-video {
+  max-width: 100%;
+}
+
+.project-screening .editing-deliverables {
+  min-width: 0;
+}
+
+.project-studio-preview .qc-shot-strip {
+  grid-auto-columns: minmax(124px, 158px);
+  padding: 3px;
+  overscroll-behavior-inline: contain;
+}
+
+.project-studio-preview .qc-shot-strip button {
+  grid-template-columns: 46px minmax(0, 1fr);
+}
+
+.project-studio-preview .qc-shot-strip-progress {
+  font-weight: normal;
+  color: var(--df-text-muted);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .project-studio-preview {
+    animation: reveal-project-screen 180ms ease-out;
+  }
+
+  @keyframes reveal-project-screen {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}

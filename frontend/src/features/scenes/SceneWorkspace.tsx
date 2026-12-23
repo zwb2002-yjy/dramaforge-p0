@@ -1,14 +1,25 @@
+import { projectWorkspaceHref } from "../../lib/workspaceRoutes";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { SetStudioSubject } from "../../components/workstation/StudioSelection";
+import { focusProjectDirector } from "../../components/workstation/projectNavigation";
 
-import { DirectorSidebar } from "../director/DirectorSidebar";
 import type { ReferenceResolutionState } from "../../components/assets/AssetReferencePicker";
+import { Button, Dialog, Alert, Disclosure, Field, Select } from "../../components/ui";
 import { timeOfDayLabel } from "../../lib/sceneLabels";
-import { ContextDock, type ContextTool } from "../shots/ContextDock";
 import { CinematicCanvas } from "../shots/CinematicCanvas";
 import { ShotCandidateTray } from "../shots/ShotCandidateTray";
-import { ShotDetailsPanel } from "../shots/ShotDetailsPanel";
+import { ShotInspector, type InspectorFocus } from "../shots/ShotInspector";
 import { ShotStrip } from "../shots/ShotStrip";
+import { ShotContinuityCompare } from "../shots/ShotContinuityCompare";
 import {
   isConfirmableShotCandidate,
   parseShotCandidates,
@@ -16,19 +27,40 @@ import {
 } from "../shots/shotCandidates";
 import type { ShotExecutionReference, ShotLite } from "../shots/api";
 import type { ShotDesignDraft } from "../shots/ShotDesignPanel";
+import {
+  clearShotDraft,
+  detectDraftConflicts,
+  discardStoredShotDraft,
+  loadShotDraft,
+  saveShotDraft,
+  restoreShotDraft,
+  shotDraftFromServer,
+  type DraftConflictChoices,
+  type StoredShotDraft,
+} from "../shots/shotDraftStorage";
 import { hasActiveSceneRuns, SCENE_ACTIVE_REFETCH_MS } from "../production/sceneRunState";
 import { fetchSceneWorkspace, type SceneWorkspaceRead } from "./api";
 import { queryKeys } from "../../lib/queryKeys";
+import { SceneAnimaticPreview } from "./SceneAnimaticPreview";
 import { UnsavedChangesDialog } from "./UnsavedChangesDialog";
-import { ResonanceStage } from "../resonance/ResonanceStage";
+import { SceneDiscussionStage, type DiscussionSelection } from "../director/SceneDiscussionStage";
+import { BatchFillActions } from "../production";
+import { replaceMentionLabel } from "../../lib/mentionLabels";
 
 type SceneWorkspaceProps = {
   projectId: string;
   sceneId: string;
   initialShotId?: string;
+  routeShotId?: string | null;
   openDirector?: boolean;
+  openPrompts?: boolean;
+  openGenerate?: boolean;
+  openCandidates?: boolean;
   onOpenEditing?: () => void;
-  onDirtyStateChange?: (dirty: boolean) => void;
+  editingReturnHref?: string;
+  onOpenOverview?: () => void;
+  onDirtyShotChange?: (shotId: string | null) => void;
+  onSelectedShotChange?: (shotId: string) => void;
 };
 
 type ShotReferenceContext = {
@@ -36,7 +68,17 @@ type ShotReferenceContext = {
   ready: boolean;
 };
 
+type InspectorVisit = { scope: string | null };
+type InspectorDraftState = {
+  visit: InspectorVisit;
+  dirty: boolean;
+  suggestion: ShotDesignDraft | null;
+};
+
 const EMPTY_REFERENCE_CONTEXT: ShotReferenceContext = { references: [], ready: false };
+const EMPTY_TRACE: unknown[] = [];
+const EMPTY_SHOTS: SceneWorkspaceRead["shots"] = [];
+const EMPTY_BINDINGS: NonNullable<SceneWorkspaceRead["references"]>[string] = [];
 
 function sameReferences(left: ShotExecutionReference[], right: ShotExecutionReference[]): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
@@ -44,6 +86,7 @@ function sameReferences(left: ShotExecutionReference[], right: ShotExecutionRefe
 
 function draftFromShot(shot: ShotLite): ShotDesignDraft {
   return {
+    dialogue: shot.dialogue ?? "",
     image_prompt: shot.image_prompt,
     video_prompt: shot.video_prompt,
     director_state: { ...shot.director_state },
@@ -51,236 +94,525 @@ function draftFromShot(shot: ShotLite): ShotDesignDraft {
   };
 }
 
+function initialFocus(
+  openGenerate: boolean,
+  openPrompts: boolean,
+  openDirector: boolean,
+): { focus: InspectorFocus; revision: number } | null {
+  const focus = openGenerate
+    ? "generate"
+    : openPrompts
+      ? "prompts"
+      : openDirector
+        ? "director"
+        : null;
+  return focus ? { focus, revision: 1 } : null;
+}
+
 /**
- * Canvas-first Scene/Shot Workbench orchestrator (V2 UI-1).
+ * Scene/Shot workbench: central canvas, compact shot strip, state-driven
+ * candidate tray and one right-hand Shot inspector.
  *
- * SceneWorkspaceRead remains the only server snapshot. selectedShotId, local
- * candidate preview, reference resolution drafts, and the new Context Dock /
- * sheet / tray / strip UI state are view state scoped to the current Scene;
- * none create a second media or production fact source. The Canvas keeps
- * dominant visual weight: the operation panel and Details are floating sheets
- * opened on demand, the Candidate Tray is a conditional review surface, and
- * the ShotStrip defaults to compact navigation.
+ * SceneWorkspaceRead remains the only server snapshot. Selection, local
+ * candidate preview, reference resolution drafts and design drafts are view
+ * state scoped to the current Scene; none create a second media or
+ * production fact source.
  */
 export function SceneWorkspace({
   projectId,
   sceneId,
   initialShotId,
+  routeShotId,
   openDirector = false,
+  openPrompts = false,
+  openGenerate = false,
+  openCandidates = false,
   onOpenEditing,
-  onDirtyStateChange,
+  editingReturnHref,
+  onOpenOverview,
+  onDirtyShotChange,
+  onSelectedShotChange,
 }: SceneWorkspaceProps) {
-  const [selectedShotId, setSelectedShotId] = useState<string | null>(initialShotId ?? null);
-  const [previewCandidate, setPreviewCandidate] = useState<ShotCandidate | null>(null);
+  const [localShotId, setLocalShotId] = useState<string | null>(initialShotId ?? null);
+  const selectedShotId = routeShotId === undefined ? localShotId : routeShotId;
+  const [previewCandidate, setPreviewCandidate] = useState<{
+    scope: string;
+    candidate: ShotCandidate;
+  } | null>(null);
   const [referenceDrafts, setReferenceDrafts] = useState<Record<string, ShotReferenceContext>>({});
-  // Context Dock / sheet / tray / strip / details are pure UI state.
-  const [activeTool, setActiveTool] = useState<ContextTool | null>(
-    openDirector ? "director" : null,
+  // Inspector section requests, tray and strip are pure UI state.
+  const [focusRequest, setFocusRequest] = useState(() =>
+    initialFocus(openGenerate, openPrompts, openDirector),
   );
-  const [trayExpanded, setTrayExpanded] = useState(false);
+  const [trayExpanded, setTrayExpanded] = useState<boolean | null>(openCandidates ? true : null);
   const [stripExpanded, setStripExpanded] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const [intentSeed, setIntentSeed] = useState<{
-    text: string;
-    revision: number;
-    shotId: string | null;
+  const trayAnchor = useRef<HTMLDivElement>(null);
+  const sceneHeader = useRef<HTMLElement>(null);
+  const [focusedDiscussion, setFocusedDiscussion] = useState<{
+    selection: DiscussionSelection;
+    scope: string;
   } | null>(null);
   // Shared design draft lives here so closing the Context Sheet keeps it.
-  const [designDirty, setDesignDirty] = useState(false);
+  const [inspectorDraft, setInspectorDraft] = useState<InspectorDraftState>({
+    visit: { scope: null },
+    dirty: false,
+    suggestion: null,
+  });
   const [designDrafts, setDesignDrafts] = useState<Record<string, ShotDesignDraft>>({});
-  const [suggestionDraft, setSuggestionDraft] = useState<ShotDesignDraft | null>(null);
-  const [pendingShotId, setPendingShotId] = useState<string | null>(null);
+  const [pendingSwitch, setPendingSwitch] = useState<{
+    visit: InspectorVisit;
+    shotId: string;
+  } | null>(null);
+  const [animaticOpen, setAnimaticOpen] = useState(false);
   const workspace = useQuery({
     queryKey: queryKeys.scene.workspace(projectId, sceneId),
     queryFn: () => fetchSceneWorkspace(projectId, sceneId),
-    enabled: Boolean(projectId) && Boolean(sceneId) && projectId !== "demo",
+    enabled: Boolean(projectId) && Boolean(sceneId),
     refetchInterval: (query) =>
       hasActiveSceneRuns(query.state.data?.trace as Record<string, unknown[]> | undefined)
         ? SCENE_ACTIVE_REFETCH_MS
         : false,
   });
+  const refreshWorkspace = workspace.refetch;
 
   useEffect(() => {
-    setSelectedShotId(initialShotId ?? null);
+    setLocalShotId(initialShotId ?? null);
     setPreviewCandidate(null);
     setReferenceDrafts({});
-    setActiveTool(openDirector ? "director" : null);
-    setTrayExpanded(false);
+    setFocusRequest(initialFocus(openGenerate, openPrompts, openDirector));
+    setTrayExpanded(openCandidates ? true : null);
     setStripExpanded(false);
-    setDetailsOpen(false);
-    setIntentSeed(null);
-    setDesignDirty(false);
+    setFocusedDiscussion(null);
     setDesignDrafts({});
-    setSuggestionDraft(null);
-    setPendingShotId(null);
-  }, [projectId, sceneId, initialShotId, openDirector]);
-
-  useEffect(() => {
-    onDirtyStateChange?.(designDirty);
-  }, [designDirty, onDirtyStateChange]);
+    setPendingSwitch(null);
+    setAnimaticOpen(false);
+    // Scope changes reset drafts; navigating within the same Scene must not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, sceneId]);
 
   const data = workspace.data as SceneWorkspaceRead | undefined;
-  const shots = data?.shots ?? [];
+  const shots = data?.shots ?? EMPTY_SHOTS;
   const selected = (
     selectedShotId !== null
       ? (shots.find((shot) => shot.id === selectedShotId) ?? null)
       : (shots[0] ?? null)
   ) as ShotLite | null;
   const selectedShotKey = selected?.id ?? null;
-  const selectedBindingRows = selected ? (data?.references?.[selected.id] ?? []) : [];
-  const selectedShotHasBindings = selectedBindingRows.length > 0;
+  const selectedScope = selectedShotKey === null ? null : `${projectId}:${selectedShotKey}`;
+  const visit = inspectorDraft.visit;
+  if (visit.scope !== selectedScope) {
+    setInspectorDraft({ visit: { scope: selectedScope }, dirty: false, suggestion: null });
+  }
+  const designDirty = visit.scope === selectedScope && inspectorDraft.dirty;
+  const suggestionDraft = visit.scope === selectedScope ? inspectorDraft.suggestion : null;
+  const pendingShotId = pendingSwitch?.visit === visit ? pendingSwitch.shotId : null;
+  const activeVisit = useRef<InspectorVisit | null>(null);
+  useLayoutEffect(() => {
+    activeVisit.current = visit;
+    return () => {
+      activeVisit.current = null;
+    };
+  }, [visit]);
+  const setDesignDirty = useCallback(
+    (dirty: boolean) => {
+      setInspectorDraft((state) =>
+        state.visit === visit && state.dirty !== dirty ? { ...state, dirty } : state,
+      );
+    },
+    [visit],
+  );
+  const setSuggestionDraft = useCallback(
+    (suggestion: ShotDesignDraft | null) => {
+      setInspectorDraft((state) =>
+        state.visit === visit && state.suggestion !== suggestion ? { ...state, suggestion } : state,
+      );
+    },
+    [visit],
+  );
+  const applySuggestionDraft = useCallback(
+    (target: ShotLite, draft: ShotDesignDraft) => {
+      if (target.project_id !== projectId) return;
+      const scope = `${projectId}:${target.id}`;
+      const baseline = shotDraftFromServer(target);
+      const directorState = { ...draft.director_state };
+      if (!("voice" in directorState) && baseline.director_state.voice !== undefined) {
+        directorState.voice = baseline.director_state.voice;
+      }
+      saveShotDraft(
+        projectId,
+        target.id,
+        target.version,
+        {
+          ...draft,
+          dialogue: baseline.dialogue,
+          director_state: directorState,
+          director_state_text: JSON.stringify(directorState, null, 2),
+        },
+        baseline,
+      );
+      setInspectorDraft((state) =>
+        state.visit.scope === scope ? { ...state, dirty: true, suggestion: draft } : state,
+      );
+    },
+    [projectId],
+  );
+  const selectedBindingRows = (selected && data?.references?.[selected.id]) || EMPTY_BINDINGS;
 
-  // A fallback first Shot is still a selected Shot from the user's point of
-  // view. Drafts are keyed by Shot so returning to A cannot read B's context.
   useEffect(() => {
-    if (selectedShotKey === null) return;
-    setReferenceDrafts((current) =>
-      current[selectedShotKey]
-        ? current
-        : {
-            ...current,
-            [selectedShotKey]: {
-              ...EMPTY_REFERENCE_CONTEXT,
-              // An unbound Shot has no server resolution to wait for. Keep
-              // generation available while the References tab remains lazy;
-              // bound Shots stay fail-closed until AssetReferencePicker has
-              // resolved their concrete artifacts.
-              ready: !selectedShotHasBindings,
-            },
-          },
-    );
-  }, [selectedShotHasBindings, selectedShotKey]);
+    onDirtyShotChange?.(designDirty ? selectedShotKey : null);
+  }, [designDirty, onDirtyShotChange, selectedShotKey]);
 
-  useEffect(() => {
-    // Canvas previews and design drafts are local and must never bleed into a
-    // newly selected Shot. Formal confirmation also clears preview state
-    // before refetching.
-    setPreviewCandidate(null);
-    setDesignDirty(false);
-    setSuggestionDraft(null);
-  }, [selectedShotKey]);
+  useEffect(() => setPreviewCandidate(null), [selectedScope]);
 
   const selectShot = useCallback(
     (shotId: string) => {
-      if (shotId === selectedShotKey) return;
+      // An explicit route selection already exists before workspace data arrives.
+      // Do not issue another navigation while the router is restoring that Scene.
+      if (shotId === selectedShotId || shotId === selectedShotKey) return;
       if (designDirty) {
-        setPendingShotId(shotId);
+        setPendingSwitch({ visit, shotId });
         return;
       }
-      setSelectedShotId(shotId);
+      if (routeShotId === undefined) setLocalShotId(shotId);
+      setFocusedDiscussion(null);
       setPreviewCandidate(null);
+      onSelectedShotChange?.(shotId);
     },
-    [designDirty, selectedShotKey],
+    [designDirty, selectedShotId, selectedShotKey, onSelectedShotChange, routeShotId, visit],
   );
+  const selectFromRoute = useRef(selectShot);
+  selectFromRoute.current = selectShot;
+  useEffect(() => {
+    if (routeShotId === undefined && initialShotId) selectFromRoute.current(initialShotId);
+  }, [initialShotId, routeShotId]);
+  useEffect(() => {
+    const focus = initialFocus(openGenerate, openPrompts, openDirector);
+    if (focus) setFocusRequest((current) => ({ ...focus, revision: (current?.revision ?? 0) + 1 }));
+    if (openCandidates) setTrayExpanded(true);
+  }, [openGenerate, openPrompts, openDirector, openCandidates]);
 
-  const selectTool = useCallback((tool: ContextTool) => {
-    // Context Sheet and Details are mutually exclusive. Takes stays independent
-    // so Generate can still auto-expand the Candidate Tray.
-    setDetailsOpen(false);
-    setActiveTool((current) => (current === tool ? null : tool));
+  const requestFocus = useCallback((focus: InspectorFocus) => {
+    setFocusRequest((current) => ({ focus, revision: (current?.revision ?? 0) + 1 }));
   }, []);
 
-  const toggleDetails = useCallback(() => {
-    if (detailsOpen) {
-      setDetailsOpen(false);
-      return;
-    }
-    setActiveTool(null);
-    setDetailsOpen(true);
-  }, [detailsOpen]);
+  const reviewCandidates = useCallback(() => {
+    setTrayExpanded(true);
+    trayAnchor.current?.scrollIntoView?.({ block: "nearest" });
+  }, []);
 
   const handleExecuted = useCallback(async () => {
     // Generate fired: surface the Candidate review surface without leaving the
     // Canvas. The tray re-reads candidates from the refreshed workspace.
-    setTrayExpanded(true);
-    await workspace.refetch();
-  }, [workspace]);
+    if (activeVisit.current === visit) setTrayExpanded(true);
+    await refreshWorkspace();
+  }, [refreshWorkspace, visit]);
+
+  const handleFactsChanged = useCallback(async () => {
+    await refreshWorkspace();
+  }, [refreshWorkspace]);
 
   const handleDesignSaved = useCallback(async () => {
-    if (selectedShotKey !== null) {
+    if (activeVisit.current !== visit) return;
+    if (selectedShotKey !== null && selectedScope !== null) {
+      clearShotDraft(projectId, selectedShotKey);
       setDesignDrafts((current) => {
         const next = { ...current };
-        delete next[selectedShotKey];
+        delete next[selectedScope];
         return next;
       });
     }
     setDesignDirty(false);
     setSuggestionDraft(null);
-    await workspace.refetch();
-  }, [selectedShotKey, workspace]);
+    await refreshWorkspace();
+  }, [
+    selectedShotKey,
+    selectedScope,
+    refreshWorkspace,
+    projectId,
+    visit,
+    setDesignDirty,
+    setSuggestionDraft,
+  ]);
 
   const updateDesignDraft = useCallback(
     (draft: ShotDesignDraft) => {
-      if (selectedShotKey === null) return;
-      setDesignDrafts((current) => ({ ...current, [selectedShotKey]: draft }));
+      if (activeVisit.current !== visit || selectedScope === null || !selected) return;
+      setDesignDrafts((current) => ({ ...current, [selectedScope]: draft }));
+      saveShotDraft(projectId, selected.id, selected.version, draft, shotDraftFromServer(selected));
     },
-    [selectedShotKey],
+    [selectedScope, selected, projectId, visit],
   );
 
   const updateDesignDirty = useCallback(
     (dirty: boolean) => {
+      if (activeVisit.current !== visit) return;
       setDesignDirty(dirty);
-      if (dirty || selectedShotKey === null) return;
+      if (dirty || selectedScope === null) return;
       setDesignDrafts((current) => {
-        if (!(selectedShotKey in current)) return current;
+        if (!(selectedScope in current)) return current;
         const next = { ...current };
-        delete next[selectedShotKey];
+        delete next[selectedScope];
         return next;
       });
     },
-    [selectedShotKey],
+    [selectedScope, setDesignDirty, visit],
   );
 
-  const updateSelectedReferences = useCallback(
-    (references: ShotExecutionReference[]) => {
-      if (selectedShotKey === null) return;
+  const updateReferenceResolution = useCallback(
+    (state: ReferenceResolutionState, references: ShotExecutionReference[]) => {
+      if (activeVisit.current !== visit || selectedScope === null) return;
       setReferenceDrafts((current) => {
-        const previous = current[selectedShotKey] ?? EMPTY_REFERENCE_CONTEXT;
-        if (sameReferences(previous.references, references)) return current;
+        const previous = current[selectedScope] ?? EMPTY_REFERENCE_CONTEXT;
+        const ready = state === "ready";
+        if (previous.ready === ready && sameReferences(previous.references, references)) {
+          return current;
+        }
         return {
           ...current,
-          [selectedShotKey]: {
+          [selectedScope]: {
             references: references.map((reference) => ({ ...reference })),
-            ready: previous.ready,
+            ready,
           },
         };
       });
     },
-    [selectedShotKey],
+    [selectedScope, visit],
   );
 
-  const updateReferenceResolutionState = useCallback(
-    (state: ReferenceResolutionState) => {
-      if (selectedShotKey === null) return;
-      setReferenceDrafts((current) => {
-        const previous = current[selectedShotKey] ?? EMPTY_REFERENCE_CONTEXT;
-        const ready = state === "ready";
-        if (previous.ready === ready) return current;
+  const selectedReferenceContext =
+    (selectedScope && referenceDrafts[selectedScope]) || EMPTY_REFERENCE_CONTEXT;
+  const selectedReferences = selectedReferenceContext.references;
+  const selectedReferencesReady = selectedReferenceContext.ready;
+  const candidates = useMemo(
+    () => (selected ? (data?.candidates?.[selected.id] ?? []) : []),
+    [data?.candidates, selected],
+  );
+  const parsedCandidates = useMemo(() => parseShotCandidates(candidates), [candidates]);
+  const hasReadyCandidates = parsedCandidates.some(isConfirmableShotCandidate);
+  const currentPreview =
+    previewCandidate?.scope === selectedScope
+      ? (parsedCandidates.find(
+          (candidate) =>
+            candidate.artifactId === previewCandidate.candidate.artifactId &&
+            candidate.stage === previewCandidate.candidate.stage,
+        ) ?? null)
+      : null;
+  const showSubject = useContext(SetStudioSubject);
+  const scene = data?.scene;
+  const discussion =
+    focusedDiscussion?.scope === selectedScope ? focusedDiscussion.selection : null;
+  const changeDiscussionContext = useCallback(
+    (selection: DiscussionSelection | null) => {
+      setFocusedDiscussion(selection && selectedScope ? { selection, scope: selectedScope } : null);
+    },
+    [selectedScope],
+  );
+  useLayoutEffect(() => {
+    if (!showSubject) return;
+    if (!scene || scene.id !== sceneId) {
+      showSubject({ label: "场景范围待读取", context: {}, pending: true });
+    } else {
+      const shotIds = new Set(discussion?.shots.map((shot) => shot.id) ?? []);
+      const relatedShots = shots.filter((shot) => shotIds.has(shot.id));
+      const related = [
+        ...(selected ? [selected] : []),
+        ...relatedShots.filter((shot) => shot.id !== selected?.id),
+      ];
+      const assetIds = [
+        ...new Set(
+          discussion?.identities.flatMap((subject) =>
+            subject.asset_id ? [subject.asset_id] : [],
+          ) ?? [],
+        ),
+      ];
+      const focusLabel = relatedShots.length
+        ? ` · 关注镜头 ${relatedShots.map((shot) => shot.shot_number).join("、")}`
+        : "";
+      const identityLabel = discussion?.identities.length
+        ? ` · 关注身份参考 ${discussion.identities.map((item) => item.label || "所选对象").join("、")}`
+        : "";
+      showSubject({
+        label: selected
+          ? `镜头 ${selected.shot_number} · ${scene.location_name}${focusLabel}${identityLabel}`
+          : scene.location_name,
+        context: {
+          episode_id: scene.episode_id,
+          selected_refs: [
+            { kind: "scene", id: scene.id },
+            ...related.map((shot) => ({ kind: "shot" as const, id: shot.id })),
+            ...assetIds.map((id) => ({ kind: "asset" as const, id })),
+          ],
+        },
+        expectedVersions: {
+          ...(scene.version >= 1 ? { [`scene:${scene.id}`]: scene.version } : {}),
+          ...Object.fromEntries(related.map((shot) => [`shot:${shot.id}`, shot.version])),
+        },
+        unsavedShot: Boolean(selected && designDirty),
+      });
+    }
+  }, [showSubject, scene, sceneId, selected, designDirty, discussion, shots]);
+  useLayoutEffect(() => () => showSubject?.(null), [showSubject]);
+  const trace = (selected && data?.trace?.[selected.id]) || EMPTY_TRACE;
+  const localDraft = selectedScope === null ? undefined : designDrafts[selectedScope];
+  const designDraft = useMemo(
+    () => (selected ? (localDraft ?? draftFromShot(selected)) : undefined),
+    [localDraft, selected],
+  );
+  const updateReferenceLabel = useCallback(
+    (before: string, after: string) => {
+      if (activeVisit.current !== visit || selectedScope === null || !selected) return;
+      setDesignDrafts((current) => {
+        const draft = current[selectedScope] ?? draftFromShot(selected);
         return {
           ...current,
-          [selectedShotKey]: { ...previous, ready },
+          [selectedScope]: {
+            ...draft,
+            image_prompt: replaceMentionLabel(draft.image_prompt, before, after),
+            video_prompt: replaceMentionLabel(draft.video_prompt, before, after),
+          },
         };
       });
     },
-    [selectedShotKey],
+    [selected, selectedScope, visit],
+  );
+  const backToPreview = useCallback(() => {
+    sceneHeader.current?.scrollIntoView({ block: "start" });
+    sceneHeader.current
+      ?.querySelector<HTMLButtonElement>('[data-testid="scene-inspector-jump"]')
+      ?.focus({ preventScroll: true });
+  }, []);
+  const canvas = useMemo(
+    () => (
+      <SceneDiscussionStage
+        key={`${projectId}:${sceneId}`}
+        projectId={projectId}
+        shots={shots}
+        selectedShotId={selectedShotKey}
+        subjects={selectedBindingRows}
+        onOpenDirector={focusProjectDirector}
+        onSelectShot={selectShot}
+        onDiscussionContext={changeDiscussionContext}
+      >
+        <CinematicCanvas
+          projectId={projectId}
+          shot={selected}
+          candidates={candidates}
+          selectedCandidate={currentPreview}
+          trace={trace}
+        />
+      </SceneDiscussionStage>
+    ),
+    [
+      candidates,
+      changeDiscussionContext,
+      currentPreview,
+      projectId,
+      sceneId,
+      selectShot,
+      selected,
+      selectedBindingRows,
+      selectedShotKey,
+      shots,
+      trace,
+    ],
   );
 
-  const selectedReferenceContext = (selectedShotKey && referenceDrafts[selectedShotKey]) || {
-    ...EMPTY_REFERENCE_CONTEXT,
-    ready: !selectedShotHasBindings,
-  };
-  const selectedReferences = selectedReferenceContext.references;
-  const selectedReferencesReady = selectedReferenceContext.ready;
-  const candidates = selected ? (data?.candidates?.[selected.id] ?? []) : [];
-  const candidateCount = parseShotCandidates(candidates).filter(isConfirmableShotCandidate).length;
-  const trace = selected ? (data?.trace?.[selected.id] ?? []) : [];
-  const designDraft = selected ? (designDrafts[selected.id] ?? draftFromShot(selected)) : undefined;
+  const [storedDraft, setRecoverableDraft] = useState<StoredShotDraft | null>(null);
+  const recoverableDraft =
+    storedDraft?.projectId === projectId && storedDraft.shotId === selectedShotKey
+      ? storedDraft
+      : null;
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [recoveryChoices, setRecoveryChoices] = useState<DraftConflictChoices>({});
+  const [discardingRecovery, setDiscardingRecovery] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRecoveryOpen(false);
+    setRecoveryChoices({});
+    setRecoveryError(null);
+  }, [selected?.id, selected?.version]);
+
+  useEffect(() => {
+    if (!selectedShotKey) {
+      setRecoverableDraft(null);
+      return;
+    }
+    const stored = loadShotDraft(projectId, selectedShotKey);
+    setRecoverableDraft(stored);
+  }, [selectedShotKey, projectId]);
+
+  const draftConflicts = useMemo(
+    () => (selected && recoverableDraft ? detectDraftConflicts(selected, recoverableDraft) : null),
+    [selected, recoverableDraft],
+  );
+
+  const handleRestoreDraft = useCallback(() => {
+    if (!selected || selectedScope === null || !recoverableDraft) return;
+    const conflicts = detectDraftConflicts(selected, recoverableDraft);
+    if (conflicts.conflicts.some((item) => !recoveryChoices[item.field])) {
+      setRecoveryOpen(true);
+      return;
+    }
+    const restored = restoreShotDraft(selected, recoverableDraft, recoveryChoices);
+    setDesignDrafts((current) => ({
+      ...current,
+      [selectedScope]: restored,
+    }));
+    clearShotDraft(projectId, selected.id);
+    const serverDraft = shotDraftFromServer(selected);
+    const hasLocalChanges = JSON.stringify(restored) !== JSON.stringify(serverDraft);
+    if (hasLocalChanges) {
+      saveShotDraft(projectId, selected.id, selected.version, restored, serverDraft);
+    }
+    setDesignDirty(hasLocalChanges);
+    setRecoveryOpen(false);
+    setRecoverableDraft(null);
+  }, [selected, selectedScope, recoverableDraft, recoveryChoices, projectId, setDesignDirty]);
+
+  const handleDiscardDraft = useCallback(async () => {
+    if (!selected || selectedScope === null) return;
+    setDiscardingRecovery(true);
+    setRecoveryError(null);
+    try {
+      await discardStoredShotDraft(projectId, selected.id, recoverableDraft?.draft.suggestion);
+    } catch (error) {
+      if (activeVisit.current === visit) {
+        setRecoveryError(error instanceof Error ? error.message : "放弃失败，草稿已保留。");
+      }
+      return;
+    } finally {
+      setDiscardingRecovery(false);
+    }
+    if (activeVisit.current !== visit) return;
+    setRecoverableDraft(null);
+    setDesignDrafts((current) => {
+      if (!(selectedScope in current)) return current;
+      const next = { ...current };
+      delete next[selectedScope];
+      return next;
+    });
+    setDesignDirty(false);
+  }, [selected, selectedScope, projectId, recoverableDraft, setDesignDirty, visit]);
 
   return (
     <div className="qc-scene-workspace" data-testid="scene-workspace">
-      <header className="qc-scene-header">
+      <header ref={sceneHeader} className="qc-scene-header">
         <div className="qc-scene-context" data-testid="scene-context">
-          <span className="director-stage-kicker">场景工作台</span>
+          <a
+            className="qc-scene-back"
+            href={projectWorkspaceHref(projectId, { tool: "production", focus: "structure" })}
+            aria-label="返回全片分镜总览"
+            onClick={(event) => {
+              if (onOpenOverview) {
+                event.preventDefault();
+                onOpenOverview();
+              }
+            }}
+          >
+            ← 全片分镜
+          </a>
+          <span className="director-stage-kicker">分镜</span>
           <h1>{data?.scene.location_name ?? "场景"}</h1>
           <span>
             {data?.scene.episode_number}.{data?.scene.scene_number} ·{" "}
@@ -289,10 +621,25 @@ export function SceneWorkspace({
           {data?.scene.synopsis && <p>{data.scene.synopsis}</p>}
         </div>
         <div className="qc-scene-header-actions">
-          <span>{shots.length} 个镜头</span>
+          <span className="df-num">{shots.length} 个镜头</span>
+          <Button
+            className="df-scene-compact-jump"
+            data-testid="scene-inspector-jump"
+            disabled={!selected}
+            onClick={() => requestFocus("design")}
+          >
+            编辑镜头
+          </Button>
+          <Button
+            tone="ghost"
+            data-testid="scene-animatic-play-btn"
+            onClick={() => setAnimaticOpen(true)}
+          >
+            场景连播
+          </Button>
           <a
             className="qc-overview-primary"
-            href={`/projects/${projectId}/edit`}
+            href={editingReturnHref ?? projectWorkspaceHref(projectId, { tool: "editing" })}
             data-testid="scene-edit-entry"
             onClick={(event) => {
               if (onOpenEditing) {
@@ -301,86 +648,159 @@ export function SceneWorkspace({
               }
             }}
           >
-            进入剪辑
+            {editingReturnHref ? "返回剪辑" : "进入剪辑"}
           </a>
         </div>
       </header>
+
+      {recoverableDraft && selected && (
+        <Alert
+          type={draftConflicts?.hasConflict ? "warning" : "info"}
+          showIcon
+          style={{ margin: "8px 16px" }}
+          data-testid="recoverable-draft-banner"
+          title={
+            draftConflicts?.hasConflict
+              ? "发现未保存的本地草稿（服务端已有更新）"
+              : "发现未保存的本地草稿"
+          }
+          description={
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span>
+                镜头 {selected.shot_number} 在本地保留了上次未提交的设计修改。
+                {draftConflicts?.hasConflict && (
+                  <span style={{ color: "var(--color-warning, #d46b08)", marginLeft: 8 }}>
+                    服务端已有新版本（v{selected.version}，草稿基线 v
+                    {recoverableDraft.baselineVersion}），请核对以下字段：
+                    {draftConflicts.conflicts.map((c) => c.label).join("、")}。
+                  </span>
+                )}
+              </span>
+              <div style={{ display: "flex", gap: "8px" }}>
+                <Button
+                  size="small"
+                  tone="ghost"
+                  disabled={discardingRecovery}
+                  onClick={() => void handleDiscardDraft()}
+                >
+                  放弃本地草稿
+                </Button>
+                <Button
+                  size="small"
+                  tone={draftConflicts?.hasConflict ? "danger" : "primary"}
+                  disabled={discardingRecovery}
+                  onClick={handleRestoreDraft}
+                >
+                  {draftConflicts?.hasConflict ? "核对并恢复草稿" : "恢复草稿"}
+                </Button>
+              </div>
+              {recoveryError && <span role="alert">{recoveryError}</span>}
+            </div>
+          }
+        />
+      )}
+
+      <Dialog
+        open={recoveryOpen && Boolean(recoverableDraft)}
+        title="核对草稿冲突"
+        onClose={() => setRecoveryOpen(false)}
+        testId="shot-draft-recovery-dialog"
+        actions={
+          <Button
+            tone="primary"
+            onClick={handleRestoreDraft}
+            disabled={draftConflicts?.conflicts.some((item) => !recoveryChoices[item.field])}
+          >
+            恢复选定修改到草稿
+          </Button>
+        }
+      >
+        <p>仅恢复选定字段，保存前不会修改服务端。服务端版本再次变化时须重新核对。</p>
+        {draftConflicts?.conflicts.map((item) => (
+          <section key={item.field}>
+            <strong>{item.label}</strong>
+            {recoverableDraft?.baseline && (
+              <p>编辑原值：{JSON.stringify(item.baselineValue) ?? "未设置"}</p>
+            )}
+            <p>本地草稿：{JSON.stringify(item.localValue) ?? "未设置"}</p>
+            <p>服务端值：{JSON.stringify(item.serverValue) ?? "未设置"}</p>
+            <Field>
+              选择 {item.label}
+              <Select
+                aria-label={`恢复字段 ${item.field}`}
+                value={recoveryChoices[item.field] ?? ""}
+                onChange={(value) =>
+                  setRecoveryChoices((current) => ({
+                    ...current,
+                    [item.field]: value as "local" | "server",
+                  }))
+                }
+              >
+                <option value="" disabled>
+                  请选择
+                </option>
+                <option value="server">采用服务端值</option>
+                <option value="local">保留本地修改</option>
+              </Select>
+            </Field>
+          </section>
+        ))}
+      </Dialog>
 
       {data && selectedShotId !== null && !selected && (
         <p role="alert">目标镜头不在此场景，请重新选择镜头。</p>
       )}
       {workspace.isError && (
-        <div className="flash err" data-testid="scene-sync-error">
-          {data
-            ? `连接中断，状态待同步：${String(workspace.error)}`
-            : `无法读取场景工作区：${String(workspace.error)}`}
-        </div>
+        <Alert
+          data-testid="scene-sync-error"
+          role="note"
+          type="error"
+          showIcon
+          description={
+            <>
+              {data
+                ? `连接中断，状态待同步：${String(workspace.error)}`
+                : `无法读取场景工作区：${String(workspace.error)}`}
+            </>
+          }
+        />
       )}
       {data && hasActiveSceneRuns(data.trace as Record<string, unknown[]>) && (
         <p className="qc-scene-sync" data-testid="scene-active-sync" role="status">
-          生产进行中，页面将自动同步服务端状态。
+          正在生成，完成后会自动更新。
         </p>
       )}
       {workspace.isLoading && !data && (
         <p className="qc-scene-loading" data-testid="scene-workspace-loading">
-          正在读取场景与镜头事实…
+          正在加载画面…
         </p>
       )}
 
-      <div className="qc-scene-layout" data-selected-shot-id={selectedShotKey ?? undefined}>
-        <div className="qc-scene-stage" data-testid="scene-stage">
-          <ResonanceStage
-            key={`${projectId}:${sceneId}:${selectedShotKey}`}
-            projectId={projectId}
-            shots={shots}
-            selectedShotId={selectedShotKey}
-            subjects={selectedBindingRows}
-            onOpenDirector={() => {
-              setDetailsOpen(false);
-              setActiveTool("director");
-            }}
-            onSelectShot={selectShot}
-            onIntent={(text) => {
-              setIntentSeed((current) => ({
-                text,
-                revision: (current?.revision ?? 0) + 1,
-                shotId: selectedShotKey,
-              }));
-              setDetailsOpen(false);
-              setActiveTool("director");
-            }}
-          >
-            <CinematicCanvas
+      <div className="df-scene-layout" data-selected-shot-id={selectedShotKey ?? undefined}>
+        <div className="df-scene-main" data-testid="scene-stage">
+          {canvas}
+          <div ref={trayAnchor}>
+            <ShotCandidateTray
+              key={selectedScope}
               projectId={projectId}
               shot={selected}
               candidates={candidates}
-              selectedCandidate={previewCandidate}
-              trace={trace}
+              references={selectedReferences}
+              selectedCandidate={currentPreview}
+              expanded={trayExpanded ?? hasReadyCandidates}
+              onToggleExpanded={() => setTrayExpanded((value) => !(value ?? hasReadyCandidates))}
+              onPreviewCandidate={(candidate) => {
+                if (activeVisit.current !== visit) return;
+                setPreviewCandidate(
+                  candidate && selectedScope ? { scope: selectedScope, candidate } : null,
+                );
+              }}
+              onConfirmed={async () => {
+                if (activeVisit.current === visit) setPreviewCandidate(null);
+                await workspace.refetch();
+              }}
             />
-          </ResonanceStage>
-          <ContextDock
-            activeTool={activeTool}
-            candidateCount={candidateCount}
-            trayExpanded={trayExpanded}
-            detailsOpen={detailsOpen}
-            hasShot={Boolean(selected)}
-            onSelectTool={selectTool}
-            onToggleTray={() => setTrayExpanded((value) => !value)}
-            onToggleDetails={toggleDetails}
-          />
-          <ShotCandidateTray
-            projectId={projectId}
-            shot={selected}
-            candidates={candidates}
-            selectedCandidate={previewCandidate}
-            expanded={trayExpanded}
-            onToggleExpanded={() => setTrayExpanded((value) => !value)}
-            onPreviewCandidate={setPreviewCandidate}
-            onConfirmed={async () => {
-              setPreviewCandidate(null);
-              await workspace.refetch();
-            }}
-          />
+          </div>
           <ShotStrip
             projectId={projectId}
             shots={shots}
@@ -390,34 +810,39 @@ export function SceneWorkspace({
             onToggleExpanded={() => setStripExpanded((value) => !value)}
             traceByShot={(data?.trace ?? {}) as Record<string, unknown[]>}
           />
-          <DirectorSidebar
+          <ShotContinuityCompare
             projectId={projectId}
-            shot={selected}
-            references={selectedReferences}
-            referencesReady={selectedReferencesReady}
-            trace={trace}
-            onReferencesChange={updateSelectedReferences}
-            onResolutionStateChange={updateReferenceResolutionState}
-            onWorkspaceRefresh={handleExecuted}
-            open={activeTool !== null}
-            requestedTool={activeTool}
-            intentSeed={intentSeed?.shotId === selectedShotKey ? intentSeed : null}
-            onClose={() => setActiveTool(null)}
-            designDirty={designDirty}
-            onDesignDirtyChange={updateDesignDirty}
-            designDraft={designDraft}
-            onDesignDraftChange={updateDesignDraft}
-            suggestionDraft={suggestionDraft}
-            onApplySuggestionDraft={setSuggestionDraft}
-            onDesignSaved={handleDesignSaved}
+            shots={shots}
+            shotId={selectedShotKey}
+            candidate={currentPreview}
+            bindings={selectedBindingRows}
           />
-          <ShotDetailsPanel
-            open={detailsOpen}
-            shot={selected}
-            trace={trace}
-            onClose={() => setDetailsOpen(false)}
-          />
+          <Disclosure title="批量制作" compact lazy>
+            <BatchFillActions projectId={projectId} sceneId={sceneId} />
+          </Disclosure>
         </div>
+        <ShotInspector
+          projectId={projectId}
+          shot={selected}
+          references={selectedReferences}
+          referencesReady={selectedReferencesReady}
+          trace={trace}
+          candidates={parsedCandidates}
+          onResolutionChange={updateReferenceResolution}
+          onExecuted={handleExecuted}
+          onReviewCandidates={reviewCandidates}
+          designDirty={designDirty}
+          onDesignDirtyChange={updateDesignDirty}
+          designDraft={designDraft}
+          onDesignDraftChange={updateDesignDraft}
+          onReferenceLabelChanged={updateReferenceLabel}
+          suggestionDraft={suggestionDraft}
+          onApplySuggestionDraft={applySuggestionDraft}
+          onDesignSaved={handleDesignSaved}
+          onFactsChanged={handleFactsChanged}
+          focusRequest={focusRequest}
+          onBackToPreview={backToPreview}
+        />
       </div>
       {pendingShotId !== null && (
         <UnsavedChangesDialog
@@ -425,25 +850,47 @@ export function SceneWorkspace({
           detail="当前镜头有未保存的设计。返回保存可继续编辑；放弃后才会切换，草稿不会带到下一个镜头。"
           discardLabel="放弃并切换"
           onReturnToSave={() => {
-            setPendingShotId(null);
-            setActiveTool("director");
+            setPendingSwitch(null);
+            requestFocus("generate");
           }}
-          onDiscard={() => {
-            if (selectedShotKey !== null) {
+          onDiscard={async () => {
+            if (selectedShotKey !== null && selectedScope !== null) {
+              await discardStoredShotDraft(projectId, selectedShotKey, designDraft?.suggestion);
+              if (activeVisit.current !== visit) return;
               setDesignDrafts((current) => {
                 const next = { ...current };
-                delete next[selectedShotKey];
+                delete next[selectedScope];
                 return next;
               });
             }
             setDesignDirty(false);
             setSuggestionDraft(null);
-            setSelectedShotId(pendingShotId);
+            if (routeShotId === undefined) setLocalShotId(pendingShotId);
+            setFocusedDiscussion(null);
+            onSelectedShotChange?.(pendingShotId);
             setPreviewCandidate(null);
-            setPendingShotId(null);
+            setPendingSwitch(null);
           }}
         />
       )}
+      <Dialog
+        open={animaticOpen}
+        title={`场景连播 · ${data?.scene.location_name ?? "预览"}`}
+        size="wide"
+        onClose={() => setAnimaticOpen(false)}
+        testId="scene-animatic-player-dialog"
+      >
+        <SceneAnimaticPreview
+          projectId={projectId}
+          shots={shots}
+          candidates={data?.candidates}
+          dialogueTracks={data?.dialogue_tracks}
+          onSelectShot={(shotId) => {
+            selectShot(shotId);
+            setAnimaticOpen(false);
+          }}
+        />
+      </Dialog>
     </div>
   );
 }

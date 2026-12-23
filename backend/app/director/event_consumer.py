@@ -11,8 +11,8 @@ from redis.exceptions import ResponseError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.access.guard import select_access_scope
 from app.director.inbox import DIRECTOR_CONSUMER_ID, receive_production_event
-from app.shared.db import set_rls_context
 from app.shared.errors import NotFoundError
 
 PRODUCTION_STREAM = "dramaforge:stream:production.facts.v1"
@@ -50,7 +50,7 @@ class DirectorEventConsumer:
             scope = scopes.mappings().one_or_none()
             if scope is None:
                 raise NotFoundError("Production event ownership not found")
-            await set_rls_context(
+            await select_access_scope(
                 session, user_id=scope["owner_user_id"], workspace_id=scope["workspace_id"],
                 project_id=scope["project_id"],
             )

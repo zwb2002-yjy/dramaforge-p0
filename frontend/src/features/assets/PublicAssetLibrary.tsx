@@ -1,0 +1,245 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useContext, useRef, useState } from "react";
+
+import { Alert, Badge, Button } from "../../components/ui";
+import { apiGet, apiSend, fetchCsrf, publicItemContentUrl, publicItemHash } from "../../lib/api";
+import { AttachToProjectDirector } from "../../components/workstation/StudioSelection";
+import { assetKindLabel } from "../../lib/assetLabels";
+import { queryKeys } from "../../lib/queryKeys";
+import type { components } from "../../shared/api/generated";
+import { PublicVariantForm } from "./PublicVariantForm";
+import { loadPublicLinks } from "./publicLinks";
+import "./asset-gallery.css";
+
+type Publication = components["schemas"]["PublicAssetReadModel"];
+type Link = components["schemas"]["PublicLinkReadModel"];
+const statusLabels: Record<string, string> = {
+  available: "可引用",
+  restricted: "使用受限",
+  withdrawn: "已撤回",
+};
+
+function MediaPreview({
+  publication,
+  item,
+  projectId,
+  link,
+}: {
+  publication: Publication;
+  item: Publication["items"][number];
+  projectId: string;
+  link?: Link;
+}) {
+  const attachToDirector = useContext(AttachToProjectDirector);
+  const player = useRef<HTMLVideoElement>(null);
+  const [failed, setFailed] = useState(false);
+  const [ready, setReady] = useState(false);
+  const url = publicItemContentUrl(publication.id, item.id);
+  const image = item.media_kind === "image";
+  const video = item.media_kind === "video";
+  const visual = image
+    ? ["image/jpeg", "image/png", "image/webp"].includes(item.mime_type ?? "")
+    : video && item.mime_type === "video/mp4";
+  const linked = Boolean(link && !link.detached_at && link.availability === "available");
+  const hash = useQuery({
+    queryKey: queryKeys.asset.publicItemHash(
+      projectId,
+      link?.id ?? "",
+      item.id,
+      link?.version ?? 0,
+    ),
+    queryFn: ({ signal }) => publicItemHash(projectId, link!.id, item.id, signal),
+    enabled: linked && visual,
+    retry: false,
+  });
+  function attach() {
+    if (!link || !attachToDirector || !hash.data || !ready || !linked) return;
+    const time = video ? Math.floor((player.current?.currentTime ?? 0) * 1000) : null;
+    attachToDirector({
+      label: publication.safe_name,
+      part: {
+        kind: "public_asset",
+        public_asset_link_id: link.id,
+        publication_item_id: item.id,
+        expected_content_hash: hash.data,
+        transform: { max_edge: 1024, frame_time_ms: time },
+      },
+    });
+  }
+  if (failed) return <p role="status">此项素材当前无法预览</p>;
+  const onError = () => setFailed(true);
+  return (
+    <div className="df-public-asset-media">
+      {image ? (
+        <img
+          className="qc-public-preview"
+          src={url}
+          alt={publication.safe_name}
+          onLoad={() => setReady(true)}
+          onError={onError}
+        />
+      ) : video ? (
+        <video
+          ref={player}
+          className="qc-public-preview"
+          src={url}
+          controls
+          preload="metadata"
+          aria-label={publication.safe_name}
+          onLoadedData={() => setReady(true)}
+          onError={onError}
+        />
+      ) : item.media_kind === "audio" ? (
+        <audio
+          className="qc-public-preview"
+          src={url}
+          controls
+          preload="metadata"
+          aria-label={publication.safe_name}
+          onError={onError}
+        />
+      ) : (
+        <p>此格式没有内嵌预览</p>
+      )}
+      {attachToDirector && linked && visual && (
+        <Button tone="ghost" disabled={!ready || !hash.data || hash.isError} onClick={attach}>
+          {video ? "将当前帧附给导演" : "将图片附给导演"}
+        </Button>
+      )}
+      {linked && hash.isError && <p role="status">无法确认项目引用的素材版本</p>}
+    </div>
+  );
+}
+
+export function PublicAssetLibrary({
+  projectId,
+  publicationId,
+}: {
+  projectId: string;
+  publicationId: string;
+}) {
+  const client = useQueryClient();
+  const [variant, setVariant] = useState<{ asset: Publication; link: Link } | null>(null);
+  const [opened, setOpened] = useState<string | null>(publicationId);
+  const queryKey = ["library-publication", projectId, publicationId];
+  const linksKey = queryKeys.asset.publicLinks(projectId);
+  const library = useQuery({
+    queryKey,
+    queryFn: ({ signal }) =>
+      apiGet<Publication>(`/api/v1/public-assets/${publicationId}`, undefined, signal),
+  });
+  const links = useQuery({
+    queryKey: linksKey,
+    queryFn: ({ signal }) => loadPublicLinks(projectId, signal),
+  });
+  const change = useMutation({
+    mutationFn: async ({ asset, link }: { asset: Publication; link: Link | undefined }) => {
+      const base = `/api/v1/projects/${projectId}/public-asset-links`;
+      const csrf = await fetchCsrf();
+      return link
+        ? apiSend<Link>(
+            "PATCH",
+            `${base}/${link.id}`,
+            { expected_version: link.version, attached: Boolean(link.detached_at) },
+            csrf,
+          )
+        : apiSend<Link>(
+            "POST",
+            base,
+            {
+              publication_id: asset.id,
+              local_label: asset.safe_name,
+              request_key: `library-${asset.id}`,
+            },
+            csrf,
+          );
+    },
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: linksKey }),
+        client.invalidateQueries({ queryKey }),
+      ]),
+  });
+  const asset = library.data;
+  const link = asset ? links.data?.get(asset.id) : undefined;
+  const attached = Boolean(link && !link.detached_at);
+  const previews = asset?.items.filter((item) => item.preview_available) ?? [];
+  const expanded = opened === publicationId;
+  return (
+    <section className="df-asset-library" aria-label="公共资产">
+      {library.isPending && <p role="status">正在读取公共资产…</p>}
+      {(library.isError || links.isError || change.isError) && (
+        <Alert
+          type="error"
+          role="alert"
+          showIcon
+          description={String(library.error ?? links.error ?? change.error)}
+        />
+      )}
+      {asset && (
+        <div className="qc-asset-grid">
+          <article className="qc-asset-card">
+            <div className="qc-asset-card-body">
+              <header>
+                <strong>{asset.safe_name}</strong>
+                <span>
+                  {assetKindLabel(asset.kind)} · {statusLabels[asset.status] ?? asset.status}
+                  {Number.isSafeInteger(asset.revision) ? ` · 发布版本 ${asset.revision}` : ""}
+                </span>
+              </header>
+              {asset.safe_description && <p>{asset.safe_description}</p>}
+              {attached && link && link.availability === "available" && asset.usable && (
+                <Button tone="ghost" onClick={() => setVariant({ asset, link })}>
+                  创建项目变体
+                </Button>
+              )}
+              {attached && <Badge>当前项目已引用</Badge>}
+              {!!asset.style_labels?.length && (
+                <div className="qc-asset-tags">
+                  {asset.style_labels.map((label) => (
+                    <Badge key={label}>{label}</Badge>
+                  ))}
+                </div>
+              )}
+              {asset.usable && previews.length > 0 && (
+                <Button
+                  aria-expanded={expanded}
+                  onClick={() => setOpened(expanded ? null : asset.id)}
+                >
+                  {expanded ? "收起预览" : "预览素材"}
+                </Button>
+              )}
+              {asset.usable && expanded && previews.length > 0 && (
+                <section className="df-public-asset-previews" aria-label="发布内容预览">
+                  {previews.map((item) => (
+                    <MediaPreview
+                      key={item.id}
+                      publication={asset}
+                      item={item}
+                      projectId={projectId}
+                      link={link}
+                    />
+                  ))}
+                </section>
+              )}
+              <Button
+                disabled={!links.isSuccess || change.isPending || (!attached && !asset.usable)}
+                onClick={() => change.mutate({ asset, link })}
+              >
+                {attached ? "解除项目引用" : link ? "重新引用到项目" : "引用到当前项目"}
+              </Button>
+            </div>
+          </article>
+        </div>
+      )}
+      {variant && (
+        <PublicVariantForm
+          projectId={projectId}
+          asset={variant.asset}
+          link={variant.link}
+          onClose={() => setVariant(null)}
+        />
+      )}
+    </section>
+  );
+}

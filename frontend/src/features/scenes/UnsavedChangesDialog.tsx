@@ -1,9 +1,12 @@
+import { Button, Dialog } from "../../components/ui";
+import { useLayoutEffect, useRef, useState } from "react";
+
 type UnsavedChangesDialogProps = {
   title: string;
   detail: string;
   discardLabel: string;
   onReturnToSave: () => void;
-  onDiscard: () => void;
+  onDiscard: () => void | Promise<void>;
 };
 
 /** Explicit save-or-discard boundary for a browser-only Shot design draft. */
@@ -14,26 +17,59 @@ export function UnsavedChangesDialog({
   onReturnToSave,
   onDiscard,
 }: UnsavedChangesDialogProps) {
+  const decision = useRef<"return" | "discard" | null>(null);
+  const [discarding, setDiscarding] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    const trigger = document.activeElement;
+    return () => {
+      if (decision.current !== "return") return;
+      queueMicrotask(() => {
+        if (trigger instanceof HTMLElement && trigger.isConnected) {
+          trigger.focus({ preventScroll: true });
+        }
+      });
+    };
+  }, []);
+  // Resolve the navigation choice even if dialog motion never finishes.
+  const returnToSave = () => {
+    if (decision.current !== null) return;
+    decision.current = "return";
+    onReturnToSave();
+  };
+  const discard = async () => {
+    if (decision.current !== null) return;
+    decision.current = "discard";
+    setDiscarding(true);
+    setError(null);
+    try {
+      await onDiscard();
+    } catch (cause) {
+      decision.current = null;
+      setDiscarding(false);
+      setError(cause instanceof Error ? cause.message : "放弃失败，草稿已保留。");
+    }
+  };
   return (
-    <div className="qc-unsaved-backdrop" data-testid="unsaved-changes-guard">
-      <section
-        className="qc-unsaved-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="unsaved-title"
-      >
-        <span className="director-stage-kicker">未保存的镜头设计</span>
-        <h2 id="unsaved-title">{title}</h2>
-        <p>{detail}</p>
-        <div className="qc-unsaved-actions">
-          <button type="button" className="secondary" onClick={onReturnToSave}>
+    <Dialog
+      open
+      title={title}
+      kicker="未保存的镜头设计"
+      testId="unsaved-changes-guard"
+      onClose={returnToSave}
+      actions={
+        <>
+          <Button type="button" onClick={returnToSave} disabled={discarding}>
             返回保存
-          </button>
-          <button type="button" onClick={onDiscard}>
+          </Button>
+          <Button type="button" onClick={() => void discard()} disabled={discarding}>
             {discardLabel}
-          </button>
-        </div>
-      </section>
-    </div>
+          </Button>
+        </>
+      }
+    >
+      <p>{detail}</p>
+      {error && <p role="alert">{error}</p>}
+    </Dialog>
   );
 }

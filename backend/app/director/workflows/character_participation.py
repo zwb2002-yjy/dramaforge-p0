@@ -112,11 +112,11 @@ class ShotParticipationPlan(BaseModel):
 def participation_director_state(plan: ShotParticipationPlan) -> dict[str, object]:
     """Serialize a participation plan into ``Shot.director_state``.
 
-    Keeps the shot state backward-compatible: it stores the plan under
-    ``workflow_participations`` without disturbing existing director_state keys.
+    New writes use the production planning schema. Historical snapshots stay immutable.
     """
     return {
-        "workflow_participations": [
+        "production_planning_version": 2,
+        "production_participations": [
             item.model_dump(mode="json") for item in plan.participations
         ],
         "max_visible_controlled_characters": MAX_VISIBLE_CONTROLLED_CHARACTERS,
