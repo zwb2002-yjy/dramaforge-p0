@@ -1,4 +1,4 @@
-"""Verify checkpoint continuation and the stored request identity boundary."""
+"""Verify read continuation and the stored request identity boundary."""
 
 import json
 
@@ -7,10 +7,10 @@ from app.assets.models import Shot
 from app.contracts.agent import AgentModelResponse, AgentToolCall
 from app.director.agent_contracts import AgentRequest, AgentThreadCreate, fingerprint
 from app.director.assistant_models import DirectorToolCall
+from app.director.interjections import DirectorInterjectionBody
 from app.director.invocation_models import DirectorInvocation
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, ValidationAppError
-from langgraph.checkpoint.memory import MemorySaver
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from test_director_agent_service import ScriptedModel, accept_turn, execute, read_shot
@@ -30,10 +30,9 @@ async def test_manual_continuation_reads_prior_receipts_without_replaying(agent_
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
     model = ScriptedModel(*_repeated_reads())
-    saver = MemorySaver()
     request = AgentRequest(content="查看项目后讨论", request_key="manual-halt")
     source = await accept_turn(world, thread.id, request, model=model)
-    halted = await world.service.execute_queued(source.turn_id, model=model, checkpointer=saver)
+    halted = await world.service.execute_queued(source.turn_id, model=model)
     assert halted.stop_reason == "repeated_tool_call"
     assert halted.halt_receipt and halted.halt_receipt.can_resume and halted.retry_candidate
 
@@ -44,7 +43,7 @@ async def test_manual_continuation_reads_prior_receipts_without_replaying(agent_
     assert created and continued.turn_id != source.turn_id
     followup = ScriptedModel(AgentModelResponse(text="已根据项目现状完成讨论。"))
     result = await world.service.execute_queued(
-        continued.turn_id, model=followup, checkpointer=saver,
+        continued.turn_id, model=followup,
     )
     assert result.status == "completed" and len(followup.calls) == 1
     recall = json.loads(followup.calls[0]["messages"][0].content)
@@ -57,10 +56,60 @@ async def test_manual_continuation_reads_prior_receipts_without_replaying(agent_
         assert old.status == "failed" and old.revision == halted.version
 
 
+@pytest.mark.parametrize("tamper", [False, True])
+async def test_manual_continuation_validates_receipts_and_recalls_consumed_interjections(
+    agent_world, tamper,
+):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    model = ScriptedModel(*_repeated_reads())
+    accepted = await accept_turn(world, thread.id, AgentRequest(
+        content="查看项目", request_key="continuation-source", resume_policy="auto_on_checkpoint",
+    ), model=model)
+    interjection = await world.service.interject(accepted.turn_id, DirectorInterjectionBody(
+        thread_id=thread.id, request_key="keep-the-dialogue", content="保留对白",
+    ))
+    assert not interjection.consumed
+    # A known rejection after a read permits explicit continuation. No retry may
+    # reuse the old read receipt after its stored evidence has changed.
+    model = ScriptedModel(*_repeated_reads()[:1], ValidationAppError(
+        "Known rejection", details={"code": "DIRECTOR_AGENT_MODEL_FAILED",
+                                    "provider_code": "quota_exhausted"},
+    ))
+    previous = await execute(world, accepted, model=model)
+    assert previous.halt_receipt and previous.halt_receipt.can_resume
+    followup = ScriptedModel(AgentModelResponse(text="继续讨论。"))
+    retry, created = await world.service.retry_failed(
+        accepted.turn_id, expected_revision=previous.version, request_key="continued-read",
+        model=followup,
+    )
+    assert created
+    async with world.factory() as session:
+        source = await session.get(DirectorTurn, accepted.turn_id)
+        current = await session.get(DirectorTurn, retry.turn_id)
+        assert current.intent_snapshot["tools"] == source.intent_snapshot["tools"]
+        if tamper:
+            row = await session.scalar(select(DirectorToolCall).where(
+                DirectorToolCall.turn_id == accepted.turn_id,
+            ))
+            row.result = {**row.result, "data": {"text": "altered"}}
+            await session.commit()
+
+    result = await execute(world, retry, model=followup)
+    if tamper:
+        assert result.status == "failed" and result.stop_reason == "read_continuation_unavailable"
+        assert followup.calls == []
+    else:
+        assert result.status == "completed" and len(followup.calls) == 1
+        instructions = [
+            message.content for message in followup.calls[0]["messages"] if message.role == "user"
+        ]
+        assert instructions[-2:] == ["查看项目", "保留对白"]
+
+
 async def test_manual_resume_drops_a_replaced_handwritten_shot(agent_world):
     world = agent_world
     thread = await world.service.open_thread(AgentThreadCreate())
-    saver = MemorySaver()
     model = ScriptedModel(read_shot(world.shot_id), ValidationAppError(
         "Known refusal", details={"code": "DIRECTOR_AGENT_MODEL_FAILED",
                                   "provider_code": "quota_exhausted"},
@@ -68,7 +117,7 @@ async def test_manual_resume_drops_a_replaced_handwritten_shot(agent_world):
     source = await accept_turn(world, thread.id, AgentRequest(
         content="查看这一镜", request_key="shot-halt",
     ), model=model)
-    halted = await world.service.execute_queued(source.turn_id, model=model, checkpointer=saver)
+    halted = await world.service.execute_queued(source.turn_id, model=model)
     assert halted.stop_reason == "quota_exhausted" and len(model.calls) == 2
     assert any(m.role == "tool" and json.loads(m.content)["ok"] for m in model.calls[1]["messages"])
     async with world.factory() as session:
@@ -82,7 +131,7 @@ async def test_manual_resume_drops_a_replaced_handwritten_shot(agent_world):
     )
     assert created
     result = await world.service.execute_queued(
-        continued.turn_id, model=followup, checkpointer=saver,
+        continued.turn_id, model=followup,
     )
     assert result.status == "completed" and len(followup.calls) == 1
     assert json.loads(followup.calls[0]["messages"][0].content)["completed_reads"] == []
@@ -98,11 +147,10 @@ async def test_provider_funding_halt_requires_manual_checkpoint_continue(
         "The provider declined a known submission",
         details={"code": "DIRECTOR_AGENT_MODEL_FAILED", "provider_code": provider_code},
     ))
-    saver = MemorySaver()
     source = await accept_turn(world, thread.id, AgentRequest(
         content="查看项目后讨论", request_key="funding-halt", resume_policy="auto_on_checkpoint",
     ), model=model)
-    halted = await world.service.execute_queued(source.turn_id, model=model, checkpointer=saver)
+    halted = await world.service.execute_queued(source.turn_id, model=model)
     assert halted.stop_reason == provider_code and len(model.calls) == 2
     assert halted.halt_receipt and halted.halt_receipt.can_resume and halted.retry_candidate
     assert halted.halt_receipt.retry_class == "none"
@@ -113,7 +161,7 @@ async def test_provider_funding_halt_requires_manual_checkpoint_continue(
     )
     assert created and continued.turn_id != source.turn_id
     result = await world.service.execute_queued(
-        continued.turn_id, model=next_model, checkpointer=saver,
+        continued.turn_id, model=next_model,
     )
     assert result.status == "completed" and len(next_model.calls) == 1
     recall = json.loads(next_model.calls[0]["messages"][0].content)
@@ -139,7 +187,7 @@ async def test_explicit_auto_exploration_continues_once_with_monotonic_steps(age
     assert sum(row.role == "tool" for row in last_messages) == 5
     async with world.factory() as session:
         row = await session.get(DirectorTurn, result.turn_id)
-        assert row.response_summary["automatic_resume_checkpoint"]["checkpoint_id"]
+        assert row.response_summary["automatic_resume"] == {"model_step": 5, "tool_step": 5}
         operations = list(await session.scalars(select(DirectorInvocation).where(
             DirectorInvocation.turn_id == result.turn_id,
         )))
@@ -161,7 +209,7 @@ async def test_auto_policy_keeps_unknown_submission_on_original_invocation(agent
     assert len(model.calls) == 2
     async with world.factory() as session:
         row = await session.get(DirectorTurn, result.turn_id)
-        assert "automatic_resume_checkpoint" not in row.response_summary
+        assert "automatic_resume" not in row.response_summary
 
 
 def test_automatic_policy_and_retired_fields_are_validated_at_public_admission():

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import wraps
 from uuid import UUID, uuid4
@@ -16,7 +15,6 @@ from app.access.guard import select_access_scope
 from app.access.models import Project, User, Workspace
 from app.assets.models import Episode, Scene, Shot
 from app.config import clear_settings_cache, get_settings
-from app.director import agent_worker
 from app.director.agent_worker import execute_accepted_agent_turn
 from app.director.assistant_models import DirectorToolCall
 from app.director.context_assembler import ContextAssembler
@@ -40,7 +38,6 @@ from app.shared.db import get_session
 from app.shared.errors import AppError
 from app.shared.security import CSRF_HEADER, hash_password
 from cryptography.fernet import Fernet
-from langgraph.checkpoint.memory import MemorySaver
 from pg_support import (
     _alembic,
     _async_url,
@@ -297,14 +294,6 @@ async def http_agent(
 
         monkeypatch.setattr(LiteLLMGatewayClient, "__init__", inject_text_transport)
 
-        @asynccontextmanager
-        async def checkpoint(_settings, *, project_id):
-            assert project_id == project.id
-            yield MemorySaver()
-
-        # The Worker owns the checkpoint scope; the HTTP acceptance never opens it.
-        monkeypatch.setattr(agent_worker, "scoped_checkpointer", checkpoint)
-
         async def sessions() -> AsyncIterator[AsyncSession]:
             async with app_factory() as session:
                 yield session
@@ -365,10 +354,9 @@ async def _agent_scope(agent: HttpAgent, session: AsyncSession) -> tuple[User, P
 
 
 @pytest.fixture
-async def formal_checkpoint(http_agent: HttpAgent, monkeypatch: pytest.MonkeyPatch):
-    """Select the migrated PostgreSQL checkpointer for Formal READ probes."""
+async def formal_checkpoint(http_agent: HttpAgent):
+    """Verify the installed Workflow checkpoint schema for Formal probes."""
     assert http_agent.database.name.startswith("dramaforge_agent_http_")
-    monkeypatch.setattr(agent_worker, "scoped_checkpointer", checkpoint.scoped_checkpointer)
     await checkpoint.verify_checkpoint_store(get_settings())
     yield
 

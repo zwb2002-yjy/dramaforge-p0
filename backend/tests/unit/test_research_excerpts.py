@@ -29,7 +29,6 @@ from app.providers.registry import ModelRegistry
 from app.providers.text_model import CapabilityTextModel
 from app.shared.errors import AppError, ConflictError
 from app.storage.minio_store import InMemoryObjectStore
-from langgraph.checkpoint.memory import MemorySaver
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from tests.unit.test_director_agent_service import ScriptedModel
@@ -172,7 +171,7 @@ async def test_exact_preview_rejects_bad_scope_stale_grants_and_keeps_original_p
         model=prior_model,
     )
     previous = await driver.execute_queued(
-        prior_turn.turn_id, model=prior_model, checkpointer=MemorySaver(),
+        prior_turn.turn_id, model=prior_model,
     )
     assert previous.status == "completed"
     budget = strict_text_budget()
@@ -247,7 +246,7 @@ async def test_exact_preview_rejects_bad_scope_stale_grants_and_keeps_original_p
     )
     assert created and not counts and not generations
     completed = await driver.execute_queued(
-        confirmation.turn_id, model=binding, checkpointer=MemorySaver(),
+        confirmation.turn_id, model=binding,
     )
     assert completed.status == "completed", (completed.stop_reason, completed.model_usage)
     assert counts == generations and len(generations) == 1
@@ -279,6 +278,6 @@ async def test_exact_preview_rejects_bad_scope_stale_grants_and_keeps_original_p
     assert created and len(counts) == len(generations) == 1
     revoke_during_count = True
     stopped = await driver.execute_queued(
-        approved_again.turn_id, model=binding, checkpointer=MemorySaver(),
+        approved_again.turn_id, model=binding,
     )
     assert stopped.status == "stale" and len(counts) == 2 and len(generations) == 1

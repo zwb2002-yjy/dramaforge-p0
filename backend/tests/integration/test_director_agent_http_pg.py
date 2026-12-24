@@ -1,6 +1,6 @@
 """Authenticated HTTP acceptance -> Director worker -> explicit Proposal Apply on PG.
 
-Only the external text HTTP transport and checkpoint storage are synthetic.
+Only the external text HTTP transport is synthetic.
 Authentication, workspace selection, application-role RLS, durable acceptance,
 the Outbox fact, the worker adoption (epoch/lease fencing), resolver, adapter,
 Agent service, proposal creation and Apply remain the product implementations.
@@ -33,7 +33,7 @@ from app.director.proposal_bridge import ProposalBridge
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.models import DirectorRuntimeControl
-from app.director.runtime.versions import AGENT_V2
+from app.director.runtime.versions import AGENT_LOOP
 from app.director.turn_models import DirectorTurn
 from app.events.models import OutboxEvent
 from app.execution.models import NodeRun, ProviderOperation
@@ -284,7 +284,7 @@ async def test_authenticated_agent_proposal_and_explicit_apply_are_one_current_c
         assert queued is not None and queued.status == "queued"
         assert queued.agent_lease_token is None and queued.agent_control_epoch == 0
         bound = session.get(DirectorRuntimeControl, queued.runtime_execution_id)
-        assert bound is not None and bound.state_schema_version == AGENT_V2
+        assert bound is not None and bound.state_schema_version == AGENT_LOOP
         assert bound.lease_epoch == 0 and bound.checkpoint_ref is None
         message = session.get(DirectorMessage, UUID(acceptance["user_message_id"]))
         assert message is not None and message.turn_id == queued.id
@@ -335,8 +335,8 @@ async def test_authenticated_agent_proposal_and_explicit_apply_are_one_current_c
         assert claimed.agent_control_epoch == 0 and claimed.agent_lease_token is None
         control = session.get(DirectorRuntimeControl, claimed.runtime_execution_id)
         assert control is not None and control.lease_epoch == 1 and control.lease_owner is None
-        assert control.status == "completed" and control.checkpoint_ref is not None
-        assert control.checkpoint_ref["runtime_revision"] == claimed.runtime_revision
+        assert control.status == "completed" and control.checkpoint_ref is None
+        assert control.revision == claimed.runtime_revision
     turns_path = f"/api/v1/projects/{agent.project_id}/director/turns"
     listing = await agent.client.get(turns_path)
     assert listing.status_code == 200, listing.text
@@ -722,7 +722,7 @@ async def test_disconnected_acceptance_survives_restart_recovery_and_is_executed
         turn.status = "thinking"
         turn.transport_status = "created"
         control = session.get(DirectorRuntimeControl, turn.runtime_execution_id)
-        assert control is not None and control.state_schema_version == AGENT_V2
+        assert control is not None and control.state_schema_version == AGENT_LOOP
         control.lease_owner, control.lease_epoch = "crashed-worker", 1
         control.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
         session.commit()

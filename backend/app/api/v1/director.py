@@ -165,7 +165,10 @@ class DirectorTurnRead(BaseModel):
         intent_metadata = public_source_metadata(turn.intent_snapshot, paths=(("scope",),))
         model_metadata = public_source_metadata(turn.model_resolution)
         request = public_source_metadata(turn.request_summary)
-        response = public_source_metadata(turn.response_summary)
+        response = public_source_metadata({
+            key: value for key, value in turn.response_summary.items()
+            if key not in {"read_continuation", "automatic_resume_checkpoint"}
+        })
         output = public_source_metadata({
             key: value for key, value in turn.output_snapshot.items() if key != "proposal_citations"
         })

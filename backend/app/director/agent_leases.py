@@ -20,7 +20,7 @@ from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
 from app.director.runtime.control import DirectorRuntimeControlService, RuntimeLease, database_time
 from app.director.runtime.heartbeat import LeaseHeartbeat
-from app.director.runtime.versions import AGENT_V2, bound_state
+from app.director.runtime.versions import AGENT_V1, bound_state
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import TERMINAL_TURN_STATUSES
 from app.shared.errors import ConflictError, NotFoundError
@@ -94,8 +94,8 @@ async def recover_expired(
         return await release_agent_successor(session, turn) or changed
     if turn.status == "queued":
         return await fail_expired_agent_turn(session, project_id=project_id, turn=turn)
-    v2 = bound_state(turn) == AGENT_V2
-    if v2:
+    managed_lease = bound_state(turn) != AGENT_V1
+    if managed_lease:
         if not await DirectorRuntimeControlService(session).fail_if_expired(
             turn, respect_turn_deadline="execution_started_at" not in turn.response_summary,
         ):
@@ -108,7 +108,7 @@ async def recover_expired(
         "unknown_submission" if turn.transport_status == "unknown_submission" else "interrupted"
     )
     turn.last_error = "The Agent turn lost its worker lease; it is not resumed automatically."
-    if not v2:
+    if not managed_lease:
         release_agent_v1(turn)
     turn.revision += 1
     await release_agent_successor(session, turn)
@@ -126,7 +126,7 @@ async def fail_expired_agent_turn(
         or utc(turn.deadline) > await database_time(session)
     ):
         return False
-    if bound_state(turn) == AGENT_V2:
+    if bound_state(turn) != AGENT_V1:
         await DirectorRuntimeControlService(session).fail_if_expired(turn)
     else:
         release_agent_v1(turn)

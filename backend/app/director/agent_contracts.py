@@ -32,6 +32,7 @@ from app.director.research_discussion import (
     KnowledgeDiscussionRef,
     ResearchDiscussionRef,
 )
+from app.director.runtime.versions import AGENT_LOOP
 from app.director.submission_review import SubmissionCheck, submission_check
 from app.director.turn_models import DirectorTurn
 from app.director.usage_advisory import UsageAdvisory, usage_advisory
@@ -441,6 +442,7 @@ def can_resume_turn(turn: DirectorTurn) -> bool:
     receipt = turn.output_snapshot.get("halt_receipt")
     return (
         turn.status == "failed"
+        and turn.state_schema_version == AGENT_LOOP
         and turn.transport_status not in {"submission_started", "unknown_submission"}
         and isinstance(receipt, dict)
         and receipt.get("can_resume") is True
@@ -491,6 +493,8 @@ def turn_result(turn: DirectorTurn) -> AgentTurnResult:
     assert turn.thread_id is not None
     usage = _context_usage(turn.response_summary, turn.intent_snapshot)
     halt = turn.output_snapshot.get("halt_receipt")
+    if isinstance(halt, dict) and halt.get("can_resume") and not can_resume_turn(turn):
+        halt = {**halt, "can_resume": False}
     memory = turn.response_summary.get("memory_update")
     memory_status = memory.get("status") if isinstance(memory, dict) else None
     if turn.status != "completed" or memory_status not in {"updated", "invalid", "missing"}:

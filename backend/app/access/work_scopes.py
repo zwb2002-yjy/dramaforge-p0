@@ -262,7 +262,7 @@ async def list_recoverable_director_turn_scopes(
     cutoff = stale_before or now - timedelta(minutes=15)
 
     from app.director.runtime.models import DirectorRuntimeControl
-    from app.director.runtime.versions import AGENT_V2
+    from app.director.runtime.versions import AGENT_LOOP, AGENT_V2
     from app.director.turn_models import DirectorTurn
 
     rows = await session.execute(
@@ -289,7 +289,7 @@ async def list_recoverable_director_turn_scopes(
                 (
                     (DirectorTurn.turn_kind == "agent")
                     & (DirectorTurn.status == "thinking")
-                    & (DirectorTurn.state_schema_version == AGENT_V2)
+                    & DirectorTurn.state_schema_version.in_((AGENT_V2, AGENT_LOOP))
                     & or_(
                         DirectorRuntimeControl.lease_expires_at.is_(None),
                         DirectorRuntimeControl.lease_expires_at <= now,

@@ -1,18 +1,15 @@
-"""Checkpointed LangGraph Director loop with protected tool boundaries."""
+"""In-memory Director loop with guarded model and tool boundaries."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import sys
 from collections.abc import Awaitable, Callable
 from fractions import Fraction
 from hashlib import sha256
 from time import monotonic
-from typing import Any, Literal, TypedDict, TypeVar, cast
+from typing import Any, Literal, TypedDict, TypeVar
 
-from langchain_core.runnables import RunnableConfig
-from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.contracts.agent import (
@@ -23,7 +20,7 @@ from app.contracts.agent import (
     AgentToolCall,
     parse_director_reply,
 )
-from app.director.agent_audit import displayable_skill_conflict, fingerprint
+from app.director.agent_audit import displayable_skill_conflict
 from app.director.agent_budget import (
     DEFAULT_CONTEXT_BYTES,
     DEFAULT_TOKENS_PER_BYTE,
@@ -42,8 +39,6 @@ from app.director.creative_capabilities.agent_skills import (
     SKILL_OUTPUT_CONFLICT,
     SkillConflictEvidence,
 )
-from app.director.runtime.checkpoint_refs import CheckpointRef, reference_from_snapshot
-from app.director.runtime.versions import AGENT_V2
 from app.director.stream_emitter import TurnStreamEmitter
 
 NO_PROGRESS_SECONDS = 180
@@ -58,6 +53,8 @@ HALT_GUIDANCE = {
     "model_output_truncated": "模型输出达到长度上限。可以缩小本轮请求后继续。",
     "context_limit": "模型窗口已满。可以缩小本轮请求后继续。",
     "context_stale": "请先核对资料版本和本次用途许可，再重新发起。",
+    "read_continuation_unavailable": "无法核对上轮查阅结果，可以发起新的讨论。",
+    "agent_engine_retired": "该轮仍绑定旧版导演引擎，可以重新发起讨论。",
     "request_evidence_unavailable": "无法完整核对原请求。本轮未自动重发，请先检查原轮次。",
     "rate_limited": "模型连接暂时受到限流。可以稍后继续。",
     "unknown_submission": "本次请求的提交结果待核对。请先检查提交回执。",
@@ -167,7 +164,6 @@ class DirectorAgentHarness:
     def __init__(
         self,
         *,
-        checkpointer: Any,
         limits: AgentLimits,
         model: Callable[[list[AgentMessage], int], Awaitable[AgentModelResponse]],
         tool: Callable[[AgentToolCall, int], Awaitable[dict[str, Any]]],
@@ -201,29 +197,10 @@ class DirectorAgentHarness:
         self._deadline = 0.0
         self._last_progress = 0.0
         self.last_context: AgentContext | None = None
-        graph = StateGraph(AgentState)
-        graph.add_node("model", self._model_step)
-        graph.add_node("tools", self._tool_step)
-        graph.add_edge(START, "model")
-        graph.add_conditional_edges(
-            "model",
-            lambda state: (
-                "done" if state["stop_reason"] else "tools" if state["pending"] else "model"
-            ),
-            {"done": END, "tools": "tools", "model": "model"},
-        )
-        graph.add_conditional_edges(
-            "tools",
-            lambda state: "done" if state["stop_reason"] else "model",
-            {"done": END, "model": "model"},
-        )
-        self._graph = graph.compile(checkpointer=checkpointer)
-
     async def run(
         self,
         *,
         messages: list[AgentMessage],
-        checkpoint_key: str,
         remaining_seconds: float | None = None,
         carried_user_groups: int = 0,
     ) -> AgentState:
@@ -248,29 +225,18 @@ class DirectorAgentHarness:
         self._deadline = self._clock() + (
             self._limits.deadline_seconds if remaining_seconds is None else remaining_seconds
         )
-        return await self._invoke(initial, checkpoint_key)
+        return await self._advance(initial)
 
-    async def _invoke(self, initial: AgentState, checkpoint_key: str) -> AgentState:
-        config: RunnableConfig = {
-            "configurable": {"thread_id": checkpoint_key},
-            "recursion_limit": sys.maxsize,
-        }
+    async def _advance(self, state: AgentState) -> AgentState:
         self._last_progress = self._clock()
-        return cast(AgentState, await self._graph.ainvoke(initial, config, durability="sync"))
+        while not state["stop_reason"]:
+            state = await self._model_step(state)
+            if state["pending"] and not state["stop_reason"]:
+                state = await self._tool_step(state)
+        return state
 
-    async def halted_state(self, ref: CheckpointRef) -> AgentState:
-        snapshot = await self._graph.aget_state(ref.config())
-        if (
-            ref.state_schema_version != AGENT_V2 or snapshot.next
-            or fingerprint(snapshot.values) != ref.state_hash
-            or not snapshot.values.get("halt_receipt")
-        ):
-            raise AgentHalt("resume_checkpoint_unavailable")
-        return cast(AgentState, snapshot.values)
-
-    async def continue_exploration(self, ref: CheckpointRef) -> AgentState:
-        state = await self.halted_state(ref)
-        checkpoint_note = AgentMessage(
+    async def continue_exploration(self, state: AgentState) -> AgentState:
+        note = AgentMessage(
             role="system",
             content=(
                 "Continue from the completed tool results in this exploration. "
@@ -280,7 +246,7 @@ class DirectorAgentHarness:
         )
         resume: AgentState = {
             **state,
-            "messages": [checkpoint_note.model_dump(mode="json"), *state["messages"]],
+            "messages": [note.model_dump(mode="json"), *state["messages"]],
             "answer": "",
             "halt_receipt": None,
             "stop_reason": "",
@@ -290,14 +256,7 @@ class DirectorAgentHarness:
             "citation_chunk_ids": [],
             "question_options": [],
         }
-        return await self._invoke(resume, ref.thread_id)
-
-    async def committed_candidate(self, *, checkpoint_key: str, epoch: int) -> CheckpointRef:
-        snapshot = await self._graph.aget_state({"configurable": {"thread_id": checkpoint_key}})
-        return reference_from_snapshot(
-            config=snapshot.config, values=snapshot.values, state=AGENT_V2, epoch=epoch,
-            revision=int((snapshot.metadata or {})["step"]) + 1,
-        )
+        return await self._advance(resume)
 
     def _time_left(self) -> tuple[float, str]:
         progress_deadline = self._last_progress + NO_PROGRESS_SECONDS
@@ -332,7 +291,7 @@ class DirectorAgentHarness:
             self._last_progress = self._clock()
         return latest
 
-    async def _model_step(self, state: AgentState) -> dict[str, Any]:
+    async def _model_step(self, state: AgentState) -> AgentState:
         count = state["model_calls"]
         sequence = state.get("interjection_sequence", 0)
         carried_user_groups = state.get("carried_user_groups", 0)
@@ -400,6 +359,7 @@ class DirectorAgentHarness:
                 sequence = await self._intersperse(messages, sequence, closing=True)
             redirected = sequence != before_closing
             return {
+                **state,
                 "messages": messages,
                 "model_calls": count,
                 "interjection_sequence": sequence,
@@ -419,6 +379,7 @@ class DirectorAgentHarness:
             }
         except (AgentHalt, AgentContextInvalid, AgentContextOverflow) as exc:
             return {
+                **state,
                 "messages": messages,
                 "stop_reason": exc.reason,
                 "interjection_sequence": sequence,
@@ -483,7 +444,7 @@ class DirectorAgentHarness:
             await self._bounded(self._guard)
         return results
 
-    async def _tool_step(self, state: AgentState) -> dict[str, Any]:
+    async def _tool_step(self, state: AgentState) -> AgentState:
         messages = list(state["messages"])
         repeated = dict(state["repeated"])
         finished = dict(state["finished"])
@@ -596,7 +557,17 @@ class DirectorAgentHarness:
                     finished=finished, not_executed=len(unresolved) - not_completed,
                     not_completed=not_completed,
                 ).model_dump(mode="json")
+        if skill_options:
+            state = {
+                **state,
+                "question_options": skill_options,
+                "memory_update": None,
+                "memory_status": "missing",
+                "memory_model_step": 0,
+                "citation_chunk_ids": [],
+            }
         return {
+            **state,
             "messages": messages,
             "tool_calls": count,
             "pending": [],
@@ -605,11 +576,4 @@ class DirectorAgentHarness:
             "stop_reason": reason,
             "halt_receipt": receipt,
             "answer": answer,
-            **({
-                "question_options": skill_options,
-                "memory_update": None,
-                "memory_status": "missing",
-                "memory_model_step": 0,
-                "citation_chunk_ids": [],
-            } if skill_options else {}),
         }

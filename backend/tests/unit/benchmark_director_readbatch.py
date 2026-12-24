@@ -10,7 +10,6 @@ from app.contracts.agent import AgentMessage
 from app.director.agent_harness import AgentLimits, DirectorAgentHarness
 from app.director.agent_tools import ToolRegistry
 from app.director.context_metrics import measure_context
-from langgraph.checkpoint.memory import MemorySaver
 from tests.unit.test_director_readbatch import READS, Chat
 
 SAMPLES = 30
@@ -87,14 +86,13 @@ async def _sample(case, tools):
         pass
 
     harness = DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=guard,
+        limits=AgentLimits(), model=model, tool=tool, guard=guard,
         stream=progress, tools=tools, read_only_tools=frozenset(READS),
         parallel_reads=frozenset(READS) if enabled else frozenset(),
     )
     start = perf_counter()
     state = await harness.run(
         messages=[AgentMessage(role="user", content="核对项目、素材与场次。")],
-        checkpoint_key="synthetic",
     )
     elapsed_ms = (perf_counter() - start) * 1000
     usage = [measure_context(
@@ -157,7 +155,7 @@ async def test_paired_synthetic_read_batch():
     report = {case: _summary(samples) for case, samples in rows.items()}
     baseline = report["serial"]["tools_ms"]["p95"]
     print(json.dumps({
-        "scenario": "synthetic chat and preflight, three fixed-delay reads, memory checkpoints",
+        "scenario": "synthetic chat and preflight, three fixed-delay reads, in-memory Agent loop",
         "upstream_calls_per_reply": {"serial": 3, "parallel": 3, "one_per_pass": 1},
         "warmup_per_case": WARMUP, "read_ms": READ_SECONDS * 1000, "max_concurrency": 3,
         "queue_ms": None, "reported_input_tokens": None,

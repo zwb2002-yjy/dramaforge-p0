@@ -1,6 +1,9 @@
 # ADR 0007：导演持久编排采用 Python LangGraph
 
-**状态：Accepted；唯一持久编排引擎，仅使用 LangGraph**
+**状态：部分替代。LangGraph 继续负责固定 Workflow，普通 Agent 已切换到显式 Python 循环。**
+
+普通 Agent 用已有轮次、调用、工具和插话回执支持核对与只读续跑，一轮只有一个执行所有者。
+用户选择更换引擎后按依赖逐批切换。旧 Agent 图身份保留用于审计及收口，固定 Workflow 的三类等待另行验收。
 **日期：2026-09-10**
 **当前实现权威：[DIRECTOR_RUNTIME.md](../DIRECTOR_RUNTIME.md)**
 

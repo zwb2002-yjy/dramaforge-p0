@@ -47,9 +47,9 @@ from app.director.master_runs import (
     pending_film_basis_matches,
 )
 from app.director.personal_skill import PERSONAL_SKILL_VERSION
-from app.director.runtime.checkpoint_refs import read_reference
+from app.director.read_continuation import READ_CONTINUATION
 from app.director.runtime.control import DirectorRuntimeControlService
-from app.director.runtime.versions import AGENT_V2, engine_version
+from app.director.runtime.versions import AGENT_LOOP, engine_version
 from app.director.task_root import bind_task_root
 from app.director.text_transport import ResolvedAgentTextModel
 from app.director.turn_models import DirectorTurn
@@ -312,14 +312,26 @@ class AgentAdmission:
                             "个人创作技能已变更，请发起新的对话请求。",
                             details={"code": "DIRECTOR_CHECKPOINT_PERSONAL_SKILL_CHANGED"},
                         )
-                    control = await DirectorRuntimeControlService(session).for_turn(retry_source)
-                    ref = read_reference(control)
-                    if ref is None:
+                    position = retry_source.response_summary.get(READ_CONTINUATION)
+                    receipt_hash = (
+                        position.get("receipt_hash") if isinstance(position, dict) else None
+                    )
+                    if not isinstance(receipt_hash, str):
                         raise ConflictError(
-                            "Director continuation checkpoint is unavailable",
-                            details={"code": "DIRECTOR_CHECKPOINT_UNAVAILABLE"},
+                            "无法核对上轮查阅结果。",
+                            details={"code": "DIRECTOR_READ_CONTINUATION_UNAVAILABLE"},
                         )
-                    snapshot["resume_checkpoint"] = ref.model_dump(mode="json")
+                    prior_grants = retry_source.intent_snapshot.get("tools")
+                    current_grants = snapshot.get("tools")
+                    if not isinstance(prior_grants, list) or not isinstance(current_grants, list):
+                        raise ConflictError(
+                            "无法核对上轮工具范围。",
+                            details={"code": "DIRECTOR_READ_CONTINUATION_UNAVAILABLE"},
+                        )
+                    snapshot["tools"] = [
+                        grant for grant in current_grants if grant in prior_grants
+                    ]
+                    snapshot[READ_CONTINUATION] = receipt_hash
             limits = request.limits.model_dump()
             limits["context_bytes"] = planned_context_bytes(
                 request.limits.context_bytes, frozen_input_limit(snapshot),
@@ -425,8 +437,8 @@ class AgentAdmission:
                 await DirectorRuntimeControlService(session).bind(
                     project_id=self._sessions.project_id,
                     turn_id=turn.id,
-                    engine_version=engine_version(AGENT_V2),
-                    state_schema_version=AGENT_V2,
+                    engine_version=engine_version(AGENT_LOOP),
+                    state_schema_version=AGENT_LOOP,
                 )
             message = DirectorMessage(
                 thread_id=thread_id,
@@ -597,8 +609,8 @@ class AgentAdmission:
         await DirectorRuntimeControlService(session).bind(
             project_id=self._sessions.project_id,
             turn_id=turn.id,
-            engine_version=engine_version(AGENT_V2),
-            state_schema_version=AGENT_V2,
+            engine_version=engine_version(AGENT_LOOP),
+            state_schema_version=AGENT_LOOP,
         )
         return model
 

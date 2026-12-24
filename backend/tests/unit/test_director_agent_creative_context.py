@@ -33,7 +33,6 @@ from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
 from app.shared.errors import NotFoundError, ValidationAppError
-from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy import func, select
 from tests.unit.test_director_agent_service import AgentWorld, ScriptedModel
 from tests.unit.test_director_agent_service import agent_world as agent_world
@@ -354,7 +353,7 @@ async def test_service_freezes_real_adopted_context_and_rechecks_it_without_read
     )
     assert created
     result = await world.service.execute_queued(
-        acceptance.turn_id, model=model, checkpointer=MemorySaver()
+        acceptance.turn_id, model=model
     )
     assert len(model.calls) == result.model_calls == 1
     assert result.tool_calls == 0
@@ -496,7 +495,7 @@ async def test_saved_creative_instructions_cannot_grant_forbidden_tool_permissio
     )
     assert created
     result = await world.service.execute_queued(
-        acceptance.turn_id, model=model, checkpointer=MemorySaver()
+        acceptance.turn_id, model=model
     )
     assert result.status == "completed" and result.model_calls == 2 and result.tool_calls == 1
     assert result.proposal_ids == []

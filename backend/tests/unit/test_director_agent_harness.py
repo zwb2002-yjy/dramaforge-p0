@@ -17,7 +17,6 @@ from app.contracts.agent import (
     stored_question,
 )
 from app.director.agent_harness import AgentHalt, AgentLimits, DirectorAgentHarness
-from langgraph.checkpoint.memory import MemorySaver
 
 
 def _call(name: str, call_id: str, **arguments: Any) -> AgentToolCall:
@@ -115,11 +114,11 @@ async def test_independent_reads_overlap_and_messages_keep_requested_order() -> 
         return {"call_id": call.call_id, "ok": True, "data": {}}
 
     harness = DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+        limits=AgentLimits(), model=model, tool=tool, guard=_allow,
         parallel_reads=frozenset(call.name for call in calls), stream=Stream(),
     )
     async with asyncio.timeout(3):
-        state = await harness.run(messages=_inputs(), checkpoint_key="parallel-read-order")
+        state = await harness.run(messages=_inputs())
     assert state["stop_reason"] == "completed"
     assert progress == [1, 2, 3, -1, -2, -3, 4, -4]
     assert [m.tool_call_id for m in model.inputs[1] if m.role == "tool"] == [
@@ -152,9 +151,9 @@ async def test_ineligible_message_keeps_even_leading_reads_serial(name, earlier,
         return {"call_id": call.call_id, "ok": True, "data": {}}
 
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+        limits=AgentLimits(), model=model, tool=tool, guard=_allow,
         parallel_reads=frozenset(call.name for call in calls),
-    ).run(messages=_inputs(), checkpoint_key="mixed-batch")
+    ).run(messages=_inputs())
     assert state["stop_reason"] == "completed"
     assert events == [1, -1, 2, -2, 3, -3, 4, -4]
 
@@ -189,10 +188,10 @@ async def test_parallel_halt_withholds_batch_and_accounts_for_tail(failure, reas
         return {"ok": True, "data": {"text": "withheld-content"}}
 
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(deadline_seconds=1), model=model,
+        limits=AgentLimits(deadline_seconds=1), model=model,
         tool=tool, guard=guard, parallel_reads=frozenset(call.name for call in calls),
         clock=lambda: clock,
-    ).run(messages=_inputs(), checkpoint_key="halted-batch")
+    ).run(messages=_inputs())
     assert state["stop_reason"] == reason and len(model.inputs) == 1
     assert started == {1, 2, 3} and state["tool_calls"] == 3
     assert "withheld-content" not in json.dumps(state["messages"])
@@ -225,11 +224,11 @@ async def test_worker_cancellation_drains_parallel_reads_without_starting_tail()
             closed.add(step)
 
     harness = DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+        limits=AgentLimits(), model=model, tool=tool, guard=_allow,
         parallel_reads=frozenset(call.name for call in calls),
     )
     async with asyncio.timeout(3), asyncio.TaskGroup() as group:
-        worker = group.create_task(harness.run(messages=_inputs(), checkpoint_key="cancel"))
+        worker = group.create_task(harness.run(messages=_inputs()))
         await ready.wait()
         worker.cancel()
     assert worker.cancelled() and started == closed == {1, 2, 3}
@@ -276,9 +275,9 @@ async def test_closing_question_keeps_tappable_choices_and_a_tool_call_defers_it
         return {"call_id": call.call_id, "ok": True, "data": {"name": "Old bridge"}}
 
     harness = DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+        limits=AgentLimits(), model=model, tool=tool, guard=_allow,
     )
-    state = await harness.run(messages=_inputs(), checkpoint_key="tappable-question")
+    state = await harness.run(messages=_inputs())
     assert state["stop_reason"] == "completed"
     assert state["answer"] == "结尾想要哪种处理？"
     # Only the closing answer is saved, so a choice the turn moved past is never offered.
@@ -303,13 +302,13 @@ def test_a_stored_question_is_read_back_or_left_as_plain_text():
     assert stored_question({"options": ["留下悬念"], "id": "q1"}) is None
 
 
-async def test_long_answer_fits_the_output_bytes_and_survives_checkpoint():
+async def test_long_answer_fits_the_output_bytes_in_completed_state():
     answer = "灯" * 40_000
     model = FakeModel([AgentModelResponse(text=answer)])
     harness = DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=_allow, guard=_allow,
+        limits=AgentLimits(), model=model, tool=_allow, guard=_allow,
     )
-    state = await harness.run(messages=_inputs(), checkpoint_key="long-public-answer")
+    state = await harness.run(messages=_inputs())
     assert state["stop_reason"] == "completed"
     assert state["answer"] == answer
     assert AgentMessage.model_validate(state["messages"][-1]).content == answer
@@ -329,9 +328,9 @@ async def test_reply_memory_uses_the_same_final_or_proposal_model_response(propo
         return {"call_id": call.call_id, "ok": True, "data": {"proposal_ids": ["pending"]}}
 
     harness = DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+        limits=AgentLimits(), model=model, tool=tool, guard=_allow,
     )
-    state = await harness.run(messages=_inputs(), checkpoint_key="memory-envelope")
+    state = await harness.run(messages=_inputs())
     assert state["stop_reason"] == "completed" and len(model.inputs) == 1
     assert state["memory_update"] == memory and state["memory_model_step"] == 1
     assert "memory_update" not in state["answer"]
@@ -344,10 +343,9 @@ async def test_reply_memory_uses_the_same_final_or_proposal_model_response(propo
         ["assets_list", "project_get", "asset_get"],
     ],
 )
-async def test_model_chooses_different_tool_sequences_and_checkpoint_retains_pairs(
+async def test_model_chooses_different_tool_sequences_and_loop_retains_pairs(
     sequence,
 ) -> None:
-    saver = MemorySaver()
     model = FakeModel(
         [
             *[
@@ -359,23 +357,18 @@ async def test_model_chooses_different_tool_sequences_and_checkpoint_retains_pai
     )
     tools = FakeTools()
     harness = DirectorAgentHarness(
-        checkpointer=saver, limits=AgentLimits(), model=model, tool=tools, guard=_allow
+        limits=AgentLimits(), model=model, tool=tools, guard=_allow
     )
-    state = await harness.run(messages=_inputs(), checkpoint_key="sequence")
+    state = await harness.run(messages=_inputs())
     assert [call.name for call in tools.calls] == sequence
     assert state["stop_reason"] == "completed"
     assert state["model_calls"] == len(sequence) + 1
     assert state["tool_calls"] == len(sequence)
     assert state["answer"] == "已读取，可以继续规划。"
     _paired(state["messages"])
-    saved = await saver.aget_tuple({"configurable": {"thread_id": "sequence"}})
-    assert saved is not None
-    assert saved.checkpoint["channel_values"]["messages"] == state["messages"]
-    assert saved.checkpoint["channel_values"]["stop_reason"] == "completed"
 
 
-async def test_context_projection_drops_history_but_checkpoint_keeps_full_audit() -> None:
-    saver = MemorySaver()
+async def test_context_projection_drops_history_but_loop_keeps_original_messages() -> None:
     model = FakeModel([AgentModelResponse(text="已保留当前约束。", stop_reason="stop")])
     executor = FakeTools()
     system = [
@@ -409,14 +402,13 @@ async def test_context_projection_drops_history_but_checkpoint_keeps_full_audit(
     original = [*system, *history, current]
     original_json = [message.model_dump(mode="json") for message in original]
     harness = DirectorAgentHarness(
-        checkpointer=saver,
         limits=AgentLimits(context_bytes=8192),
         model=model,
         tool=executor,
         guard=_allow,
         tools=definitions,
     )
-    state = await harness.run(messages=original, checkpoint_key="history-projection")
+    state = await harness.run(messages=original)
     assert state["stop_reason"] == "completed" and len(model.inputs) == 1
     assert executor.calls == []
     sent = model.inputs[0]
@@ -432,9 +424,6 @@ async def test_context_projection_drops_history_but_checkpoint_keeps_full_audit(
     assert list(projection.tools) == definitions
     assert json.loads(projection.request_json)["tools"] == definitions
     assert state["messages"][: len(original_json)] == original_json
-    saved = await saver.aget_tuple({"configurable": {"thread_id": "history-projection"}})
-    assert saved is not None
-    assert saved.checkpoint["channel_values"]["messages"][: len(original_json)] == original_json
     assert [message.model_dump(mode="json") for message in original] == original_json
 
 
@@ -463,8 +452,8 @@ async def test_model_observes_recoverable_tool_error_and_corrects_arguments() ->
         return {"call_id": call.call_id, "ok": True, "data": {"items": []}}
 
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow
-    ).run(messages=_inputs(), checkpoint_key="correction")
+        limits=AgentLimits(), model=model, tool=tool, guard=_allow
+    ).run(messages=_inputs())
     assert executed == ["bad", "fixed"]
     assert json.loads(model.inputs[1][-1].content)["error"]["code"] == "ToolInputInvalid"
     assert state["stop_reason"] == "completed"
@@ -486,8 +475,8 @@ async def test_tool_only_model_message_executes_each_call_then_returns_to_model(
     )
     tools = FakeTools()
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tools, guard=_allow
-    ).run(messages=_inputs(), checkpoint_key="batch")
+        limits=AgentLimits(), model=model, tool=tools, guard=_allow
+    ).run(messages=_inputs())
     assert state["model_calls"] == 2
     assert state["tool_calls"] == 2
     assert [message.role for message in model.inputs[1][-3:]] == ["assistant", "tool", "tool"]
@@ -495,7 +484,7 @@ async def test_tool_only_model_message_executes_each_call_then_returns_to_model(
     _paired(state["messages"])
 
 
-async def test_natural_completion_beyond_previous_model_tool_and_graph_caps() -> None:
+async def test_natural_completion_beyond_previous_model_and_tool_caps() -> None:
     model = FakeModel([
         *[AgentModelResponse(tool_calls=[_call("project_get", f"read-{step}")])
           for step in range(15)],
@@ -503,9 +492,9 @@ async def test_natural_completion_beyond_previous_model_tool_and_graph_caps() ->
     ])
     tools = FakeTools(changing_versions=True)
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tools, guard=_allow,
+        limits=AgentLimits(), model=model, tool=tools, guard=_allow,
         read_only_tools=frozenset({"project_get"}),
-    ).run(messages=_inputs(), checkpoint_key="long-discussion")
+    ).run(messages=_inputs())
     assert state["stop_reason"] == "completed"
     assert len(model.inputs) == state["model_calls"] == 16
     assert len(tools.calls) == state["tool_calls"] == 15
@@ -524,9 +513,9 @@ async def test_identical_call_and_result_stops_at_the_granted_tool_threshold(
     )
     tools = FakeTools()
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tools, guard=_allow,
+        limits=AgentLimits(), model=model, tool=tools, guard=_allow,
         read_only_tools=frozenset({"shot_get"}) if read_only else frozenset(),
-    ).run(messages=_inputs(), checkpoint_key="repeated")
+    ).run(messages=_inputs())
     assert state["stop_reason"] == "repeated_tool_call"
     assert len(model.inputs) == len(tools.calls) == repetitions
     assert state["halt_receipt"]["tool_step"] == repetitions
@@ -545,8 +534,8 @@ async def test_updated_observed_version_is_not_mistaken_for_no_progress() -> Non
     )
     tools = FakeTools(changing_versions=True)
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tools, guard=_allow
-    ).run(messages=_inputs(), checkpoint_key="versions")
+        limits=AgentLimits(), model=model, tool=tools, guard=_allow
+    ).run(messages=_inputs())
     assert state["stop_reason"] == "completed"
     assert len(tools.calls) == 4
     _paired(state["messages"])
@@ -556,12 +545,11 @@ async def test_oversized_initial_context_is_rejected_without_model_or_tool_call(
     model = FakeModel([])
     tools = FakeTools()
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(),
         limits=AgentLimits(context_bytes=4096),
         model=model,
         tool=tools,
         guard=_allow,
-    ).run(messages=_inputs("中" * 1400), checkpoint_key="large-input")
+    ).run(messages=_inputs("中" * 1400))
     assert state["stop_reason"] == "context_limit"
     assert model.inputs == []
     assert tools.calls == []
@@ -572,12 +560,11 @@ async def test_tool_result_context_overflow_preserves_pairs_and_blocks_next_mode
     model = FakeModel([AgentModelResponse(tool_calls=[_call("project_get", "large-result")])])
     tools = FakeTools(payload="中" * 1400)
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(),
         limits=AgentLimits(context_bytes=4096),
         model=model,
         tool=tools,
         guard=_allow,
-    ).run(messages=_inputs(), checkpoint_key="large-result")
+    ).run(messages=_inputs())
     assert state["stop_reason"] == "context_limit"
     assert len(model.inputs) == len(tools.calls) == 1
     assert "中" * 1400 in state["messages"][-1]["content"]
@@ -593,8 +580,8 @@ async def test_guard_rejection_before_execution_has_zero_calls(reason) -> None:
         raise AgentHalt(reason)
 
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tools, guard=guard
-    ).run(messages=_inputs(), checkpoint_key=f"guard-{reason}")
+        limits=AgentLimits(), model=model, tool=tools, guard=guard
+    ).run(messages=_inputs())
     assert state["stop_reason"] == reason
     assert state["model_calls"] == state["tool_calls"] == 0
     assert model.inputs == tools.calls == []
@@ -609,8 +596,8 @@ async def test_stop_after_model_returns_records_actual_call_without_executing_to
             raise AgentHalt("user_stopped")
 
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tools, guard=guard
-    ).run(messages=_inputs(), checkpoint_key="stop-after-model")
+        limits=AgentLimits(), model=model, tool=tools, guard=guard
+    ).run(messages=_inputs())
     assert state["stop_reason"] == "user_stopped"
     assert len(model.inputs) == state["model_calls"] == 1
     assert state["tool_calls"] == 0
@@ -633,8 +620,8 @@ async def test_stop_between_tools_prevents_next_execution_and_accounts_for_pendi
             raise AgentHalt("user_stopped")
 
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tools, guard=guard
-    ).run(messages=_inputs(), checkpoint_key="stop-between-tools")
+        limits=AgentLimits(), model=model, tool=tools, guard=guard
+    ).run(messages=_inputs())
     assert state["stop_reason"] == "user_stopped"
     assert [call.call_id for call in tools.calls] == ["first"]
     assert len(model.inputs) == 1
@@ -662,8 +649,8 @@ async def test_pending_proposal_stops_batch_without_extra_tool_or_model_submissi
         return {"call_id": call.call_id, "ok": True, "data": data}
 
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow
-    ).run(messages=_inputs(), checkpoint_key="proposal-gate")
+        limits=AgentLimits(), model=model, tool=tool, guard=_allow
+    ).run(messages=_inputs())
     assert executed == ["read", "propose"]
     assert len(model.inputs) == 1
     assert state["tool_calls"] == 2
@@ -696,8 +683,8 @@ async def test_failed_or_empty_proposal_result_does_not_claim_a_pending_proposal
         return {"call_id": call.call_id, **result}
 
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow
-    ).run(messages=_inputs(), checkpoint_key="no-proposal")
+        limits=AgentLimits(), model=model, tool=tool, guard=_allow
+    ).run(messages=_inputs())
     assert len(model.inputs) == 2
     assert state["answer"] == "未创建提案，请调整内容。"
     _paired(state["messages"])
@@ -715,8 +702,8 @@ async def test_repeated_call_limit_closes_batch_without_extra_execution() -> Non
     )
     tools = FakeTools()
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tools, guard=_allow
-    ).run(messages=_inputs(), checkpoint_key="batch-repeat")
+        limits=AgentLimits(), model=model, tool=tools, guard=_allow
+    ).run(messages=_inputs())
     assert state["stop_reason"] == "repeated_tool_call"
     assert len(tools.calls) == 3
     assert len(model.inputs) == 1
@@ -732,8 +719,8 @@ async def test_model_submission_halt_counts_attempt_and_never_retries() -> None:
         raise AgentHalt("unknown_submission")
 
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tools, guard=_allow
-    ).run(messages=_inputs(), checkpoint_key="unknown-submission")
+        limits=AgentLimits(), model=model, tool=tools, guard=_allow
+    ).run(messages=_inputs())
     assert attempted == [1]
     assert state["model_calls"] == 1
     assert state["stop_reason"] == "unknown_submission"
@@ -777,8 +764,8 @@ async def test_terminal_tool_result_is_preserved_before_stopping_remaining_calls
         }
 
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow
-    ).run(messages=_inputs(), checkpoint_key="stale-result")
+        limits=AgentLimits(), model=model, tool=tool, guard=_allow
+    ).run(messages=_inputs())
     assert executed == ["stale"]
     assert len(model.inputs) == 1
     assert state["stop_reason"] == stop_reason
@@ -822,8 +809,8 @@ async def test_nonfinal_or_mismatched_model_stop_never_executes_tools_or_complet
     )
     tools = FakeTools()
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tools, guard=_allow
-    ).run(messages=_inputs(), checkpoint_key="model-stop")
+        limits=AgentLimits(), model=model, tool=tools, guard=_allow
+    ).run(messages=_inputs())
     assert state["stop_reason"] == expected
     assert state["stop_reason"] != "completed"
     assert state["model_calls"] == len(model.inputs) == 1
@@ -850,9 +837,9 @@ async def test_one_read_failure_is_passed_to_model_and_does_not_stop_later_calls
         return {"ok": True, "data": {"state": "available"}}
 
     state = await DirectorAgentHarness(
-        checkpointer=MemorySaver(), limits=AgentLimits(), model=model, tool=tool, guard=_allow,
+        limits=AgentLimits(), model=model, tool=tool, guard=_allow,
         read_only_tools=frozenset({"shot_get", "project_get"}),
-    ).run(messages=_inputs(), checkpoint_key="limited-read-failure")
+    ).run(messages=_inputs())
 
     tool_results = [
         json.loads(message.content) for message in model.inputs[1] if message.role == "tool"

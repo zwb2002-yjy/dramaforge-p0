@@ -121,9 +121,8 @@ async def consume_interjections(
 ) -> tuple[int, list[AgentMessage]]:
     """Consume the next FIFO prefix under the same turn lock used by enqueue.
 
-    The graph checkpoint's sequence is the acknowledgement. A crash after the
-    database transaction may leave consumption recorded ahead of the checkpoint.
-    A worker rebuilt from that checkpoint receives those commands again.
+    The live loop advances its local sequence after the transaction. A halted
+    read discussion can recall consumed messages from their durable identities.
     """
     rows = await _rows(session, turn, after=after)
     now = datetime.now(UTC)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy import case, func, select
@@ -153,13 +153,12 @@ class DirectorAgentService:
         self,
         turn_id: UUID,
         *,
-        checkpointer: Any,
         model: ResolvedAgentTextModel | None = None,
         settings: Settings | None = None,
         stream: TurnStreamEmitter | None = None,
     ) -> AgentTurnResult:
         return await self._lifecycle.execute_queued(
-            turn_id, checkpointer=checkpointer, model=model, settings=settings, stream=stream,
+            turn_id, model=model, settings=settings, stream=stream,
         )
 
     async def interject(

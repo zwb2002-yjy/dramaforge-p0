@@ -35,7 +35,6 @@ from app.director.proposal_models import DirectorProposalItem
 from app.director.research_discussion import ResearchDiscussionRef
 from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
-from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy import func, select
 from tests.fixtures.director_master_runs import seed_confirmed_film_plan
 from tests.unit.test_director_agent_service import (
@@ -211,7 +210,7 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
             ), model=model)
             seen_before = len(upstream.inputs)
             result = await world.service.execute_queued(
-                accepted.turn_id, model=model, stream=GoldenStream(), checkpointer=MemorySaver(),
+                accepted.turn_id, model=model, stream=GoldenStream(),
             )
             assert result.status == ("failed" if accepted_ordinal == 20 else "completed"), (
                 accepted_ordinal, result.stop_reason, result.model_calls, result.tool_calls,

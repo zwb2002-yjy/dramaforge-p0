@@ -23,7 +23,6 @@ from app.director.turn_models import DirectorTurn
 from app.events.sse import DIRECTOR_TURN_EVENT, SseEnvelope
 from app.shared.db import get_session
 from app.shared.security import CSRF_COOKIE, CSRF_HEADER
-from langgraph.checkpoint.memory import MemorySaver
 from tests.unit.test_director_agent_service import (
     ScriptedModel,
     _memory_reply,
@@ -131,7 +130,7 @@ async def test_live_model_text_requires_unrestricted_inputs(agent_world, monkeyp
         service.workspace_id, service.project_id, service.actor_id, accepted.turn_id,
     ))
     result = await service.execute_queued(
-        accepted.turn_id, model=model, checkpointer=MemorySaver(), stream=stream,
+        accepted.turn_id, model=model, stream=stream,
     )
     await stream.notify_changed()
     assert len(model.calls) == 1

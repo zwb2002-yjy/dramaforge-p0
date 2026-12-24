@@ -13,7 +13,7 @@ from app.director.agent_leases import recover_expired
 from app.director.agent_queue import ACCEPTED_EVENT_TOPIC
 from app.director.assistant_models import DirectorMessage
 from app.director.runtime.models import DirectorRuntimeControl
-from app.director.runtime.versions import AGENT_V1, AGENT_V2, engine_version
+from app.director.runtime.versions import AGENT_LOOP, AGENT_V1, AGENT_V2, engine_version
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog, OutboxEvent
 from app.shared.errors import ConflictError, ValidationAppError
@@ -186,7 +186,7 @@ async def test_supplement_waits_for_prior_turn_and_reads_fresh_project_intent(
         )) == 2
 
 
-@pytest.mark.parametrize("state_schema", [AGENT_V1, AGENT_V2])
+@pytest.mark.parametrize("state_schema", [AGENT_V1, AGENT_V2, AGENT_LOOP])
 async def test_atomic_adoption_runs_once_and_a_second_worker_never_executes(
     agent_world: AgentWorld,
     state_schema,
@@ -199,23 +199,29 @@ async def test_atomic_adoption_runs_once_and_a_second_worker_never_executes(
         AgentRequest(content="Read shot", request_key="adopt-once"),
         model=ScriptedModel(),
     )
-    if state_schema == AGENT_V1:
-        # Model an accepted Turn persisted before the v2 engine existed.
+    if state_schema != AGENT_LOOP:
         async with world.factory() as session:
             turn = await session.get(DirectorTurn, acceptance.turn_id)
             control = await session.get(DirectorRuntimeControl, turn.runtime_execution_id)
-            await session.delete(control)
-            turn.state_schema_version = AGENT_V1
-            turn.engine_version = engine_version(AGENT_V1)
+            if state_schema == AGENT_V1:
+                await session.delete(control)
+            else:
+                control.state_schema_version = state_schema
+                control.engine_version = engine_version(state_schema)
+            turn.state_schema_version = state_schema
+            turn.engine_version = engine_version(state_schema)
             await session.commit()
     model = ScriptedModel(AgentModelResponse(text="Adopted once."))
 
     first = await execute(world, acceptance, model=model)
     second = await execute(world, acceptance, model=model)
 
-    assert first.status == "completed" and first.model_calls == 1
+    if state_schema == AGENT_LOOP:
+        assert first.status == "completed" and first.model_calls == len(model.calls) == 1
+    else:
+        assert first.status == "failed" and first.stop_reason == "agent_engine_retired"
+        assert first.model_calls == len(model.calls) == 0
     assert second == first
-    assert len(model.calls) == 1
     turn = await _turn(world, acceptance.turn_id)
     assert turn.agent_control_epoch == (2 if state_schema == AGENT_V1 else 0)
     assert turn.agent_lease_token is None
@@ -225,7 +231,7 @@ async def test_atomic_adoption_runs_once_and_a_second_worker_never_executes(
             assert control is None
         else:
             assert control is not None and control.lease_epoch == 1
-            assert control.lease_owner is None and control.status == "completed"
+            assert control.lease_owner is None and control.status == first.status
 
 
 async def test_late_owner_result_cannot_overwrite_a_newer_epoch(
@@ -663,7 +669,7 @@ async def test_initial_funding_rejection_allows_only_an_explicit_new_turn(agent_
         control = await session.scalar(
             select(DirectorRuntimeControl).where(DirectorRuntimeControl.turn_id == result.turn_id)
         )
-        assert control.checkpoint_ref is not None
+        assert control.checkpoint_ref is None and control.status == "failed"
 
     class DifferentBinding(ScriptedModel):
         resolution = {**ScriptedModel.resolution, "connection_revision": "r2"}
@@ -685,7 +691,7 @@ async def test_initial_funding_rejection_allows_only_an_explicit_new_turn(agent_
     assert created and continued.turn_id != acceptance.turn_id
     assert not followup.calls
     successor = await _turn(world, continued.turn_id)
-    assert "resume_checkpoint" not in successor.intent_snapshot
+    assert "read_continuation" not in successor.intent_snapshot
     assert successor.intent_snapshot["retry_of_turn_id"] == str(acceptance.turn_id)
     original = await _turn(world, acceptance.turn_id)
     assert original.status == "failed" and original.revision == result.version

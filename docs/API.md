@@ -683,7 +683,7 @@ Thread 决定对话归属，`ui_context` 指明当轮已选对象，`expected_ve
 受理在短事务内保存 user Message、queued Turn 与 `director.turn.accepted` Outbox 事件；
 不打开 checkpoint、不调用模型、不留内存后台任务，因此 HTTP 断开不撤销已受理工作。
 相同请求先读取受理事实，恢复不依赖模型或 checkpoint 可用性；读取过期 Agent Turn
-仅收敛状态，不继续生成。新请求要求 checkpoint 已配置与显式 chat_tools_v1 合同，
+仅收敛状态。新 Agent 请求要求显式 chat_tools_v1 合同，
 不满足时在写入前以 `request_accepted=false` 拒绝。
 工具结果、Skill 方法和请求快照不通过 TurnRead 原样公开。
 工具活动提供服务端来源、latency_ms 和可选晚到结果摘要；取消/失败状态不会被晚到成功覆盖。
@@ -1366,7 +1366,7 @@ Attempt状态不是可写API；不提供PATCH status、force-success、清unknow
 
 现有runtime/turns读取/resume/decide/stop与agent/turns/{id}/stop事实分别保留。
 新v2 Agent与固定图都由RuntimeControl控制，主前端调用现有`/director/runtime/turns/{id}/stop`，
-旧agent stop仅处理冻结state_version=director-agent-v1的旧轮次；不因有runtime_execution_id误判为新控制。
+旧 Agent 的 stop 和过期收口按冻结身份区分租约。新的 Agent 轮次由业务控制行绑定 Python 循环。
 旧轮次排空和回归前不删除旧Turn租约或偷偷把旧checkpoint改成新格式；不恢复已退役的泛化stop路径。
 读DTO提供`control_protocol:legacy_agent|runtime`及可操作动作，客户端依服务事实选择入口，不按Turn.status猜路由。
 resume是恢复既有checkpoint/信号，不允许改模型或替换冻结scope；stopped/终态不能靠resume复活。

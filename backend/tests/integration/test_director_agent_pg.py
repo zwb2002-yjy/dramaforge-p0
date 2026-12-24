@@ -45,7 +45,6 @@ from app.director.interjections import DirectorInterjectionBody
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
-from app.director.runtime.checkpoint import scoped_checkpointer
 from app.director.runtime.models import DirectorRuntimeControl
 from app.director.stream_emitter import TurnStreamEmitter, TurnStreamScope
 from app.director.stream_read import read_turn_stream_snapshot
@@ -53,7 +52,6 @@ from app.director.turn_models import DirectorTurn
 from app.execution.models import NodeRun, ProviderOperation
 from app.model_registry import load_all_models
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
-from langgraph.checkpoint.memory import MemorySaver
 from pg_support import (
     _alembic,
     _async_url,
@@ -636,7 +634,6 @@ async def _submit(
     return await service.execute_queued(
         acceptance.turn_id,
         model=model,
-        checkpointer=MemorySaver(),
     )
 
 
@@ -723,6 +720,14 @@ async def test_director_request_journal_bind_bytes(agent_runtime, reads):
             original_bytes += len(json.dumps(await journal.read_request(row)).encode())
         turn = await session.get(DirectorTurn, result.turn_id)
         assert turn is not None and turn.response_summary["context"]["pass_count"] == reads + 1
+        control = await session.get(DirectorRuntimeControl, turn.runtime_execution_id)
+        assert control is not None and control.checkpoint_ref is None
+        bound = f"dramaforge:{turn.project_id}:{turn.id}:%"
+        for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
+            assert await session.scalar(text(
+                f"SELECT count(*) FROM director_runtime_checkpoints.{table} "
+                "WHERE thread_id LIKE :key"
+            ), {"key": bound}) == 0
         context = await journal.context_evidence(turn)
         assert context is not None
         assert [row["step"] for row in context["passes"]] == list(range(1, reads + 2))
@@ -743,17 +748,16 @@ async def test_director_request_journal_bind_bytes(agent_runtime, reads):
 
 @pytest.fixture(scope="module")
 def memory_pg_settings(agent_database: AgentDatabase) -> Iterator[Settings]:
-    # The quality database creator owns the schema. Give the worker and the checkpoint
+    # The quality database creator owns the schema. Give the Agent worker
     # store the same disposable, non-owner login for this module's isolated database.
     dbname = agent_database.engine.url.database
     assert dbname is not None
     role = f"df_memory_{uuid4().hex}"
     password = uuid4().hex
     grants = (
-        "USAGE ON SCHEMA public, app, director_runtime_checkpoints",
+        "USAGE ON SCHEMA public, app",
         "SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public",
         "USAGE ON ALL SEQUENCES IN SCHEMA public",
-        "SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA director_runtime_checkpoints",
     )
     with agent_database.engine.begin() as connection:
         connection.exec_driver_sql(
@@ -894,7 +898,7 @@ async def test_inherited_rule_change_fences_shot_turn(
 
     async def execute():
         return await runtime.service().execute_queued(
-            accepted.turn_id, model=model, checkpointer=MemorySaver(),
+            accepted.turn_id, model=model,
         )
 
     if boundary == "accepted":
@@ -949,7 +953,7 @@ async def test_inherited_rule_change_fences_shot_turn(
     assert [note["quotes"] for note in _visible_memory(fresh)["items"]] == expected
 
 
-async def _halt_after_reads(runtime, settings, thread_id, *responses):
+async def _halt_after_reads(runtime, thread_id, *responses):
     # A known refusal after completed reads is resumable with no ambiguous submission.
     model = ScriptedModel(*responses, ValidationAppError("synthetic rejection", details={
         "code": "DIRECTOR_AGENT_MODEL_FAILED", "provider_code": "quota_exhausted",
@@ -959,21 +963,20 @@ async def _halt_after_reads(runtime, settings, thread_id, *responses):
         content="查阅后继续讨论", request_key="checkpoint-source",
     ), model=model)
     assert created
-    async with scoped_checkpointer(settings, project_id=runtime.project_id) as saver:
-        halted = await service.execute_queued(accepted.turn_id, model=model, checkpointer=saver)
+    halted = await service.execute_queued(accepted.turn_id, model=model)
     assert halted.stop_reason == "quota_exhausted" and len(model.calls) == len(responses) + 1
     assert halted.halt_receipt and halted.halt_receipt.can_resume and halted.retry_candidate
     return halted, model
 
 
 @pytest.mark.parametrize("when", ["before_retry", "before_restore"])
-async def test_forgotten_ancestor_cannot_return_from_checkpoint(
-    memory_runtime, memory_pg_settings, when,
+async def test_forgotten_ancestor_cannot_return_from_read_continuation(
+    memory_runtime, when,
 ):
     runtime = memory_runtime
     child, rule = await _inherit_film_rule(runtime)
     halted, source = await _halt_after_reads(
-        runtime, memory_pg_settings, child,
+        runtime, child,
         _read_response("history_search", "find-rule", query="钟楼"),
     )
     [hit] = json.loads(source.calls[-1]["messages"][-1].content)["data"]["hits"]
@@ -1000,9 +1003,8 @@ async def test_forgotten_ancestor_cannot_return_from_checkpoint(
         retry_turn, created = await retry()
         assert created and retry_turn.turn_id != halted.turn_id
         await _change_film_rule(runtime, rule.id, "forget")
-        async with scoped_checkpointer(memory_pg_settings, project_id=runtime.project_id) as saver:
-            result = await runtime.service().execute_queued(
-                retry_turn.turn_id, model=resumed, checkpointer=saver,
+        result = await runtime.service().execute_queued(
+                retry_turn.turn_id, model=resumed,
             )
         await _assert_fenced(runtime, retry_turn.turn_id, result, calls=0, reads=0)
     assert not resumed.calls
@@ -1049,7 +1051,7 @@ async def library_lookup(memory_runtime):
 
 @pytest.mark.parametrize("when", ["after_read", "inflight", "before_restore"])
 async def test_revoked_library_passage_never_reaches_another_model_call(
-    memory_runtime, memory_pg_settings, library_lookup, monkeypatch, when,
+    memory_runtime, library_lookup, monkeypatch, when,
 ):
     runtime = memory_runtime
     passage, lookup, revoke = library_lookup
@@ -1078,7 +1080,7 @@ async def test_revoked_library_passage_never_reaches_another_model_call(
         if when == "after_read":
             monkeypatch.setattr(DirectorAgentHarness, "_tool_step", revoke_after_commit)
         result = await service.execute_queued(
-            accepted.turn_id, model=model, checkpointer=MemorySaver(),
+            accepted.turn_id, model=model,
         )
         assert len(model.calls) == (1 if when == "after_read" else 2)
         if when == "inflight":
@@ -1087,7 +1089,7 @@ async def test_revoked_library_passage_never_reaches_another_model_call(
         return
 
     halted, source = await _halt_after_reads(
-        runtime, memory_pg_settings, runtime.thread_id,
+        runtime, runtime.thread_id,
         _read_response("project_get", "safe-project"), lookup,
     )
     assert passage in source.calls[-1]["messages"][-1].content
@@ -1098,9 +1100,8 @@ async def test_revoked_library_passage_never_reaches_another_model_call(
     )
     assert created
     await revoke(halted.turn_id)
-    async with scoped_checkpointer(memory_pg_settings, project_id=runtime.project_id) as saver:
-        result = await runtime.service().execute_queued(
-            retry.turn_id, model=model, checkpointer=saver,
+    result = await runtime.service().execute_queued(
+            retry.turn_id, model=model,
         )
     assert result.status == "completed" and len(model.calls) == 1
     messages = model.calls[0]["messages"]
@@ -1157,7 +1158,7 @@ async def test_library_answer_waits_for_settlement_in_stream_and_snapshot(
         try:
             stream = TurnStreamEmitter(redis, scope)
             result = await service.execute_queued(
-                accepted.turn_id, model=model, checkpointer=MemorySaver(), stream=stream,
+                accepted.turn_id, model=model, stream=stream,
             )
             await stream.notify_changed()  # Drain even a delta queued just before model return.
             frames = [json.loads(row["payload"]) for _, row in await redis.xrange(topic)]
@@ -1176,7 +1177,7 @@ async def test_library_answer_waits_for_settlement_in_stream_and_snapshot(
             await redis.delete(topic, scope.answer_key)
 
     assert await runtime.service().execute_queued(
-        accepted.turn_id, model=model, checkpointer=MemorySaver(),
+        accepted.turn_id, model=model,
     ) == result
     assert len(model.calls) == 2 and passage in model.calls[1]["messages"][-1].content
     async with runtime.factory() as session:
@@ -1517,7 +1518,7 @@ async def test_concurrent_interjections_enter_the_active_model_once_in_receipt_o
     assert created
     turn_id = accepted.turn_id
     worker = asyncio.create_task(service.execute_queued(
-        turn_id, checkpointer=MemorySaver(), model=model,
+        turn_id, model=model,
     ))
     first = DirectorInterjectionBody(
         thread_id=runtime.thread_id, request_key="steer-first", content="保留石桥入口。",
@@ -1777,7 +1778,7 @@ async def test_expired_agent_recovery_and_late_model_result_do_not_deadlock_or_r
             )
             assert created is False and replay_acceptance.turn_id == turn_id
             replayed = await runtime.service().execute_queued(
-                turn_id, model=model, checkpointer=MemorySaver()
+                turn_id, model=model
             )
             assert replayed.status == "failed" and model.calls == 1
         with Session(runtime.database.engine) as session:
@@ -1865,7 +1866,7 @@ async def test_agent_stop_marks_inflight_model_unknown_without_reviving_on_late_
             )
             assert created is False and replay_acceptance.turn_id == turn_id
             replayed = await runtime.service().execute_queued(
-                turn_id, model=model, checkpointer=MemorySaver()
+                turn_id, model=model
             )
             assert replayed.status == "cancelled" and model.calls == 1
         with Session(runtime.database.engine) as session:
@@ -2124,7 +2125,7 @@ async def test_stop_after_proposal_commit_preserves_one_pending_proposal_and_rec
             )
             assert created is False and replay_acceptance.turn_id == turn_id
             replayed = await runtime.service().execute_queued(
-                turn_id, model=model, checkpointer=MemorySaver()
+                turn_id, model=model
             )
             assert replayed.status == "cancelled" and replayed.proposal_ids == [proposal_id]
             assert model.calls == 2

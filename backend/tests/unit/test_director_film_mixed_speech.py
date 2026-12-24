@@ -71,7 +71,6 @@ from app.storage import minio_store
 from app.workers.complete_film import execute_complete_film_step
 from app.workers.planned_dispatch import require_planned_node_run
 from fastapi import FastAPI
-from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.fixtures.director_master_runs import seed_master_run_project, seed_master_run_turn
@@ -337,7 +336,7 @@ async def _preview_timing_repair(
 
             change_sources.setattr(ProposalBridge, "tool_step", withdraw)
         result = await service.execute_queued(
-            accepted.turn_id, model=model, checkpointer=MemorySaver(),
+            accepted.turn_id, model=model,
         )
     if withdraw_after_read is None:
         assert result.status == "completed", (result.stop_reason, failures)

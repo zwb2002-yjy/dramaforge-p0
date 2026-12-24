@@ -42,7 +42,6 @@ from app.shared.base import Base
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.shared.observability import metrics_payload
 from app.shared.production_source_evidence import MediaContextSourceGrant
-from langgraph.checkpoint.memory import MemorySaver
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -827,7 +826,6 @@ async def execute(
     return await world.service.execute_queued(
         acceptance.turn_id,
         model=model,
-        checkpointer=MemorySaver(),
     )
 
 
@@ -912,7 +910,7 @@ async def test_metrics_stream_uses_observed_first_delta_and_aggregates_model_pas
     before_count = sum(_metric_value(sample) for sample in counts)
     before_sum = sum(_metric_value(sample) for sample in sums)
     result = await world.service.execute_queued(
-        accepted.turn_id, model=model, checkpointer=MemorySaver(), stream=stream,
+        accepted.turn_id, model=model, stream=stream,
     )
     await stream.notify_changed()
     if failure:
@@ -2638,7 +2636,7 @@ async def test_director_metrics_count_checkpoint_evidence_once(agent_world: Agen
     assert result.status == "completed" and len(model.calls) == 8
     async with world.factory() as session:
         turn = await session.get(DirectorTurn, result.turn_id)
-        assert turn.response_summary["automatic_resume_checkpoint"]
+        assert turn.response_summary["automatic_resume"]
     observed = [
         _metric_value(sample) - value for sample, value in zip(samples, before, strict=True)
     ]
@@ -3054,7 +3052,7 @@ async def test_read_only_answer_stays_available_after_concurrent_edit(
         )
 
 
-async def test_nonproposal_answer_survives_an_edit_after_checkpoint(
+async def test_nonproposal_answer_survives_an_edit_before_settlement(
     agent_world: AgentWorld,
     monkeypatch,
 ) -> None:
@@ -3062,26 +3060,21 @@ async def test_nonproposal_answer_survives_an_edit_after_checkpoint(
     thread = await world.service.open_thread(AgentThreadCreate())
     finish = world.service._lifecycle.finish
 
-    async def changed_after_graph(
-        turn_id, lease, reason, answer, *, checkpoint_ref=None,
-        memory_update=None, memory_status="missing", memory_step=0, citation_chunk_ids=(),
-        question_options=(), halt_receipt=None,
+    async def changed_before_settlement(
+        turn_id, lease, reason, answer, **settlement,
     ):
         if reason == "completed":
             async with world.factory() as session:
                 shot = await session.get(Shot, world.shot_id)
                 assert shot is not None
                 shot.version += 1
-                shot.visual_description = "A user changed the source after the graph completed."
+                shot.visual_description = "A user changed the source before settlement."
                 await session.commit()
         return await finish(
-            turn_id, lease, reason, answer, checkpoint_ref=checkpoint_ref,
-            memory_update=memory_update, memory_status=memory_status, memory_step=memory_step,
-            citation_chunk_ids=citation_chunk_ids, question_options=question_options,
-            halt_receipt=halt_receipt,
+            turn_id, lease, reason, answer, **settlement,
         )
 
-    monkeypatch.setattr(world.service._lifecycle, "finish", changed_after_graph)
+    monkeypatch.setattr(world.service._lifecycle, "finish", changed_before_settlement)
     model = ScriptedModel(read_shot(world.shot_id), AgentModelResponse(text="Old source answer."))
     result = await submit(
         world,

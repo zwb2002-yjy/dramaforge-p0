@@ -25,6 +25,7 @@ from app.director.agent_harness import (
     INDEPENDENT_READS,
     AgentHalt,
     AgentLimits,
+    AgentState,
     DirectorAgentHarness,
     make_halt_receipt,
 )
@@ -58,11 +59,6 @@ from app.director.agent_tools import (
     openai_tools_from_specs,
 )
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
-from app.director.checkpoint_resume import (
-    AUTOMATIC_CONTINUATION_REASONS,
-    can_continue_checkpoint,
-    resume_context,
-)
 from app.director.director_telemetry import observe_director_settlement
 from app.director.effect_metrics import requires_tools, runtime_effect_verdict
 from app.director.frame_review import frame_review_answer
@@ -70,11 +66,17 @@ from app.director.interjections import consume_interjections
 from app.director.invocations import InvocationService
 from app.director.journal_parts import JournalEvidenceUnavailable, load_tool_contracts
 from app.director.library_citations import select_citations, visible_citations
+from app.director.read_continuation import (
+    AUTOMATIC_CONTINUATION_REASONS,
+    READ_CONTINUATION,
+    continuable_reads,
+    resume_context,
+    seal_read_continuation,
+)
 from app.director.research_discussion import is_excerpt_discussion
-from app.director.runtime.checkpoint_refs import CheckpointRef, epoch_key
 from app.director.runtime.control import DirectorRuntimeControlService, database_time
 from app.director.runtime.heartbeat import LeaseHeartbeat
-from app.director.runtime.versions import AGENT_V1, AGENT_V2, bound_state
+from app.director.runtime.versions import AGENT_LOOP, AGENT_V1, bound_state
 from app.director.text_transport import (
     ResolvedAgentTextModel,
     director_egress_decision,
@@ -123,7 +125,6 @@ class TurnLifecycle:
         self,
         turn_id: UUID,
         *,
-        checkpointer: Any,
         model: ResolvedAgentTextModel | None = None,
         settings: Settings | None = None,
         stream: TurnStreamEmitter | None = None,
@@ -220,6 +221,8 @@ class TurnLifecycle:
                 # Another owner already holds this Turn; never join its execution.
                 return turn_result(turn)
             try:
+                if binding != AGENT_LOOP:
+                    raise AgentHalt("agent_engine_retired")
                 context = self._context.execution_context(turn)
                 try:
                     frozen_tools = self._registry.frozen_specs(
@@ -247,7 +250,7 @@ class TurnLifecycle:
                 return turn_result(turn)
             discussion = turn.intent_snapshot.get("research")
             automatic_resume = turn.intent_snapshot.get("resume_policy") == "auto_on_checkpoint"
-            resume_checkpoint = turn.intent_snapshot.get("resume_checkpoint")
+            continuation = turn.intent_snapshot.get(READ_CONTINUATION)
             names = frozenset(spec.name for spec in frozen_tools)
             tools = openai_tools_from_specs(frozen_tools)
             vision = turn.intent_snapshot.get("vision")
@@ -363,7 +366,6 @@ class TurnLifecycle:
             return await self._proposals.tool_step(context, lease, call, step)
 
         harness = DirectorAgentHarness(
-            checkpointer=checkpointer,
             limits=limits,
             model=call_model,
             tool=call_tool,
@@ -375,13 +377,9 @@ class TurnLifecycle:
             parallel_reads=parallel_reads,
             tokens_per_byte=tokens_per_byte,
         )
-        checkpoint_ref = None
+        state: AgentState | None = None
+        carried_ids: list[UUID] = []
         receipt = None
-        checkpoint_key = (epoch_key(
-            project=self._sessions.project_id, turn=turn_id,
-            execution=lease.runtime.runtime_execution_id,
-            epoch=lease.runtime.epoch,
-        ) if lease.runtime is not None else f"dramaforge:{self._sessions.project_id}:{turn_id}")
         memory_update = None
         memory_status = "missing"
         memory_step = 0
@@ -389,16 +387,13 @@ class TurnLifecycle:
         question_options: tuple[str, ...] = ()
         try:
             async with lease.renewing():
-                carried_user_groups = 0
-                if resume_checkpoint is not None:
+                if continuation is not None:
                     async with self._sessions.transaction() as session:
                         current = await self._context.guard(session, turn_id, lease)
-                        recall, instructions, basis = await resume_context(
-                            session, self._sessions, self._sources, harness,
-                            current, resume_checkpoint,
+                        recall, instructions, carried_ids, basis = await resume_context(
+                            session, self._sessions, self._sources, current, continuation,
                         )
                     messages = [recall, *messages, *instructions]
-                    carried_user_groups = len(instructions)
                     initial_sources = merge_source_bases(initial_sources, basis)
                 time_left = (
                     (context.deadline - datetime.now(UTC)).total_seconds()
@@ -407,24 +402,15 @@ class TurnLifecycle:
                 )
                 state = await harness.run(
                     messages=messages,
-                    checkpoint_key=checkpoint_key,
                     remaining_seconds=time_left,
-                    carried_user_groups=carried_user_groups,
+                    carried_user_groups=len(carried_ids),
                 )
                 lease.check_heartbeat()
-                if lease.runtime is not None:
-                    checkpoint_ref = await harness.committed_candidate(
-                        checkpoint_key=checkpoint_key, epoch=lease.runtime.epoch,
-                    )
-                if automatic_resume and checkpoint_ref is not None and state["halt_receipt"]:
+                if automatic_resume and state["halt_receipt"]:
                     halted = AgentHaltReceipt.model_validate(state["halt_receipt"])
-                    if await self._record_automatic_resume(turn_id, lease, checkpoint_ref, halted):
-                        state = await harness.continue_exploration(checkpoint_ref)
+                    if await self._record_automatic_resume(turn_id, lease, halted):
+                        state = await harness.continue_exploration(state)
                         lease.check_heartbeat()
-                        assert lease.runtime is not None
-                        checkpoint_ref = await harness.committed_candidate(
-                            checkpoint_key=checkpoint_key, epoch=lease.runtime.epoch,
-                        )
             reason, answer = state["stop_reason"], state["answer"]
             if state["halt_receipt"] is not None:
                 receipt = AgentHaltReceipt.model_validate(state["halt_receipt"])
@@ -442,14 +428,14 @@ class TurnLifecycle:
             # Public errors deliberately omit exception messages and tool/model payloads.
             reason, answer = "runtime_failed", ""
         return await self.finish(
-            turn_id, lease, reason, answer, checkpoint_ref=checkpoint_ref,
+            turn_id, lease, reason, answer, state=state, carried_ids=carried_ids,
             memory_update=memory_update, memory_status=memory_status, memory_step=memory_step,
             citation_chunk_ids=citation_chunk_ids, question_options=question_options,
             halt_receipt=receipt,
         )
 
     async def _record_automatic_resume(
-        self, turn_id: UUID, lease: AgentLease, ref: CheckpointRef, receipt: AgentHaltReceipt,
+        self, turn_id: UUID, lease: AgentLease, receipt: AgentHaltReceipt,
     ) -> bool:
         if receipt.not_executed or receipt.reason not in AUTOMATIC_CONTINUATION_REASONS:
             return False
@@ -457,12 +443,15 @@ class TurnLifecycle:
             turn = await self._context.guard(session, turn_id, lease)
             if (
                 turn.intent_snapshot.get("resume_policy") != "auto_on_checkpoint"
-                or turn.response_summary.get("automatic_resume_checkpoint") is not None
-                or not await can_continue_checkpoint(session, turn, receipt)
+                or turn.response_summary.get("automatic_resume") is not None
+                or await continuable_reads(session, turn, receipt) is None
             ):
                 return False
             turn.response_summary = {
-                **turn.response_summary, "automatic_resume_checkpoint": ref.model_dump(mode="json"),
+                **turn.response_summary,
+                "automatic_resume": {
+                    "model_step": receipt.model_step, "tool_step": receipt.tool_step,
+                },
             }
             return True
 
@@ -479,7 +468,7 @@ class TurnLifecycle:
             if turn.status not in TERMINAL_TURN_STATUSES:
                 if turn.wait_reason in {WAITING_PREDECESSOR, READY_DEFERRED}:
                     pass  # No worker or runtime grant exists until activation.
-                elif bound_state(turn) == AGENT_V2:
+                elif bound_state(turn) != AGENT_V1:
                     controls = DirectorRuntimeControlService(session)
                     row = await controls.for_turn(turn)
                     await controls.request_stop(
@@ -568,7 +557,8 @@ class TurnLifecycle:
         reason: str,
         answer: str,
         *,
-        checkpoint_ref: CheckpointRef | None = None,
+        state: AgentState | None = None,
+        carried_ids: list[UUID] | None = None,
         memory_update: object | None = None,
         memory_status: str = "missing",
         memory_step: int = 0,
@@ -618,15 +608,10 @@ class TurnLifecycle:
             )
             turn.wait_reason = reason
             if lease.runtime is not None:
-                promoted = checkpoint_ref if (
-                    turn.status == "completed"
-                    or (halt_receipt is not None and halt_receipt.reason == reason)
-                ) else None
-                await DirectorRuntimeControlService(session).settle(
-                    lease.runtime, runtime_status=turn.status, checkpoint_ref=promoted,
+                control = await DirectorRuntimeControlService(session).settle(
+                    lease.runtime, runtime_status=turn.status,
                 )
-                if promoted is not None:
-                    turn.runtime_revision = promoted.runtime_revision
+                turn.runtime_revision = control.revision
             else:
                 release_agent_v1(turn)
             turn.revision += 1
@@ -686,8 +671,18 @@ class TurnLifecycle:
                     receipt = receipt.model_copy(update={
                         "next_step": guidance.next_step, "retry_class": "none",
                     })
-                elif promoted is not None and await can_continue_checkpoint(session, turn, receipt):
-                    receipt = receipt.model_copy(update={"can_resume": True})
+                elif (
+                    lease.runtime is not None and state is not None
+                    and halt_receipt is not None and halt_receipt.reason == reason
+                ):
+                    position = await seal_read_continuation(
+                        session, turn, receipt, state, carried_ids or [], lease.runtime.epoch,
+                    )
+                    if position is not None:
+                        turn.response_summary = {
+                            **turn.response_summary, READ_CONTINUATION: position,
+                        }
+                        receipt = receipt.model_copy(update={"can_resume": True})
                 turn.output_snapshot = {
                     **turn.output_snapshot, "halt_receipt": receipt.model_dump(mode="json"),
                 }

@@ -1,35 +1,32 @@
 # Director Runtime
 
-The Director uses a checkpointed tool loop and typed proposals. Discussion and source reads do not adopt a proposal, save formal content, authorize production, or export a film. The current [architecture principles](ARCHITECTURE.md) govern those transitions.
+The Director Agent uses an explicit Python tool loop and typed proposals. Discussion and source reads do not adopt a proposal, save formal content, authorize production, or export a film. The current [architecture principles](ARCHITECTURE.md) govern those transitions.
 
 <a id="director-agent-target"></a>
 ## Turn execution
 
 The worker starts the two-hour wall clock when it adopts an accepted turn. Queue wait is recorded separately. The model's final answer and the user's pending proposal decision end the turn naturally. The loop stops after 180 seconds without a new result or on the fifth identical read-only call and result (third for other tools). A halt preserves a bounded receipt with the stopping point, completed tool results and continuation guidance. Balance and quota rejections stop the turn and prompt the user to check their connection. Known authentication and content rejections also end the turn. An ambiguous provider submission keeps its original evidence and cannot be replayed.
 
-Continuation is manual by default. A safe read checkpoint can be continued through
-the authenticated retry action. The new turn carries only the prior read results
-whose receipt and source access still validate under the original model binding.
-After a known balance or quota rejection on the first model call of a standalone
-conversation, the authenticated retry action starts a new turn on the original
-binding after the account is restored. The failed turn and its invocation remain
-available for review. To use a different binding, select the new connection and
-start a fresh discussion request in the same thread.
-Standalone read-only exploration may opt in to `auto_on_checkpoint`. A worker
-can continue once from a safe checkpoint in its active lease and remaining
-execution time. An unfinished operation, ambiguous submission or expired
-worker lease prevents checkpoint continuation.
+After a safe read halt, the authenticated retry action starts a new turn. The
+settlement seals the model binding, frozen tool grants, runtime revision and lease
+epoch, completed read receipts, and consumed instruction identities. The new turn
+verifies that evidence, limits its tool grants to the original scope, and recalls
+only read results that still pass source and version checks. After a known
+balance or quota rejection on the first model call, a separate retry can start a
+new turn on the original binding. To change bindings, start a fresh discussion.
 
-Checkpoint commits stay synchronous. The PostgreSQL saver can losslessly compress a
-4 KiB to 8 MiB msgpack value when that saves at least one eighth of the payload. Smaller,
-larger or poorly compressible values retain the original encoding. A bounded decoder
-passes the result to the same restricted serializer. This reduces repeated transcript
-bytes, not the number of nodes or writes. The measurement counts serialized checkpoint
-metadata, blobs and pending writes, not indexes, WAL or physical storage.
+A standalone read-only exploration may opt in to `auto_on_checkpoint`. Its
+worker can continue once with the same in-memory state, lease and deadline. An
+unfinished operation or ambiguous submission ends continuation. The Agent does
+its work from the admitted turn and appends invocation and tool receipts as it
+goes. A lost worker is fenced and possibly submitted requests stay on their
+original receipts. Old Agent graph bindings preserve their identity and stored
+evidence. A queued old binding settles with `agent_engine_retired` before any call.
 
-Upgrade all readers of a shared checkpoint store before permitting the first compressed
-write. New readers also accept ordinary checkpoints. Rollback must retain support for
-`dramaforge-zlib-msgpack-v1` while those checkpoints can be resumed.
+The fixed Workflow still commits its own graph checkpoints synchronously. Its
+PostgreSQL saver can losslessly compress msgpack values from 4 KiB to 8 MiB when
+that saves at least one eighth. Backup and rollback readers retain support for
+ordinary values and `dramaforge-zlib-msgpack-v1` while Workflow uses that store.
 
 ## Conversation history and memory
 
@@ -226,8 +223,8 @@ The original search ranking is reused without sending another embedding query.
 
 Material pages expose eligible source pointers and descriptive metadata. They do not grant
 access to media bytes. The journal links each page to its turn and result hash. Later prompts
-and checkpoints check the actual members and current grants, including external processing
-where applicable. A checkpoint drops changed story reads even for hand-written shots.
+and read continuation check the actual members and current grants, including external processing
+where applicable. Read continuation drops changed story reads even for hand-written shots.
 
 Parallel tool calls require an explicit declaration on the accepted connection and a frozen
 read-only tool set. Project discussions can run up to three independent inventory reads at
@@ -271,8 +268,8 @@ shows them and the current step at once. A snapshot of another turn starts with 
 The operator can send a text interjection to the currently accepted turn. The actor, project,
 workspace and thread are checked before enqueueing. Request keys identify individual commands
 within a turn. A turn accepts at most eight commands and 12,000 UTF-8 bytes in total. The worker
-injects them in sequence at guarded model boundaries. The checkpoint records the last injected
-sequence. The final acceptance check and enqueue both lock the turn, and pending formal proposals
+injects them in sequence at guarded model boundaries. A safe halt references the consumed commands
+for continuation. The final acceptance check and enqueue both lock the turn. Pending formal proposals
 retain their existing explicit decision gate.
 
 The transcript distinguishes pending, consumed and unused interjections. Consumed interjections

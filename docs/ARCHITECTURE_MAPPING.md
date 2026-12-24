@@ -1,6 +1,6 @@
 # ARCHITECTURE_MAPPING — 当前代码到架构的映射
 
-未发布阶段已经按现有功能收敛为单一路径：Director 仅使用 LangGraph；媒体在用户
+未发布阶段每项能力使用单一路径：Director Agent 使用显式 Python 循环，固定 Workflow 使用 LangGraph；媒体在用户
 确认计划后冻结模型、连接和凭证修订，Worker 不再现场重新选模型。未接入的模型
 Cutover / Policy / Handler 第二套表与服务、独立 Generation writer 和旧实验 ORM 已退役。
 当前模型来源、输入合同及可用性证据见 [MODEL_PROVIDER.md](MODEL_PROVIDER.md)，
@@ -29,7 +29,7 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 | api/v1、workers | HTTP/Arq/dispatcher 入站与命令转发 | KEEP；不能在这里复制业务与 Provider 执行规则 |
 | access、assets | 工作空间、Project、Story/Scene/Shot、资产与版本 | KEEP；域模型不是临时 UI 状态 |
 | director/assistant_*、proposal_*、story_* | 上下文、提案、显式部分接受 | KEEP；不自动创建媒体或 Formal |
-| director/runtime、turn_*、invocation*、inbox*、wakeup* | 有界导演编排、引擎身份、恢复与信号 | KEEP；仅 LangGraph 是可执行身份；业务观察记录不构成第二种引擎 |
+| director/runtime、turn_*、invocation*、inbox*、wakeup* | 有界导演编排、引擎身份、恢复与信号 | KEEP；Agent 使用应用内循环与调用回执，固定 Workflow 使用 LangGraph 等待；旧 Agent 图保留历史身份 |
 | director/creative_capabilities、workflows | 创作意图、模板、能力规划及镜头执行模板 | KEEP；逻辑职责与物理路径的整理另见待决问题 |
 | production/application、execution_plan、workbench_execution | 类型化业务命令、授权、冻结计划、生产受理 | KEEP；用户生成/修复不能改走底层队列 helper |
 | production/models、service、formal_selection、experiment_service、repair_service | Graph、当前 ExperimentBranch、显式 Formal、分步修复 | KEEP；当前实验创建已统一，不复活旧轨 |
@@ -163,7 +163,7 @@ fast jobs。专项 Agent只执行本切片聚焦回归，主 Agent按 DEVELOPMEN
 <a id="director-agent-sequence"></a>
 ## 5. Director Agent 的依赖顺序与当前范围
 
-当前 Agent 由 HTTP 持久受理后交 Director Worker 领取，在 LangGraph 中运行有界工具循环。
+当前 Agent 由 HTTP 持久受理后交 Director Worker 领取，在显式 Python 循环中推进模型、工具和插话。
 项目、场镜、素材、目标、执行回执、历史、创作方法和模型合同读取，以及逐镜提示词、完整
 成片计划提案、方案分段读取和局部改稿已接入。媒体能力检查和纯编译预览通过中立端口接线；
 上下文完整组压缩、独立控制与调用审计继续保留。完整方案经用户明确确认后进入现有
@@ -346,7 +346,7 @@ AC-14 的视觉预览与导出允许编码压缩、浏览器字体栅格化差�
 |---|---|---|
 | 项目、资料与研究 | access/models.py、assets/project_files.py、source_processors/、research.py、research_analysis.py | 三类作品、修订与来源定位、用户修正、真实解析覆盖；存在实现不等于所有格式和效果通过 |
 | 独立知识与公共资产 | assets/knowledge.py、knowledge_references.py、public_assets.py、source_use.py | 同 Owner 跨 Workspace 的合法公开快照和固定引用，私有原文隔离，实际取材时重验来源限制 |
-| 持续导演与方法工具 | director/agent_service.py、agent_harness.py、agent_tools.py、creative_capabilities/ | 同一有界 LangGraph，方法输入/产出与工具交集；普通讨论不获得制作权限 |
+| 持续导演与方法工具 | director/agent_service.py、agent_harness.py、agent_tools.py、creative_capabilities/ | 同一有界 Python 循环，方法输入/产出与工具交集；普通讨论不获得制作权限 |
 | 目标、计划与业务流程 | director/master_runs.py、business_flows.py、workers/complete_film.py | 当前完整制作方案确认后持续执行；原领域回执、暂停/取消/版本检查与未知提交身份不变，旧观察型计划不适配 |
 | 生产与交付 | production/film_port.py、application/commands.py、editing/、production/series_delivery.py | 唯一 Graph/NodeRun/ProviderOperation/Artifact 链，真实故事/媒体/剪辑/导出回执，逐集成片 |
 | 模型与外发 | providers/model_profiles/、providers/、director/text_transport.py | 具体模型和目的地版本、当前权限、无静默切换、费用授权不由代理推断 |
