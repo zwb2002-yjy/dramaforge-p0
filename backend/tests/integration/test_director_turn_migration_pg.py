@@ -75,7 +75,7 @@ async def _drop_database(name: str) -> None:
         await connection.close()
 
 
-def _alembic(dbname: str, *args: str) -> None:
+def _alembic(dbname: str, *args: str, error: str | None = None) -> None:
     env = os.environ.copy()
     env["DATABASE_URL"] = _async_url(dbname)
     result = subprocess.run(
@@ -86,7 +86,10 @@ def _alembic(dbname: str, *args: str) -> None:
         text=True,
         check=False,
     )
-    assert result.returncode == 0, result.stdout + result.stderr
+    if error is None:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode != 0 and error in result.stderr, result.stdout + result.stderr
 
 
 @pytest.mark.asyncio
@@ -183,6 +186,25 @@ async def test_populated_director_upgrade_preserves_history_and_turn_constraints
                 UPDATE director_turns SET task_root_message_id=:root WHERE id=:turn
             """), {"root": root_id, "turn": turn_id})
 
+        _alembic(dbname, "upgrade", "0007_director_request_journal")
+        execution_id = uuid.uuid4()
+        with engine.begin() as connection:
+            connection.execute(text("""
+                UPDATE director_turns
+                SET status='thinking', engine_version='langgraph:1.2.14:director-agent-v2',
+                    state_schema_version='director-agent-v2', runtime_execution_id=:execution
+                WHERE id=:turn
+            """), {"turn": turn_id, "execution": execution_id})
+        _alembic(dbname, "upgrade", "head", error="Settle 1 unfinished legacy Director turns")
+        with engine.begin() as connection:
+            assert connection.scalar(revision) == "0007_director_request_journal"
+            assert connection.scalar(text(
+                "SELECT status FROM director_turns WHERE id=:turn",
+            ), {"turn": turn_id}) == "thinking"
+            connection.execute(text(
+                "UPDATE director_turns SET status='completed' WHERE id=:turn",
+            ), {"turn": turn_id})
+
         _alembic(dbname, "upgrade", "head")
         with engine.connect() as connection:
             assert connection.scalar(revision) == alembic_head()
@@ -193,6 +215,13 @@ async def test_populated_director_upgrade_preserves_history_and_turn_constraints
                 SELECT task_root_message_id FROM director_turns WHERE id=:turn
             """), {"turn": turn_id}) == root_id
             assert connection.execute(turn_evidence, ids).one() == old_turn
+            prior_binding = connection.execute(text("""
+                SELECT engine_version, state_schema_version, runtime_execution_id
+                FROM director_turns WHERE id=:turn
+            """), {"turn": turn_id}).one()
+            assert tuple(prior_binding) == (
+                "langgraph:1.2.14:director-agent-v2", "director-agent-v2", execution_id,
+            )
             assert connection.execute(transcript, ids).all() == old_messages
             assert connection.execute(
                 checkpoint, {"checkpoint_thread": checkpoint_thread},
