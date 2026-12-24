@@ -638,10 +638,12 @@ async def test_formal_story_pg_retains_origins_across_threads_and_edits(formal_s
             request,
             "shot_prompt_propose",
             {
-                "shot_id": shot_id,
-                "expected_version": read["data"]["version"],
-                "image_prompt": "FORMAL-PG-AI-EDIT",
-                "rationale": "按第二条资料修正画面提示。",
+                "shots": [{
+                    "shot_id": shot_id,
+                    "expected_version": read["data"]["version"],
+                    "image_prompt": "FORMAL-PG-AI-EDIT",
+                    "rationale": "按第二条资料修正画面提示。",
+                }],
             },
         )
 
