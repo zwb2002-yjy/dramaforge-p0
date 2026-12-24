@@ -116,9 +116,9 @@ class TextTurnLifecycle:
                 },
             ) from None
         from app.director.runtime.control import DirectorRuntimeControlService
-        from app.director.runtime.versions import WORKFLOW_V2, bound_state, engine_version
+        from app.director.runtime.versions import WORKFLOW_STEPS, bound_state, engine_version
 
-        binding = WORKFLOW_V2 if turn.runtime_execution_id is None else bound_state(turn)
+        binding = WORKFLOW_STEPS if turn.runtime_execution_id is None else bound_state(turn)
         await DirectorRuntimeControlService(self._session).bind(
             project_id=turn.project_id,
             turn_id=turn.id,

@@ -22,6 +22,7 @@ from app.contracts.domain_events import (
 )
 from app.contracts.production_facts import ExecutionTrackingFact, FlowExecutionObservation
 from app.director.inbox_models import DirectorInbox, DirectorWakeup
+from app.director.runtime.versions import WORKFLOW_STEPS
 from app.director.runtime.wakeups import DirectorRuntimeWakeupService
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
@@ -90,7 +91,7 @@ async def apply_director_wakeup(
     await session.flush()
     try:
         async with session.begin_nested():
-            await _update_checkpoint(
+            await _process_notice(
                 session, wakeup=wakeup, production_read_factory=production_read_factory,
             )
         return True
@@ -106,7 +107,7 @@ async def apply_director_wakeup(
         return False
 
 
-async def _update_checkpoint(
+async def _process_notice(
     session: AsyncSession, *, wakeup: DirectorWakeup,
     production_read_factory: WakeupProductionReadFactory,
 ) -> None:
@@ -185,12 +186,14 @@ async def _enqueue_runtime_event(
         return
     statement = select(DirectorTurn).where(
         DirectorTurn.project_id == event.project_id,
+        DirectorTurn.state_schema_version == WORKFLOW_STEPS,
         DirectorTurn.runtime_execution_id.is_not(None),
         DirectorTurn.runtime_revision.is_not(None),
     )
     if isinstance(payload, ProposalDecided):
         statement = statement.where(
             DirectorTurn.proposal_id == payload.proposal_id,
+            DirectorTurn.wait_reason == "proposal_decision",
             DirectorTurn.status == "awaiting_user",
         )
     elif isinstance(payload, ExecutionChanged):

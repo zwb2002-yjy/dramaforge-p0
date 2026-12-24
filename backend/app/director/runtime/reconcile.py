@@ -10,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope
 from app.contracts.production_facts import ExecutionTrackingReader
+from app.director.proposal_models import DirectorProposalItem
 from app.director.runtime.models import DirectorRuntimeWakeup
+from app.director.runtime.versions import WORKFLOW_STEPS
 from app.director.runtime.wakeups import DirectorRuntimeWakeupService
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
@@ -32,31 +34,40 @@ class DirectorRuntimeFactReconciler:
 
     async def reconcile(self, turn: DirectorTurn) -> DirectorRuntimeWakeup | None:
         if (
-            turn.turn_kind == "agent"
+            turn.state_schema_version != WORKFLOW_STEPS
             or turn.runtime_execution_id is None
             or turn.runtime_revision is None
-            or len(turn.node_run_ids or []) != 1
         ):
             return None
-        run_id = UUID(str(turn.node_run_ids[0]))
-        tracking = await self._read_tracking(
-            project_id=turn.project_id,
-            run_id=run_id,
-        )
         reason: Literal["production_fact", "user_decision"]
         event: EventLog | None
-        if turn.status == "awaiting_execution" and tracking.status in _SUCCESS | _FAILURE:
-            reason = "production_fact"
-            event = await self._execution_event(turn, run_id=run_id)
-        elif turn.status == "awaiting_user" and turn.wait_reason == "confirm_candidate":
-            if tracking.result_artifact_id is None:
+        if turn.status == "awaiting_user" and turn.wait_reason == "proposal_decision":
+            if turn.proposal_id is None or await self._session.scalar(
+                select(DirectorProposalItem.id).where(
+                    DirectorProposalItem.project_id == turn.project_id,
+                    DirectorProposalItem.proposal_id == turn.proposal_id,
+                    DirectorProposalItem.status == "pending",
+                ).limit(1)
+            ) is not None:
                 return None
             reason = "user_decision"
-            event = await self._formal_event(
-                turn,
-                artifact_id=tracking.result_artifact_id,
-                stage=tracking.stage,
-            )
+            event = await self._proposal_event(turn)
+        elif len(turn.node_run_ids or []) == 1:
+            run_id = UUID(str(turn.node_run_ids[0]))
+            tracking = await self._read_tracking(project_id=turn.project_id, run_id=run_id)
+            if turn.status == "awaiting_execution" and tracking.status in _SUCCESS | _FAILURE:
+                reason = "production_fact"
+                event = await self._execution_event(turn, run_id=run_id)
+            elif (
+                turn.status == "awaiting_user" and turn.wait_reason == "confirm_candidate"
+                and tracking.result_artifact_id is not None
+            ):
+                reason = "user_decision"
+                event = await self._formal_event(
+                    turn, artifact_id=tracking.result_artifact_id, stage=tracking.stage,
+                )
+            else:
+                return None
         else:
             return None
         if event is None:
@@ -77,6 +88,14 @@ class DirectorRuntimeFactReconciler:
             signal,
             runtime_execution_id=turn.runtime_execution_id,
         )
+
+    async def _proposal_event(self, turn: DirectorTurn) -> EventLog | None:
+        rows = await self._session.scalars(select(EventLog).where(
+            EventLog.project_id == turn.project_id, EventLog.actor_id == turn.actor_id,
+            EventLog.event_type == "proposal_decided",
+            EventLog.payload["notice"]["proposal_id"].as_string() == str(turn.proposal_id),
+        ).order_by(EventLog.occurred_at.desc(), EventLog.event_id.desc()).limit(1))
+        return rows.first()
 
     async def _execution_event(self, turn: DirectorTurn, *, run_id: UUID) -> EventLog | None:
         return (

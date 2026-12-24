@@ -465,7 +465,7 @@ class DirectorTurnService:
                 )
         if turn.runtime_execution_id is None:
             raise ValidationAppError(
-                "Director decision requires a LangGraph runtime binding",
+                "Director decision requires a runtime binding",
                 details={"code": "DIRECTOR_RUNTIME_BINDING_REQUIRED"},
             )
         summary["user_decision"] = audit

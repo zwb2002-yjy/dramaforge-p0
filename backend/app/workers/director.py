@@ -44,9 +44,6 @@ async def startup(ctx: dict[str, Any]) -> None:
             await recover_interrupted_director_turns(ctx)
         record_ready("worker-director")
         return
-    from app.director.runtime.checkpoint import verify_checkpoint_store
-
-    await verify_checkpoint_store(settings)
     ctx["director_consumer"] = DirectorEventConsumer(
         get_session_factory(),
         ctx["redis"],

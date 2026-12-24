@@ -1,4 +1,4 @@
-"""Adapters from the Director graph to persisted DramaForge domain facts."""
+"""Read persisted decisions and production facts for the Director Workflow."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from app.director.runtime.control import DirectorRuntimeControlService, RuntimeL
 from app.director.runtime.fence import lock_workflow_scope
 from app.director.runtime.heartbeat import LeaseHeartbeat
 from app.director.runtime.ports import RuntimeDecisionFact, RuntimeProposalFact
-from app.director.runtime.versions import WORKFLOW_V2, engine_version
+from app.director.runtime.versions import WORKFLOW_STEPS, engine_version
 from app.director.turn_models import DirectorTurn
 from app.events.models import EventLog
 from app.production.application.authorization import ProductionAuthorizations
@@ -123,7 +123,10 @@ class DirectorDomainRuntimeTools:
         async with self._factory() as session:
             await self._set_scope(session)
             turn = await self._turn(session)
-            if signal.reference_id == turn.id and turn.proposal_id is None:
+            if (
+                signal.reference_id == turn.id and turn.proposal_id is None
+                and turn.wait_reason == "runtime_decision_pending"
+            ):
                 decision = (turn.response_summary or {}).get("user_decision")
                 if (
                     not isinstance(decision, dict)
@@ -151,7 +154,10 @@ class DirectorDomainRuntimeTools:
                 DirectorProposal.id == proposal_reference,
                 DirectorProposal.project_id == self._scope.project_id,
             ))
-            if proposal is not None:
+            if (
+                proposal is not None and proposal.id == turn.proposal_id
+                and turn.wait_reason == "proposal_decision"
+            ):
                 items = list((await session.scalars(select(DirectorProposalItem).where(
                     DirectorProposalItem.proposal_id == proposal.id,
                     DirectorProposalItem.project_id == self._scope.project_id,
@@ -170,8 +176,21 @@ class DirectorDomainRuntimeTools:
                     decision_version=signal.expected_revision,
                     next_action="execute" if accepted and has_authorization else "complete",
                 )
-            if not isinstance(notice, dict) or notice.get("kind") != "formal_selected":
+            if (
+                turn.wait_reason != "confirm_candidate" or len(turn.node_run_ids or []) != 1
+                or not isinstance(notice, dict) or notice.get("kind") != "formal_selected"
+            ):
                 raise NotFoundError("Director decision fact not found")
+            tracking = await self._tracking_reader_factory(session)(
+                project_id=turn.project_id, run_id=UUID(str(turn.node_run_ids[0])),
+            )
+            if (
+                tracking.result_artifact_id is None or tracking.shot_id is None
+                or notice.get("artifact_id") != str(tracking.result_artifact_id)
+                or notice.get("shot_id") != str(tracking.shot_id)
+                or notice.get("stage") != tracking.stage
+            ):
+                raise NotFoundError("Director candidate decision fact not found")
             return RuntimeDecisionFact(
                 decision="accept",
                 decision_version=signal.expected_revision,
@@ -194,7 +213,7 @@ class DirectorDomainRuntimeTools:
         async with self._factory() as session:
             await self._set_scope(session)
             turn = None
-            if request.engine_version == engine_version(WORKFLOW_V2):
+            if request.engine_version == engine_version(WORKFLOW_STEPS):
                 if self._lease is None or self._heartbeat is None:
                     raise ConflictError(
                         "Director runtime authorization has no lease",

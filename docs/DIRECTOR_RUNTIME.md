@@ -23,10 +23,22 @@ goes. A lost worker is fenced and possibly submitted requests stay on their
 original receipts. Old Agent graph bindings preserve their identity and stored
 evidence. A queued old binding settles with `agent_engine_retired` before any call.
 
-The fixed Workflow still commits its own graph checkpoints synchronously. Its
-PostgreSQL saver can losslessly compress msgpack values from 4 KiB to 8 MiB when
-that saves at least one eighth. Backup and rollback readers retain support for
-ordinary values and `dramaforge-zlib-msgpack-v1` while Workflow uses that store.
+## Fixed Workflow waits
+
+`DirectorTurn` stores the current wait, proposal ID, command key, NodeRun ID and
+runtime revision. The original start wakeup supplies the frozen execution input.
+Proposal decisions and Formal selection reference persisted decisions. Production
+wakeups read the status of the NodeRun on the turn. The worker checks the wait,
+revision and lease before publishing progress. It commits the updated turn and
+signal outcome in one transaction. A worker retry reuses the original production
+authorization and command receipt even if the earlier worker failed after
+submission. The wait releases the worker. Reconciliation can schedule a missed
+notification from the original proposal, execution or Formal event.
+
+The legacy checkpoint schema remains for historical backups during the migration.
+Active Workflow dispatch requires the new binding. An unfinished old workflow
+retains its original identity and requires cutover reconciliation before it can
+advance. Project and production facts remain independently readable.
 
 ## Conversation history and memory
 

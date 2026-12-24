@@ -1044,7 +1044,7 @@ async def resume_director_runtime_turn(
     DirectorEngineRouter.engine_for(turn)
     if turn.runtime_execution_id is None or turn.runtime_revision is None:
         raise ConflictError(
-            "Director runtime has not reached a resumable checkpoint",
+            "Director runtime has not reached a durable wait",
             details={"code": "DIRECTOR_RUNTIME_NOT_RESUMABLE"},
         )
     runtime_execution_id = turn.runtime_execution_id
@@ -1103,7 +1103,7 @@ async def decide_director_runtime_turn(
         )
     if turn.runtime_execution_id is None or turn.runtime_revision is None:
         raise ConflictError(
-            "Director runtime has not reached a decision checkpoint",
+            "Director runtime has not reached a decision wait",
             details={"code": "DIRECTOR_RUNTIME_NOT_RESUMABLE"},
         )
     runtime_execution_id = turn.runtime_execution_id
@@ -1198,8 +1198,7 @@ async def stop_director_runtime_turn(
         ),
         turn_id=turn.id,
         request_id=body.request_id,
-        # A newly accepted Turn is stoppable before its first checkpoint.
-        # Revision 1 is the graph's initial state if the start wakeup won the race.
+        # A newly accepted Turn is stoppable before its first workflow step.
         expected_revision=body.expected_runtime_revision or 1,
     )
     await DirectorRuntimeControlService(session).request_stop(

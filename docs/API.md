@@ -1369,7 +1369,7 @@ Attempt状态不是可写API；不提供PATCH status、force-success、清unknow
 旧 Agent 的 stop 和过期收口按冻结身份区分租约。新的 Agent 轮次由业务控制行绑定 Python 循环。
 旧轮次排空和回归前不删除旧Turn租约或偷偷把旧checkpoint改成新格式；不恢复已退役的泛化stop路径。
 读DTO提供`control_protocol:legacy_agent|runtime`及可操作动作，客户端依服务事实选择入口，不按Turn.status猜路由。
-resume是恢复既有checkpoint/信号，不允许改模型或替换冻结scope；stopped/终态不能靠resume复活。
+Workflow resume 核对持久等待、原信号和修订。模型、冻结范围与已终止的轮次按原身份处理。
 超时、断网、未知提交先GET原requests/Turn/Operation；HTTP重连不新增模型或工具调用。
 停止只阻断未准入新副作用，迟到结果按原身份补证据；用户可从保留的成功产物继续人工创作，
 Director停用不夺走Production/Review/Editing的独立入口。

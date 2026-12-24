@@ -5,9 +5,8 @@ from uuid import uuid4
 
 import pytest
 from app.config import Settings
-from app.director.runtime.langgraph_adapter import ENGINE_VERSION, STATE_SCHEMA_VERSION
 from app.director.runtime.routing import DirectorEngineRouter
-from app.director.runtime.versions import WORKFLOW_V2, engine_version
+from app.director.runtime.versions import WORKFLOW_STEPS, engine_version
 from app.director.turn_models import DirectorTurn
 
 
@@ -58,8 +57,8 @@ async def test_enabled_new_turn_binds_exact_validated_engine_once() -> None:
     controls.bind.assert_awaited_once_with(
         project_id=turn.project_id,
         turn_id=turn.id,
-        engine_version=engine_version(WORKFLOW_V2),
-        state_schema_version=WORKFLOW_V2,
+        engine_version=engine_version(WORKFLOW_STEPS),
+        state_schema_version=WORKFLOW_STEPS,
     )
 
 
@@ -69,9 +68,9 @@ async def test_replay_keeps_the_exact_durable_engine() -> None:
     expected = object()
     controls.bind.return_value = expected
     turn = _turn()
-    turn.engine_version = ENGINE_VERSION
-    turn.state_schema_version = STATE_SCHEMA_VERSION
+    turn.engine_version = engine_version(WORKFLOW_STEPS)
+    turn.state_schema_version = WORKFLOW_STEPS
     turn.runtime_execution_id = uuid4()
     router = DirectorEngineRouter(settings=Settings(), controls=controls)
     assert await router.bind_new(turn, created=False) is expected
-    assert router.engine_for(turn) == "langgraph"
+    assert router.engine_for(turn) == "python"

@@ -104,7 +104,7 @@ DirectorInvocation
 DirectorInbox / DirectorWakeup
 Checkpoint
 Director Worker
-Director Runtime Flow（固定 Workflow 暂由 LangGraph 实现）
+Director Runtime Flow（按业务事实推进固定 Workflow）
 ```
 
 Director Runtime **只负责**：

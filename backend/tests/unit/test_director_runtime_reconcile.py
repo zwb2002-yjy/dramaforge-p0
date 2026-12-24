@@ -8,8 +8,8 @@ import pytest
 from app.contracts.director_runtime import ResumeSignal
 from app.contracts.domain_events import ExecutionChanged, FormalSelected
 from app.director.runtime.control import DirectorRuntimeControlService
-from app.director.runtime.langgraph_adapter import ENGINE_VERSION, STATE_SCHEMA_VERSION
 from app.director.runtime.models import DirectorRuntimeWakeup
+from app.director.runtime.versions import WORKFLOW_STEPS, engine_version
 from app.director.turn_service import DirectorTurnService
 from app.events.models import EventLog
 from app.execution.models import Artifact, NodeRun, ProviderOperation
@@ -71,7 +71,7 @@ async def test_worker_reconciles_only_matching_persisted_scope_and_event_once(
     )
     control = await DirectorRuntimeControlService(session).bind(
         project_id=project.id, turn_id=turn.id,
-        engine_version=ENGINE_VERSION, state_schema_version=STATE_SCHEMA_VERSION,
+        engine_version=engine_version(WORKFLOW_STEPS), state_schema_version=WORKFLOW_STEPS,
     )
     original_status = "awaiting_user" if formal else "awaiting_execution"
     turn.status = original_status

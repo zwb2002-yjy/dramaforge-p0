@@ -1,6 +1,6 @@
 # ARCHITECTURE_MAPPING — 当前代码到架构的映射
 
-未发布阶段每项能力使用单一路径：Director Agent 使用显式 Python 循环，固定 Workflow 使用 LangGraph；媒体在用户
+未发布阶段每项能力使用单一路径：Director Agent 使用显式 Python 循环，固定 Workflow 根据轮次和业务回执推进；媒体在用户
 确认计划后冻结模型、连接和凭证修订，Worker 不再现场重新选模型。未接入的模型
 Cutover / Policy / Handler 第二套表与服务、独立 Generation writer 和旧实验 ORM 已退役。
 当前模型来源、输入合同及可用性证据见 [MODEL_PROVIDER.md](MODEL_PROVIDER.md)，
@@ -29,7 +29,7 @@ Status: current（入口见 [CURRENT.md](CURRENT.md)）
 | api/v1、workers | HTTP/Arq/dispatcher 入站与命令转发 | KEEP；不能在这里复制业务与 Provider 执行规则 |
 | access、assets | 工作空间、Project、Story/Scene/Shot、资产与版本 | KEEP；域模型不是临时 UI 状态 |
 | director/assistant_*、proposal_*、story_* | 上下文、提案、显式部分接受 | KEEP；不自动创建媒体或 Formal |
-| director/runtime、turn_*、invocation*、inbox*、wakeup* | 有界导演编排、引擎身份、恢复与信号 | KEEP；Agent 使用应用内循环与调用回执，固定 Workflow 使用 LangGraph 等待；旧 Agent 图保留历史身份 |
+| director/runtime、turn_*、invocation*、inbox*、wakeup* | 有界导演编排、引擎身份、恢复与信号 | KEEP；Agent 使用应用内循环与调用回执，固定 Workflow 读取持久轮次和业务回执；旧图保留历史身份 |
 | director/creative_capabilities、workflows | 创作意图、模板、能力规划及镜头执行模板 | KEEP；逻辑职责与物理路径的整理另见待决问题 |
 | production/application、execution_plan、workbench_execution | 类型化业务命令、授权、冻结计划、生产受理 | KEEP；用户生成/修复不能改走底层队列 helper |
 | production/models、service、formal_selection、experiment_service、repair_service | Graph、当前 ExperimentBranch、显式 Formal、分步修复 | KEEP；当前实验创建已统一，不复活旧轨 |
@@ -181,7 +181,7 @@ MasterRun / BusinessFlow 持续执行，不把所有提案概括为尚无交接�
 | P2a 只读循环 | HTTP 持久受理与 Worker 领取、GET/stop、Turn/thread 关联、lease/control、工具审计与应用授权；复用 Project、Scene/Shot、Asset 读取 | 不同模型工具序列、错误反馈后纠正、上限/取消/重启/未知提交/压缩；零生产事实写入；停新受理仍保留审计读取 |
 | P2b 模型工具 | 对现有 ModelInspectionService、compile_preview、冻结快照增加工具接线 | 精确 revision、ordered references、native 参数正负测、语义 hash；零 Provider HTTP/NodeRun/Operation/token 写入；合同通过不等于账号/传输就绪 |
 | P3 提案 | 复用 proposal_creation/service/typed commands，仅创建 Proposal | 真实 ID、幂等、stale/跨项目/非法 operation 拒绝；超时查 receipt；Apply/部分接受/拒绝仍归用户，撤下工具后提案仍可处理 |
-| P4 Workflow 交接 | 接受后独立委托，创建关联的 Workflow Turn，复用现有授权/稳定 command_key/事件与 LangGraph | 一次授权最多受理原命令；乱序/重复事件、stop race、fencing、Worker 重启与未知提交无额外 Create；Manual 不依赖导演运行 |
+| P4 Workflow 交接 | 接受后独立委托，创建关联的 Workflow Turn，复用现有授权/稳定 command_key/事件与持久等待状态 | 一次授权最多受理原命令；乱序/重复事件、stop race、fencing、Worker 重启与未知提交无额外 Create；Manual 不依赖导演运行 |
 | 长对话延续与创意指导 | 同次响应的有来源软共识复用 Message/Turn，复用 Skill/Style/Creative 编译体系；不恢复旧摘要阶段 | 根来源与覆盖、修正/撤权/失效、预算、工具对齐、用户优先级；不增摘要调用、不替代实时 Formal/模型、不撤已保存事实 |
 | P6 可选 MCP | 确有外部需求时加入 client/adapter、显式 server allowlist、namespace/version | 恶意 schema/提示注入、工具变化、超时/断连/重复调用、路径和出网限制、脱敏；禁用外部服务不影响内部读链 |
 

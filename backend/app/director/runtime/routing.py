@@ -1,15 +1,15 @@
-"""Bind every executable Turn to the single durable Director engine."""
+"""Bind new Workflow turns to the durable business-step engine."""
 
 from typing import Literal
 
 from app.config import Settings
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.models import DirectorRuntimeControl
-from app.director.runtime.versions import WORKFLOW_V1, WORKFLOW_V2, bound_state, engine_version
+from app.director.runtime.versions import WORKFLOW_STEPS, bound_state, engine_version
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError
 
-DirectorEngine = Literal["langgraph"]
+DirectorEngine = Literal["python"]
 
 
 class DirectorEngineRouter:
@@ -41,8 +41,8 @@ class DirectorEngineRouter:
             return await self._controls.bind(
                 project_id=turn.project_id,
                 turn_id=turn.id,
-                engine_version=engine_version(WORKFLOW_V2),
-                state_schema_version=WORKFLOW_V2,
+                engine_version=engine_version(WORKFLOW_STEPS),
+                state_schema_version=WORKFLOW_STEPS,
             )
         raise ConflictError(
             "Director turn engine binding is invalid",
@@ -51,8 +51,8 @@ class DirectorEngineRouter:
 
     @staticmethod
     def engine_for(turn: DirectorTurn) -> DirectorEngine:
-        if bound_state(turn) in (WORKFLOW_V1, WORKFLOW_V2):
-            return "langgraph"
+        if bound_state(turn) == WORKFLOW_STEPS:
+            return "python"
         raise ConflictError(
             "Director turn is bound to an unsupported engine",
             details={

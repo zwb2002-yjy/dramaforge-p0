@@ -1,8 +1,7 @@
 """Read-only Director runtime capability + blocker read model.
 
-The Director runtime is only executable when the deployment selects the verified
-engine and its checkpoint store is configured. Every executable entry point must
-report that fact instead of offering a button that is guaranteed to fail.
+The fixed Workflow uses the application database for durable business waits.
+Report database configuration before admitting work that needs the worker.
 """
 
 from __future__ import annotations
@@ -26,21 +25,18 @@ class DirectorCapabilitiesRead(BaseModel):
     blocker_message: str | None = None
     # MANUAL production never depends on the Director worker or this engine.
     manual_production_available: bool = True
-    # Whether a checkpoint store is configured for the selected engine.
+    # Historical public field retained during the runtime dependency cutover.
     checkpoint_configured: bool = False
 
 
 def build_director_capabilities(settings: Settings) -> DirectorCapabilitiesRead:
     """Describe the effective engine and why a new runtime turn may be blocked."""
-    engine = settings.director_runtime_engine
-    checkpoint_configured = settings.database_url.startswith(
+    database_configured = settings.database_url.startswith(
         ("postgresql://", "postgresql+asyncpg://"),
     )
-    if not checkpoint_configured:
-        # Starting a turn without the checkpoint store would fail after the
-        # authorization was already persisted, so report it as a blocker now.
+    if not database_configured:
         return DirectorCapabilitiesRead(
-            effective_engine=engine,
+            effective_engine="python",
             runtime_turns_available=False,
             blocker_code=DIRECTOR_BLOCKER_CHECKPOINT_NOT_CONFIGURED,
             blocker_message=(
@@ -50,12 +46,12 @@ def build_director_capabilities(settings: Settings) -> DirectorCapabilitiesRead:
             checkpoint_configured=False,
         )
     return DirectorCapabilitiesRead(
-        effective_engine=engine,
+        effective_engine="python",
         runtime_turns_available=True,
         blocker_code=None,
         blocker_message=None,
         manual_production_available=True,
-        checkpoint_configured=True,
+        checkpoint_configured=False,
     )
 
 

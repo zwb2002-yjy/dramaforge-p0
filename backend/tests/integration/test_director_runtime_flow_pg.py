@@ -1,4 +1,4 @@
-"""D5 real Proposal -> durable wakeup -> LangGraph decision flow."""
+"""Fixed Workflow decisions and production facts through the durable wakeup queue."""
 
 import asyncio
 import os
@@ -18,6 +18,7 @@ from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
 from app.director.runtime.control import DirectorRuntimeControlService
 from app.director.runtime.models import DirectorRuntimeControl, DirectorRuntimeWakeup
+from app.director.runtime.reconcile import DirectorRuntimeFactReconciler
 from app.director.runtime.start import DirectorRuntimeStartService
 from app.director.runtime.wakeups import DirectorRuntimeWakeupService
 from app.director.turn_models import DirectorTurn
@@ -54,7 +55,7 @@ def event_loop_policy():
 
 
 @pytest.mark.asyncio
-async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
+async def test_stop_before_first_step_settles_start_and_stop_wakeups(
     monkeypatch: pytest.MonkeyPatch,
 ):
     dbname = f"dramaforge_d5_prestart_stop_{uuid4().hex[:8]}"
@@ -191,8 +192,9 @@ async def test_stop_before_first_checkpoint_settles_start_and_stop_wakeups(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("deliver_notice", [True, False])
 async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, deliver_notice: bool,
 ):
     dbname = f"dramaforge_d5_flow_{uuid4().hex[:8]}"
     await _create_database(dbname)
@@ -341,14 +343,21 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
                 for event in events
                 if (event.payload or {}).get("notice", {}).get("kind") == "proposal_decided"
             )
-            inbox_id = await receive_production_event(
-                session,
-                project_id=project.id,
-                event_id=decision_event.event_id,
-            )
-            assert await apply_director_wakeup(
-                session, inbox_id=inbox_id, production_read_factory=ProductionFacts,
-            )
+            if deliver_notice:
+                inbox_id = await receive_production_event(
+                    session,
+                    project_id=project.id,
+                    event_id=decision_event.event_id,
+                )
+                assert await apply_director_wakeup(
+                    session, inbox_id=inbox_id, production_read_factory=ProductionFacts,
+                )
+            else:
+                recovered = await DirectorRuntimeFactReconciler(
+                    session, read_tracking=ProductionFacts(session).tracking,
+                ).reconcile(waiting)
+                assert recovered is not None
+                assert recovered.payload["reference_id"] == str(decision_event.event_id)
             runtime_wakeup = await session.scalar(
                 select(DirectorRuntimeWakeup).where(
                     DirectorRuntimeWakeup.runtime_execution_id == turn.runtime_execution_id,
@@ -749,7 +758,7 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
 
         if formal_first:
             # Early Formal stays canonical, but cannot resume the runtime while
-            # it is interrupted on the production-fact checkpoint.
+            # it is waiting for the production fact.
             await deliver_event(formal_event_id)
             assert await pending_resume() is None
         await deliver_event(terminal_event_id)

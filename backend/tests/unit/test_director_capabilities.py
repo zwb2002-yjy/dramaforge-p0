@@ -27,18 +27,18 @@ def test_old_engine_configuration_is_rejected() -> None:
         _settings(director_runtime_engine="legacy")
 
 
-def test_langgraph_without_a_checkpoint_store_is_still_blocked() -> None:
+def test_workflow_without_application_database_is_blocked() -> None:
     capabilities = build_director_capabilities(
         _settings(director_runtime_engine="langgraph", database_url="")
     )
 
-    assert capabilities.effective_engine == "langgraph"
+    assert capabilities.effective_engine == "python"
     assert capabilities.runtime_turns_available is False
     assert capabilities.blocker_code == DIRECTOR_BLOCKER_CHECKPOINT_NOT_CONFIGURED
     assert capabilities.checkpoint_configured is False
 
 
-def test_langgraph_with_a_checkpoint_store_is_available() -> None:
+def test_workflow_with_application_database_is_available() -> None:
     capabilities = build_director_capabilities(
         _settings(
             director_runtime_engine="langgraph",
@@ -49,8 +49,8 @@ def test_langgraph_with_a_checkpoint_store_is_available() -> None:
     assert capabilities.runtime_turns_available is True
     assert capabilities.blocker_code is None
     assert capabilities.blocker_message is None
-    assert capabilities.checkpoint_configured is True
-    # A whitespace-only DSN is not a configured store.
+    assert capabilities.checkpoint_configured is False
+    # A whitespace-only DSN is not a configured database.
     blank = build_director_capabilities(
         _settings(director_runtime_engine="langgraph", database_url="   ")
     )

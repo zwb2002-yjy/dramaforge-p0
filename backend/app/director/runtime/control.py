@@ -15,7 +15,7 @@ from app.contracts.director_runtime import ResumeSignal
 from app.director.agent_audit import fingerprint
 from app.director.runtime.checkpoint_refs import CheckpointRef, validate_reference
 from app.director.runtime.models import DirectorRuntimeControl, DirectorRuntimeSignalClaim
-from app.director.runtime.versions import AGENT_V2, WORKFLOW_V2, bound_state
+from app.director.runtime.versions import AGENT_V2, WORKFLOW_STEPS, WORKFLOW_V2, bound_state
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
@@ -341,6 +341,9 @@ class DirectorRuntimeControlService:
         )
         if existing is not None:
             self._require_same_signal(existing, signal)
+            if existing.outcome is None and row.state_schema_version == WORKFLOW_STEPS:
+                existing.lease_epoch = lease.epoch
+                await self._session.flush()
             return False
         claim = DirectorRuntimeSignalClaim(
             signal_id=signal.signal_id,
@@ -350,8 +353,10 @@ class DirectorRuntimeControlService:
             reference_id=signal.reference_id,
             expected_revision=signal.expected_revision,
             lease_epoch=lease.epoch,
-            request_hash=(fingerprint(signal.model_dump(mode="json"))
-                          if row.state_schema_version in {AGENT_V2, WORKFLOW_V2} else None),
+            request_hash=(
+                fingerprint(signal.model_dump(mode="json"))
+                if row.state_schema_version in {AGENT_V2, WORKFLOW_STEPS, WORKFLOW_V2} else None
+            ),
         )
         try:
             async with self._session.begin_nested():
@@ -394,11 +399,11 @@ class DirectorRuntimeControlService:
 
     async def settle_signal(
         self, *, signal: ResumeSignal, runtime_execution_id: UUID,
-        revision: int, obsolete: bool = False,
+        revision: int, obsolete: bool = False, lease_epoch: int | None = None,
     ) -> None:
         """Settle a claim while the caller holds the Control lock for this epoch."""
         row = await self._signal_row(signal, runtime_execution_id)
-        if row is None:
+        if row is None or (lease_epoch is not None and lease_epoch != row.lease_epoch):
             raise self._stale_lease()
         if row.outcome is None:
             row.outcome = "obsolete" if obsolete else "applied"

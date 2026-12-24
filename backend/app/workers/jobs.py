@@ -218,7 +218,7 @@ async def reconcile_waiting_director_turns(ctx: dict[str, Any]) -> dict[str, int
                             updates={
                                 "wait_reason": "runtime_binding_missing",
                                 "last_error": (
-                                    "Director turn has no LangGraph runtime binding; "
+                                    "Director turn has no runtime binding; "
                                     "legacy coordination is not resumed."
                                 ),
                             },

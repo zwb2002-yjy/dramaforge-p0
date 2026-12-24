@@ -18,19 +18,20 @@ _LANGGRAPH = version("langgraph")
 
 
 AGENT_LOOP: Literal["director-agent-loop-v1"] = "director-agent-loop-v1"
-DirectorState = LangGraphState | Literal["director-agent-loop-v1"]
+WORKFLOW_STEPS: Literal["director-workflow-steps-v1"] = "director-workflow-steps-v1"
+DirectorState = LangGraphState | Literal["director-agent-loop-v1", "director-workflow-steps-v1"]
 
 
 def engine_version(state: DirectorState) -> str:
-    if state == AGENT_LOOP:
-        return "python:director-agent-loop-v1"
+    if state in {AGENT_LOOP, WORKFLOW_STEPS}:
+        return f"python:{state}"
     return f"langgraph:{_LANGGRAPH}:{state}"
 
 
 def bound_state(turn: DirectorTurn) -> DirectorState:
     allowed = (
         (AGENT_V1, AGENT_V2, AGENT_LOOP) if turn.turn_kind == "agent"
-        else (WORKFLOW_V1, WORKFLOW_V2)
+        else (WORKFLOW_V1, WORKFLOW_V2, WORKFLOW_STEPS)
     )
     if turn.runtime_execution_id is not None:
         for state in allowed:

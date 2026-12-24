@@ -221,9 +221,9 @@ def test_legacy_turn_mutation_routes_are_not_served(api: tuple[TestClient, Any])
     ).status_code == 404
 
 
-def test_runtime_stop_is_accepted_before_first_checkpoint(api):
-    from app.director.runtime.langgraph_adapter import ENGINE_VERSION, STATE_SCHEMA_VERSION
+def test_runtime_stop_is_accepted_before_first_step(api):
     from app.director.runtime.models import DirectorRuntimeControl, DirectorRuntimeWakeup
+    from app.director.runtime.versions import WORKFLOW_STEPS, engine_version
     from sqlalchemy import select
 
     client, factory = api
@@ -238,16 +238,16 @@ def test_runtime_stop_is_accepted_before_first_checkpoint(api):
             assert row is not None
             row.status = "queued"
             row.wait_reason = None
-            row.engine_version = ENGINE_VERSION
-            row.state_schema_version = STATE_SCHEMA_VERSION
+            row.engine_version = engine_version(WORKFLOW_STEPS)
+            row.state_schema_version = WORKFLOW_STEPS
             row.runtime_execution_id = execution_id
             row.runtime_revision = None
             session.add(DirectorRuntimeControl(
                 runtime_execution_id=execution_id,
                 project_id=row.project_id,
                 turn_id=row.id,
-                engine_version=ENGINE_VERSION,
-                state_schema_version=STATE_SCHEMA_VERSION,
+                engine_version=engine_version(WORKFLOW_STEPS),
+                state_schema_version=WORKFLOW_STEPS,
                 status="active",
             ))
             await session.commit()
@@ -285,8 +285,8 @@ def test_runtime_stop_is_accepted_before_first_checkpoint(api):
 
 
 def test_runtime_detached_decision_persists_fact_and_wakeup(api):
-    from app.director.runtime.langgraph_adapter import ENGINE_VERSION, STATE_SCHEMA_VERSION
     from app.director.runtime.models import DirectorRuntimeControl, DirectorRuntimeWakeup
+    from app.director.runtime.versions import WORKFLOW_STEPS, engine_version
     from sqlalchemy import select
 
     client, factory = api
@@ -306,16 +306,16 @@ def test_runtime_detached_decision_persists_fact_and_wakeup(api):
             }
             row.node_run_ids = []
             row.dispatched_command_key = None
-            row.engine_version = ENGINE_VERSION
-            row.state_schema_version = STATE_SCHEMA_VERSION
+            row.engine_version = engine_version(WORKFLOW_STEPS)
+            row.state_schema_version = WORKFLOW_STEPS
             row.runtime_execution_id = execution_id
             row.runtime_revision = 2
             session.add(DirectorRuntimeControl(
                 runtime_execution_id=execution_id,
                 project_id=row.project_id,
                 turn_id=row.id,
-                engine_version=ENGINE_VERSION,
-                state_schema_version=STATE_SCHEMA_VERSION,
+                engine_version=engine_version(WORKFLOW_STEPS),
+                state_schema_version=WORKFLOW_STEPS,
                 status="waiting",
             ))
             await session.commit()
