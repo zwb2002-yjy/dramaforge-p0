@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import pytest
 from app.config import Settings
-from app.director.runtime.capabilities import DIRECTOR_BLOCKER_CHECKPOINT_NOT_CONFIGURED
+from app.director.runtime.capabilities import DIRECTOR_BLOCKER_DATABASE_NOT_CONFIGURED
 from app.director.runtime.start import DirectorRuntimeStartService
 from app.production.application import batch_production as batch
 from app.shared.errors import ConflictError
@@ -87,7 +87,7 @@ async def test_minio_operations_run_off_event_loop() -> None:
     "entrypoint",
     ["accept", "accept_existing_new_turn", "accept_existing_detached_turn"],
 )
-async def test_director_start_fails_before_db_write_without_checkpoint(entrypoint: str) -> None:
+async def test_director_start_fails_before_db_write_without_database(entrypoint: str) -> None:
     session = AsyncMock()
     service = DirectorRuntimeStartService(
         session,
@@ -108,7 +108,7 @@ async def test_director_start_fails_before_db_write_without_checkpoint(entrypoin
         )
     with pytest.raises(ConflictError) as exc:
         await call
-    assert exc.value.details["code"] == DIRECTOR_BLOCKER_CHECKPOINT_NOT_CONFIGURED
+    assert exc.value.details["code"] == DIRECTOR_BLOCKER_DATABASE_NOT_CONFIGURED
     session.execute.assert_not_awaited()
     session.flush.assert_not_awaited()
 
