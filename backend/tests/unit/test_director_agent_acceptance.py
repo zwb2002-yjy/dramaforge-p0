@@ -475,6 +475,50 @@ async def test_acceptance_keeps_the_frozen_tool_contract_for_later_execution(
     assert saved.context_hash == turn.context_hash
 
 
+async def test_compact_tool_grants_share_specs_and_reject_missing_evidence(agent_world):
+    from app.director.agent_tools import ToolRegistry, openai_tools_from_specs
+    from app.director.invocation_models import DirectorToolContract
+    from app.director.journal_parts import load_tool_contracts
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    model = ScriptedModel(AgentModelResponse(text="Read complete."))
+    first = await accept_turn(
+        world, thread.id, AgentRequest(content="Read my shot", request_key="tools-first"),
+        model=model,
+    )
+    assert (await execute(world, first, model=model)).status == "completed"
+    second_model = ScriptedModel()
+    second = await accept_turn(
+        world, thread.id, AgentRequest(content="Read again", request_key="tools-second"),
+        model=second_model,
+    )
+    async with world.factory.begin() as session:
+        prior = await session.get(DirectorTurn, first.turn_id)
+        current = await session.get(DirectorTurn, second.turn_id)
+        assert prior is not None and current is not None
+        grants = current.intent_snapshot["tools"]
+        assert grants == prior.intent_snapshot["tools"]
+        assert all("contract_ref" in row and "input_schema" not in row for row in grants)
+        full = await load_tool_contracts(session, project_id=current.project_id, grants=grants)
+        # The pre-migration inline grants resolve in the same order independent
+        # of a later registry; the current registry still gates execution.
+        assert await load_tool_contracts(
+            session, project_id=current.project_id, grants=full,
+        ) == full
+        context = world.service._context.execution_context(current)
+        specs = ToolRegistry().frozen_specs(context, full)
+        assert openai_tools_from_specs(specs) == model.calls[0]["tools"]
+        saved = list(await session.scalars(select(DirectorToolContract).where(
+            DirectorToolContract.project_id == current.project_id,
+        )))
+        assert {row.digest for row in saved} == {row["contract_ref"] for row in grants}
+        await session.delete(saved[0])
+    halted = await execute(world, second, model=second_model)
+    assert halted.status == "failed" and halted.stop_reason == "tool_contract_changed"
+    assert not second_model.calls
+
+
 async def test_selected_candidate_is_bound_to_messages_and_replay(agent_world: AgentWorld) -> None:
     from app.director.agent_contracts import AgentUIContext, SelectedReference
     from app.execution.models import Artifact

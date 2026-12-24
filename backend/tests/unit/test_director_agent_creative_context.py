@@ -27,6 +27,7 @@ from app.director.creative_capabilities.skill_library import (
     WORK_METHODS,
 )
 from app.director.invocation_models import DirectorInvocation
+from app.director.invocations import InvocationService
 from app.director.proposal_creation import ProposalItemDraft, create_proposal
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.turn_models import DirectorTurn
@@ -409,10 +410,11 @@ async def test_service_freezes_real_adopted_context_and_rechecks_it_without_read
         )
         assert turn is not None and invocation is not None
         assert invocation.status == "completed"
-        assert invocation.request_snapshot["messages"] == [
+        snapshot = await InvocationService(session).read_request(invocation)
+        assert snapshot["messages"] == [
             message.model_dump(mode="json") for message in sent_messages
         ]
-        assert invocation.request_snapshot["tools"] == model.calls[0]["tools"]
+        assert snapshot["tools"] == model.calls[0]["tools"]
         assert turn.intent_snapshot["creative_state"] == sent_creative
         assert turn.input_versions == {}
         assert sent_creative["observed_versions"][f"scene:{scene_id}"] == scene_version

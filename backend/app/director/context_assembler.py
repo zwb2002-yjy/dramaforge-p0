@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
 from sqlalchemy import select
@@ -63,6 +63,7 @@ from app.director.context_calibration import sample_context_calibration
 from app.director.frame_review import frame_review_instruction
 from app.director.history_ancestors import include_ancestor_hits
 from app.director.history_scope import admission_clock, with_question_sources
+from app.director.journal_parts import freeze_tool_contracts
 from app.director.library_tools import LIBRARY_TOOLS
 from app.director.master_run_models import DirectorMasterRun
 from app.director.master_runs import (
@@ -373,6 +374,9 @@ class ContextAssembler:
             except AppError as exc:
                 exc.details = {**exc.details, "request_accepted": False}
                 raise
+        snapshot["tools"] = await freeze_tool_contracts(
+            session, project_id=project.id, specs=cast(list[dict[str, object]], snapshot["tools"]),
+        )
         return model, snapshot, history
 
     def execution_context(self, turn: DirectorTurn) -> ToolContext:

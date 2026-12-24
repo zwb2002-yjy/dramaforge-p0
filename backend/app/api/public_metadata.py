@@ -67,8 +67,9 @@ def public_source_metadata(
 ) -> PublicMetadata:
     # Recurse only into named application metadata containers. Body fields, native
     # options and user text are opaque and keep their original meaning.
-    values = deepcopy(dict(record or {}))
-    redacted = _remove_at(values, ())
+    source = record or {}
+    redacted = bool(source.keys() & _SOURCE_FIELDS)
+    values = {key: deepcopy(value) for key, value in source.items() if key not in _SOURCE_FIELDS}
     for path in paths:
         redacted |= _remove_at(values, path)
     return PublicMetadata(values, redacted)

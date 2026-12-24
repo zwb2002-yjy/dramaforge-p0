@@ -50,6 +50,7 @@ from app.director.history_vision import (
 )
 from app.director.invocation_models import DirectorInvocation
 from app.director.invocations import InvocationService
+from app.director.journal_parts import JournalEvidenceUnavailable
 from app.director.model_context_evidence import (
     invocation_context_projection,
     measure_model_context,
@@ -185,13 +186,17 @@ class AgentModelCalls:
             # final admission, its committed marker, and the actual model request.
             async with AsyncExitStack() as submission_slot:
                 await submission_slot.enter_async_context(gate)
-                outcome = await self._model_call_pass(
-                    turn_id, lease, model, original_messages, tools, step,
-                    context_evidence=context_evidence, prepared=prepared,
-                    history_frames=history_frames, initial_sources=initial_sources, checked=checked,
-                    minimum_omitted_history_groups=minimum_omitted_history_groups,
-                    omit_optional_facts=omit_optional_facts,
-                )
+                try:
+                    outcome = await self._model_call_pass(
+                        turn_id, lease, model, original_messages, tools, step,
+                        context_evidence=context_evidence, prepared=prepared,
+                        history_frames=history_frames, initial_sources=initial_sources,
+                        checked=checked,
+                        minimum_omitted_history_groups=minimum_omitted_history_groups,
+                        omit_optional_facts=omit_optional_facts,
+                    )
+                except JournalEvidenceUnavailable as exc:
+                    raise AgentHalt("request_evidence_unavailable") from exc
                 if isinstance(outcome, _Submission):
                     return await self._generate(
                         outcome, model=model, prepared=prepared, lease=lease, turn_id=turn_id,
@@ -575,6 +580,7 @@ class AgentModelCalls:
                 },
                 output_schema=contract.model_json_schema(),
                 intent_version=turn.context_hash,
+                fragment_request=True,
             )
             if invocation.status == "completed":
                 await self._project_model_evidence(session, turn, update_transport=False)

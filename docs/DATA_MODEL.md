@@ -2,7 +2,7 @@
 
 Status: current
 Date: 2026-12-03
-Alembic head: `0006_director_memory_promotions`。现行安装链从 `0001_initial_schema` 的空库快照起步，依次增加历史全文检索、对话插话、个人创作技能、任务根引用和记忆提升。旧日期编号迁移链留在 Git 历史，不支持原地跨链升级。
+Alembic head: `0007_director_request_journal`。现行安装链从 `0001_initial_schema` 的空库快照起步，依次增加历史全文检索、对话插话、个人创作技能、任务根引用、记忆提升和 Director 请求片段。旧日期编号迁移链留在 Git 历史，不支持原地跨链升级。
 
 `0001_initial_schema` 在线执行前检查 `public`、`app` 和 `director_runtime_checkpoints`：
 除 `alembic_version` 外已有表、视图、物化视图、序列或外部表时拒绝升级，要求空库。
@@ -94,7 +94,7 @@ projects → event_log / outbox_events / outbox_dead_letters
 | Approved commands | production_command_authorizations | app/production/command_models.py |
 | Execution | graph_nodes, graph_edges, node_runs, artifacts, provider_operations, shot_human_locks | app/execution/models.py |
 | Assistant | director_threads, director_messages, director_proposals, director_proposal_items | app/director/assistant_models.py and proposal_models.py |
-| Director turns | director_turns, director_invocations, director_inbox, director_wakeups | app/director/turn_models.py, invocation_models.py, inbox_models.py |
+| Director turns | director_turns, director_invocations, director_tool_contracts, director_request_fragments, director_inbox, director_wakeups | app/director/turn_models.py, invocation_models.py, inbox_models.py |
 | Director engine control | director_runtime_controls, director_runtime_wakeups, director_runtime_signal_claims | app/director/runtime/models.py |
 | Review/Delivery | review_annotations, human_review_decisions, exports, export_items | app/delivery/models.py |
 | Staged repair | repair_requests, repair_steps | app/production/models.py |

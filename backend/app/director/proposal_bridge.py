@@ -77,6 +77,8 @@ from app.director.film_revision import (
 )
 from app.director.film_timing_advice import timing_drafts
 from app.director.invocation_models import DirectorInvocation
+from app.director.invocations import InvocationService
+from app.director.journal_parts import JournalEvidenceUnavailable, load_tool_contracts
 from app.director.library_citations import select_citations
 from app.director.library_tools import (
     KnowledgeSearchInput,
@@ -231,14 +233,17 @@ class ProposalBridge:
         required_fields = {edit.shot_id: edit.field for edit in inputs.shots}
         # A read emitted alongside the proposal, or omitted by context fitting,
         # cannot have informed the model's decision.
-        messages = await session.scalar(
-            select(DirectorInvocation.request_snapshot["messages"]).where(
+        invocation = await session.scalar(
+            select(DirectorInvocation).where(
                 DirectorInvocation.project_id == turn.project_id,
                 DirectorInvocation.turn_id == turn.id,
                 DirectorInvocation.invocation_key == f"agent:model:{turn.step_count}",
                 DirectorInvocation.status == "completed",
             )
         )
+        if invocation is None:
+            return []
+        messages = (await InvocationService(session).read_request(invocation)).get("messages")
         sent: dict[str, object] = {}
         for message in messages if isinstance(messages, list) else ():
             if not isinstance(message, dict) or message.get("role") != "tool":
@@ -312,8 +317,13 @@ class ProposalBridge:
         async with self._tool_transaction() as (session, audit):
             turn = await self._context.guard(session, context.turn_id, lease)
             try:
-                specs = self._registry.frozen_specs(context, turn.intent_snapshot.get("tools"))
-            except ValueError as exc:
+                specs = self._registry.frozen_specs(
+                    context, await load_tool_contracts(
+                        session, project_id=turn.project_id,
+                        grants=turn.intent_snapshot.get("tools"),
+                    ),
+                )
+            except (JournalEvidenceUnavailable, ValueError) as exc:
                 raise AgentHalt("tool_contract_changed") from exc
             spec = next((item for item in specs if item.name == call.name), None)
             skill_snapshot = turn.intent_snapshot.get("skills")

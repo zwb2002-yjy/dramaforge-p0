@@ -16,6 +16,7 @@ from app.director.agent_sessions import AgentSessions
 from app.director.agent_sources import AgentSourceBasis, merge_source_bases
 from app.director.assistant_models import DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
+from app.director.journal_parts import JournalEvidenceUnavailable, load_tool_contracts
 from app.director.personal_skill import PERSONAL_SKILL_VERSION
 from app.director.runtime.checkpoint_refs import CheckpointRef, read_reference
 from app.director.runtime.control import DirectorRuntimeControlService
@@ -28,14 +29,6 @@ _CONTINUABLE_REASONS = AUTOMATIC_CONTINUATION_REASONS | {
     "deadline_exceeded", "insufficient_balance", "quota_exhausted",
 }
 _RECALL_BYTES = 8_192
-
-
-def _read_names(turn: DirectorTurn) -> frozenset[str]:
-    specs = turn.intent_snapshot.get("tools")
-    return frozenset(
-        item["name"] for item in specs if isinstance(item, dict)
-        and item.get("risk") == "READ" and isinstance(item.get("name"), str)
-    ) if isinstance(specs, list) else frozenset()
 
 
 async def can_continue_checkpoint(
@@ -56,7 +49,16 @@ async def can_continue_checkpoint(
         DirectorInvocation.status.in_(("submission_started", "unknown_submission")),
     ).limit(1)) is not None:
         return False
-    names = _read_names(turn)
+    try:
+        specs = await load_tool_contracts(
+            session, project_id=turn.project_id, grants=turn.intent_snapshot.get("tools"),
+        )
+    except JournalEvidenceUnavailable:
+        return False
+    names = frozenset(
+        name for item in specs
+        if item.get("risk") == "READ" and isinstance(name := item.get("name"), str)
+    )
     return await session.scalar(select(DirectorToolCall.id).where(
         DirectorToolCall.project_id == turn.project_id, DirectorToolCall.turn_id == turn.id,
         (DirectorToolCall.status != "completed") | ~DirectorToolCall.tool_name.in_(names),

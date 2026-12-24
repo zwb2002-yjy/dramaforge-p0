@@ -43,6 +43,7 @@ from app.director.assistant_models import (
 from app.director.effect_metrics import percentile95
 from app.director.interjections import DirectorInterjectionBody
 from app.director.invocation_models import DirectorInvocation
+from app.director.invocations import InvocationService
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.runtime.checkpoint import scoped_checkpointer
 from app.director.runtime.models import DirectorRuntimeControl
@@ -672,6 +673,7 @@ async def test_director_request_journal_bind_bytes(agent_runtime, reads):
     model = ScriptedModel(*actions, AgentModelResponse(text="Review complete."))
     table_names = (
         "director_turns", "director_invocations", "director_tool_calls", "director_messages",
+        "director_tool_contracts", "director_request_fragments",
     )
     text_bytes: Counter[str] = Counter()
     statements: Counter[str] = Counter()
@@ -690,6 +692,9 @@ async def test_director_request_journal_bind_bytes(agent_runtime, reads):
                 len(value.encode("utf-8")) for value in row if isinstance(value, str)
             )
             names = compiled.positiontup
+            if table_name == "director_turns" and "response_summary" in names:
+                summary = json.loads(row[names.index("response_summary")])
+                assert "passes" not in summary.get("context", {})
             if table_name == "director_invocations" and "request_snapshot" in names:
                 snapshot = row[names.index("request_snapshot")]
                 assert isinstance(snapshot, str)
@@ -708,10 +713,30 @@ async def test_director_request_journal_bind_bytes(agent_runtime, reads):
     assert (result.status, result.tool_calls, result.model_calls) == ("completed", reads, reads + 1)
     assert len(request_bytes) == reads + 1
     assert set(text_bytes) == set(table_names)
-    assert request_bytes[-1] > request_bytes[0]
+    async with runtime.factory() as session:
+        journal = InvocationService(session)
+        invocations = await journal.list_for_turn(
+            project_id=runtime.project_id, turn_id=result.turn_id,
+        )
+        original_bytes = 0
+        for row in invocations:
+            original_bytes += len(json.dumps(await journal.read_request(row)).encode())
+        turn = await session.get(DirectorTurn, result.turn_id)
+        assert turn is not None and turn.response_summary["context"]["pass_count"] == reads + 1
+        context = await journal.context_evidence(turn)
+        assert context is not None
+        assert [row["step"] for row in context["passes"]] == list(range(1, reads + 2))
+    packed_bytes = (
+        sum(request_bytes) + text_bytes["director_request_fragments"]
+        + text_bytes["director_tool_contracts"]
+    )
+    if reads == 32:
+        assert packed_bytes < original_bytes / 3
     print("Director Worker journal bytes:", json.dumps({
         "reads": reads, "statements": dict(statements), "text_json_bind_bytes": dict(text_bytes),
         "request_snapshot_bytes": sum(request_bytes),
+        "reconstructed_inline_request_bytes": original_bytes,
+        "request_and_contract_bind_bytes": packed_bytes,
         "first_request_bytes": request_bytes[0], "last_request_bytes": request_bytes[-1],
     }, sort_keys=True))
 

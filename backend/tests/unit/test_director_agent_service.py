@@ -31,6 +31,7 @@ from app.director.agent_memory import select_memory as real_select_memory
 from app.director.agent_service import DirectorAgentService
 from app.director.assistant_models import DirectorMessage, DirectorToolCall
 from app.director.invocation_models import DirectorInvocation
+from app.director.invocations import InvocationService
 from app.director.personal_skill import DirectorPersonalSkillSave, read_personal_skill
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.research_discussion import KnowledgeDiscussionRef, ResearchDiscussionRef
@@ -417,7 +418,9 @@ async def test_measured_limit_rejection_sheds_history_in_one_jump(agent_world, m
         assert context["prompt_tokens"] == 100 and context["completion_tokens"] == 30
         assert context["utilization"] == 100 / 16384
         assert context["compaction"]["boundary"] == 2
-        assert context["passes"][0]["reserved_output_tokens"] == 4096
+        assert context["pass_count"] == 1 and "passes" not in context
+        detail = await InvocationService(session).context_evidence(turn)
+        assert detail is not None and detail["passes"][0]["reserved_output_tokens"] == 4096
         public_metrics = json.dumps(call.response_summary["context_metrics"], ensure_ascii=False)
         assert all(secret not in public_metrics for secret in (
             "jump-request-proof", "synthetic-data-key", "继续当前方案", "素雅画风",
@@ -608,7 +611,7 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
             else:
                 assert result.transport_status == "unknown_submission"
             assert len(generated) == len(calls) == 1
-            snapshot = calls[0].request_snapshot
+            snapshot = await InvocationService(session).read_request(calls[0])
             actual = json.dumps({
                 "messages": snapshot["messages"], "tools": snapshot["tools"],
             }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
@@ -629,7 +632,10 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
             context = turn.response_summary["context"]
             assert context["fitting"]["bucket_bytes"] == projection.pop("bucket_bytes")
             assert {key: context[key] for key in projection} == projection
-            assert context["passes"][0]["compaction"]["boundary"] == int(fits_after_omission)
+            assert context["pass_count"] == 1 and "passes" not in context
+            detail = await InvocationService(session).context_evidence(turn)
+            assert detail is not None
+            assert detail["passes"][0]["compaction"]["boundary"] == int(fits_after_omission)
             original_input_hash = calls[0].input_hash
             original_snapshot = json.dumps(snapshot, sort_keys=True)
         else:
@@ -659,7 +665,9 @@ async def test_token_window_refits_only_complete_history_and_records_the_actual_
                 DirectorInvocation.turn_id == current_turn_id,
             )))
             assert saved.input_hash == original_input_hash
-            assert json.dumps(saved.request_snapshot, sort_keys=True) == original_snapshot
+            assert json.dumps(
+                await InvocationService(session).read_request(saved), sort_keys=True,
+            ) == original_snapshot
 
 
 async def test_plain_conversation_discovers_and_reads_original_confirmed_plan(agent_world):
@@ -933,7 +941,10 @@ async def test_metrics_stream_uses_observed_first_delta_and_aggregates_model_pas
     assert "私有" not in json.dumps(latest, ensure_ascii=False)
     async with world.factory() as session:
         turn = await session.get(DirectorTurn, accepted.turn_id)
-        assert all(turn.response_summary["context"][key] == value for key, value in latest.items())
+        assert "passes" not in turn.response_summary["context"]
+        detail = await InvocationService(session).context_evidence(turn)
+        assert detail is not None
+        assert {key: detail[key] for key in latest} == latest
     # A worker replay reads terminal evidence without observing it again.
     assert await execute(world, accepted, model=model) == result
     expected_error = 0 if failure else sum(

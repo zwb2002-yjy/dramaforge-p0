@@ -61,6 +61,7 @@ const reconnect = "导演暂时连不上所选模型。请稍后再试，或到�
 const errors: Record<string, string> = {
   context_limit: largeRequest,
   context_stale: "无法核对本轮所用内容的版本或许可。请先核对资料及本次用途，再重新发起。",
+  request_evidence_unavailable: "无法完整核对原请求。本轮未自动重发，请先检查原轮次。",
   DIRECTOR_CONTEXT_TOO_LARGE: largeRequest,
   DIRECTOR_CREATIVE_CONTEXT_TOO_LARGE: largeRequest,
   DIRECTOR_TOKEN_CONTEXT_LIMIT: largeRequest,

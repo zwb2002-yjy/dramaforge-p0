@@ -27,6 +27,8 @@ from app.director.agent_sources import (
 )
 from app.director.assistant_models import DirectorMessage, DirectorPersonalSkillRevision
 from app.director.invocation_models import DirectorInvocation
+from app.director.invocations import InvocationService
+from app.director.journal_parts import JournalEvidenceUnavailable
 from app.director.memory_audit import MemoryAuditReason as MemoryAuditReason
 from app.director.memory_audit import (
     MemoryRejection,
@@ -546,7 +548,10 @@ async def complete_memory(
     labels = await memory_labels(session, turn=turn, history=history, selected=selected)
     if reply.answer == message.content and not response.get("tool_calls"):
         labels["current_answer"] = SourceLabel(message)
-    sent_raw = invocation.request_snapshot.get("messages")
+    try:
+        sent_raw = (await InvocationService(session).read_request(invocation)).get("messages")
+    except JournalEvidenceUnavailable:
+        return invalid_memory_audit("invocation_unavailable", previous=selected.audit)
     sent = [row for row in sent_raw if isinstance(row, dict)] if isinstance(sent_raw, list) else []
     current = labels.get("current_user")
     # Admission verifies the choice against the latest assistant question. Only its

@@ -67,6 +67,8 @@ from app.director.director_telemetry import observe_director_settlement
 from app.director.effect_metrics import requires_tools, runtime_effect_verdict
 from app.director.frame_review import frame_review_answer
 from app.director.interjections import consume_interjections
+from app.director.invocations import InvocationService
+from app.director.journal_parts import JournalEvidenceUnavailable, load_tool_contracts
 from app.director.library_citations import select_citations, visible_citations
 from app.director.research_discussion import is_excerpt_discussion
 from app.director.runtime.checkpoint_refs import CheckpointRef, epoch_key
@@ -221,9 +223,12 @@ class TurnLifecycle:
                 context = self._context.execution_context(turn)
                 try:
                     frozen_tools = self._registry.frozen_specs(
-                        context, turn.intent_snapshot.get("tools")
+                        context, await load_tool_contracts(
+                            session, project_id=turn.project_id,
+                            grants=turn.intent_snapshot.get("tools"),
+                        ),
                     )
-                except ValueError as exc:
+                except (JournalEvidenceUnavailable, ValueError) as exc:
                     raise AgentHalt("tool_contract_changed") from exc
                 messages, initial_sources = await self._context.execution_inputs(
                     session, turn=turn, context=context,
@@ -710,7 +715,7 @@ class TurnLifecycle:
             turn.output_hash = fingerprint(turn.output_snapshot)
             await release_agent_successor(session, turn)
             result = turn_result(turn)
-            context = turn.response_summary.get("context")
+            context = await InvocationService(session).context_evidence(turn)
             effect_summary = turn.response_summary.get("effect")
         observe_director_settlement(result, memory_result.audit, context, effect_summary)
         return result

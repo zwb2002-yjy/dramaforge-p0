@@ -331,11 +331,22 @@ async def test_authenticated_agent_proposal_and_explicit_apply_are_one_current_c
         assert invocation_models[0]["text_capabilities"]["tool_calling"] is True
         claimed = session.get(DirectorTurn, UUID(result["turn_id"]))
         assert claimed is not None
+        assert "passes" not in claimed.response_summary["context"]
         assert claimed.agent_control_epoch == 0 and claimed.agent_lease_token is None
         control = session.get(DirectorRuntimeControl, claimed.runtime_execution_id)
         assert control is not None and control.lease_epoch == 1 and control.lease_owner is None
         assert control.status == "completed" and control.checkpoint_ref is not None
         assert control.checkpoint_ref["runtime_revision"] == claimed.runtime_revision
+    turns_path = f"/api/v1/projects/{agent.project_id}/director/turns"
+    listing = await agent.client.get(turns_path)
+    assert listing.status_code == 200, listing.text
+    [listed] = [row for row in listing.json() if row["id"] == result["turn_id"]]
+    assert listed["response_summary"]["context"]["pass_count"] == 2
+    assert "passes" not in listed["response_summary"]["context"]
+    detail = await agent.client.get(f"{turns_path}/{result['turn_id']}")
+    assert detail.status_code == 200, detail.text
+    passes = detail.json()["response_summary"]["context"]["passes"]
+    assert [row["step"] for row in passes] == [1, 2]
     replay = await agent.client.post(path, json=body, headers=agent.headers)
     assert replay.status_code == 200 and replay.json() == acceptance
     assert len(agent.chat.requests) == 2

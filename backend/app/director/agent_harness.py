@@ -58,6 +58,7 @@ HALT_GUIDANCE = {
     "model_output_truncated": "模型输出达到长度上限。可以缩小本轮请求后继续。",
     "context_limit": "模型窗口已满。可以缩小本轮请求后继续。",
     "context_stale": "请先核对资料版本和本次用途许可，再重新发起。",
+    "request_evidence_unavailable": "无法完整核对原请求。本轮未自动重发，请先检查原轮次。",
     "rate_limited": "模型连接暂时受到限流。可以稍后继续。",
     "unknown_submission": "本次请求的提交结果待核对。请先检查提交回执。",
 }

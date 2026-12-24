@@ -320,6 +320,25 @@ an absent or stale read. Compare successful-call P95 with all timed attempts, fa
 and missing samples. Missing baseline tools, failures or missing timings prevent a positive
 comparison. An observed regression remains a failure even with other evidence missing.
 
+## 请求留存与还原
+
+新受理轮次保存有序的工具许可引用，而不是内联复制完整定义。完整定义按项目和摘要保存，
+包括描述、输入输出、风险、副作用、超时及容量限制；schema hash 仍只表示输入输出结构。
+恢复执行还要与当前可用工具合同核对，不能把历史许可扩展成新版工具集。
+
+新的普通 Agent 调用把当次实际投影的每条消息和整组工具定义保存为轮次内可复用的片段。
+请求行保留有序引用、裁剪、许可、附件及发送身份记录；片段不存在递归引用。片段保存为规范
+JSON 文本，避免 JSONB 将消息参数中的数值表示改写。引用读回时核对项目、轮次、片段摘要和
+完整请求的原输入指纹。资料用途校验和未知提交门仍独立生效；读回不调用供应商，不构成重试授权。
+
+新格式不改写旧内联证据，也不改变结构化文本调用的记录路径。请求片段随轮次删除；
+项目级工具定义随项目删除。应用只插入和验证片段，不更新既有正文。迁移不删除已有证据，
+已有新格式数据时拒绝向下迁移；回退运行版本须保留能读该格式的代码或按恢复合同核对备份及在途事实。
+
+轮次热记录只保留当前和累计用量、进度及模型步数，不再随工具执行重写逐次计数。逐次计数
+仍由调用记录保存：轮次详情和终态遥测按需投影，实时流仍可展示逐次计数，旧轮次已有的计数
+证据不改写。这不改变实际模型输入量，也不代表检查点已减量。
+
 ## 镜头提示词改稿
 
 `shot_prompt_propose` submits one proposal with one independently decidable prompt change per

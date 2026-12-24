@@ -111,7 +111,7 @@ async def report(
     for row in turns:
         usage = object_map(row["token_usage"])
         context = dict(object_map(row["context"]))
-        if row["model_calls"] == 1 and "passes" not in context:
+        if row["model_calls"] == 1 and not {"passes", "pass_count"} & context.keys():
             # The sum over one known invocation is a per-request observation.
             context.setdefault("window_tokens", nonnegative_int(row["frozen_window"]))
             context.setdefault("prompt_tokens", nonnegative_int(usage.get("prompt_tokens")))

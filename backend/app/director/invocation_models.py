@@ -8,9 +8,11 @@ from sqlalchemy import (
     JSON,
     CheckConstraint,
     DateTime,
+    ForeignKey,
     ForeignKeyConstraint,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
     func,
 )
@@ -18,7 +20,36 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.base import Base
-from app.shared.db_types import JSON_DOCUMENT
+from app.shared.db_types import HASH_64, JSON_DOCUMENT
+
+
+class DirectorToolContract(Base):
+    """A complete frozen tool spec, shared within its project."""
+
+    __tablename__ = "director_tool_contracts"
+
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True,
+    )
+    digest: Mapped[str] = mapped_column(HASH_64, primary_key=True)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class DirectorRequestFragment(Base):
+    """An exact projected input fragment with the same lifetime as its turn."""
+
+    __tablename__ = "director_request_fragments"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["turn_id", "project_id"], ["director_turns.id", "director_turns.project_id"],
+            ondelete="CASCADE", name="fk_director_request_fragment_turn_scope",
+        ),
+    )
+
+    turn_id: Mapped[UUID] = mapped_column(primary_key=True)
+    project_id: Mapped[UUID] = mapped_column(primary_key=True)
+    digest: Mapped[str] = mapped_column(HASH_64, primary_key=True)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class DirectorInvocation(Base):

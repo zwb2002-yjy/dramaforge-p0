@@ -29,6 +29,7 @@ from app.director.effect_metrics import (
     typed_halt,
     utilization_in_band,
 )
+from app.director.invocations import InvocationService
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.proposal_models import DirectorProposalItem
 from app.director.research_discussion import ResearchDiscussionRef
@@ -225,7 +226,7 @@ async def test_twenty_turn_golden_journey(agent_world: AgentWorld, monkeypatch, 
             assert all(set(call.observed_versions) <= allowed for call in calls)
             facts = TurnFacts(
                 turn.status, turn.turn_kind, turn.token_usage,
-                object_map(turn.response_summary.get("context")),
+                object_map(await InvocationService(session).context_evidence(turn)),
                 object_map(turn.intent_snapshot.get("history_selection")),
                 object_map(turn.response_summary.get("memory_update")), calls,
                 result.stop_reason, requires_tools=True,

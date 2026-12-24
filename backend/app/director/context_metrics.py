@@ -213,10 +213,16 @@ def turn_context_metrics(
     return {
         **passes[-1],
         "passes": passes,
+        "pass_count": len(passes),
         "total_prompt_tokens": _token_count(usage.get("prompt_tokens")),
         "total_completion_tokens": _token_count(usage.get("completion_tokens")),
         **({"ttfb_ms": first_answer} if first_answer is not None else {}),
     }
+
+
+def compact_turn_context(metrics: Mapping[str, object]) -> dict[str, object]:
+    """Only current counts belong on the repeatedly updated control row."""
+    return {key: value for key, value in metrics.items() if key != "passes"}
 
 
 def project_invocation_usage(
@@ -258,6 +264,9 @@ def project_invocation_usage(
     projection = turn.response_summary.get("context")
     turn.response_summary = {
         **turn.response_summary,
-        "context": {**(projection if isinstance(projection, dict) else {}), **metrics},
+        "context": {
+            **(compact_turn_context(projection) if isinstance(projection, dict) else {}),
+            **compact_turn_context(metrics),
+        },
     }
     return metrics

@@ -47,6 +47,7 @@ from app.director.agent_proposals import KeptShotPromptRead
 from app.director.agent_service import DirectorAgentService
 from app.director.business_flow_models import DirectorBusinessFlowStepAttempt
 from app.director.interjections import DirectorInterjectionBody, DirectorInterjectionRead
+from app.director.invocations import InvocationService
 from app.director.library_citations import LibraryCitation, visible_citations
 from app.director.master_run_models import DirectorMasterRun, DirectorMasterRunPlan
 from app.director.master_runs import PLAN_COMMAND
@@ -934,7 +935,12 @@ async def get_director_turn(
     if turn.turn_kind == "agent":
         service = await _agent_service(project_id, user, session)
         turn = await service.read_turn(turn_id)
-    return DirectorTurnRead.from_model(turn)
+    result = DirectorTurnRead.from_model(turn)
+    if turn.turn_kind == "agent":
+        context = await InvocationService(session).context_evidence(turn)
+        if context is not None:
+            result.response_summary["context"] = context
+    return result
 
 
 @router.get(

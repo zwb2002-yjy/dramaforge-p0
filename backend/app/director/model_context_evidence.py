@@ -7,7 +7,12 @@ from uuid import UUID
 
 from app.contracts.agent import AgentMessage
 from app.director.agent_context import DIRECTOR_PROMPT_VERSION, AgentContext
-from app.director.context_metrics import context_with_usage, measure_context, turn_context_metrics
+from app.director.context_metrics import (
+    compact_turn_context,
+    context_with_usage,
+    measure_context,
+    turn_context_metrics,
+)
 from app.director.history_vision import PreparedVision
 from app.director.text_transport import (
     PreparedAgentTextRequest,
@@ -92,12 +97,17 @@ def project_context_pass(
     turn: DirectorTurn, context_summary: dict[str, object], measured: dict[str, object],
 ) -> dict[str, object]:
     previous_context = turn.response_summary.get("context")
-    passes = previous_context.get("passes") if isinstance(previous_context, dict) else None
-    projected_passes = list(passes) if isinstance(passes, list) else []
-    projected_passes.append(context_with_usage(measured, {}))
+    first_answer = previous_context.get("ttfb_ms") if isinstance(previous_context, dict) else None
     # Keep fitting buckets under `fitting` and wire buckets at the top
     # level. The immutable invocation snapshot still uses its original shape.
     turn_projection = {
         key: value for key, value in context_summary.items() if key != "bucket_bytes"
     }
-    return {**turn_projection, **turn_context_metrics(projected_passes, turn.token_usage)}
+    return {
+        **turn_projection,
+        **compact_turn_context(turn_context_metrics(
+            [context_with_usage(measured, {})], turn.token_usage,
+        )),
+        "pass_count": measured["step"],
+        **({"ttfb_ms": first_answer} if first_answer is not None else {}),
+    }

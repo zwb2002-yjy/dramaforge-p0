@@ -6,8 +6,9 @@ from uuid import uuid4
 import pytest
 from app.access.guard import select_access_scope
 from app.access.models import Project
-from app.director.invocation_models import DirectorInvocation
+from app.director.invocation_models import DirectorInvocation, DirectorRequestFragment
 from app.director.invocations import InvocationService
+from app.director.journal_parts import JournalEvidenceUnavailable
 from app.director.text_transport import DirectorTextRuntimeAdapter
 from app.director.turn_models import DirectorTurn
 from app.director.turn_service import DirectorTurnService
@@ -43,7 +44,10 @@ class NeverTextBindingResolver:
 
 
 @pytest.mark.asyncio
-async def test_invocation_identity_unknown_response_and_verified_result_survive_sessions():
+@pytest.mark.parametrize("fragment_request", [False, True], ids=["inline", "fragmented"])
+async def test_invocation_identity_unknown_response_and_verified_result_survive_sessions(
+    fragment_request,
+):
     dbname = f"dramaforge_d3_invocation_{uuid4().hex[:8]}"
     await _create_database(dbname)
     engine = create_async_engine(_async_url(dbname))
@@ -60,6 +64,7 @@ async def test_invocation_identity_unknown_response_and_verified_result_survive_
                 project_id=project.id,
                 workspace_id=project.workspace_id,
                 actor_id=actor.id,
+                turn_kind="agent" if fragment_request else "workflow",
                 scope_type="shot",
                 scope_entity_id=uuid4(),
                 request_key="invocation-test",
@@ -74,7 +79,13 @@ async def test_invocation_identity_unknown_response_and_verified_result_survive_
             step_key="step:1:primary",
             attempt=1,
             model_resolution={"model_id": "test-model", "binding_revision": 1},
-            request_snapshot={"prompt": "A bounded suggestion"},
+            request_snapshot={
+                "messages": [
+                    {"role": "system", "content": "Use the verified scene."},
+                    {"role": "user", "content": "A bounded suggestion", "transform": [-0.0]},
+                ],
+                "tools": [{"type": "function", "function": {"name": "shot_get"}}],
+            } if fragment_request else {"prompt": "A bounded suggestion"},
             output_schema=Suggestion.model_json_schema(mode="validation"),
             intent_version="v1",
         )
@@ -87,7 +98,9 @@ async def test_invocation_identity_unknown_response_and_verified_result_survive_
         async def prepare():
             async with factory() as session:
                 await scope(session)
-                row = await InvocationService(session).prepare(**args)
+                row = await InvocationService(session).prepare(
+                    **args, fragment_request=fragment_request,
+                )
                 await session.commit()
                 return row.id
 
@@ -114,6 +127,43 @@ async def test_invocation_identity_unknown_response_and_verified_result_survive_
                 await session.commit()
                 return accepted
 
+        if fragment_request:
+            async with factory() as session:
+                await scope(session)
+                row = await session.get(DirectorInvocation, first)
+                assert row is not None
+                assert not {"messages", "tools"} & row.request_snapshot.keys()
+                assert await session.scalar(select(func.count()).select_from(
+                    DirectorRequestFragment,
+                )) == 3
+                await session.execute(update(DirectorRequestFragment).where(
+                    DirectorRequestFragment.turn_id == turn.id,
+                ).values(payload='{"message":{"role":"user","content":"Changed"}}'))
+                with pytest.raises(JournalEvidenceUnavailable):
+                    await InvocationService(session).start(
+                        project_id=project.id, invocation_id=first,
+                    )
+                assert row.status == "prepared" and row.submission_started_at is None
+                await session.rollback()
+
+        async with factory() as session:
+            await scope(session)
+            row = await session.get(DirectorInvocation, first)
+            assert row is not None
+            if fragment_request:
+                refs = row.request_snapshot["request_parts"]
+                changed_snapshot = {
+                    "request_parts": {**refs, "messages": list(reversed(refs["messages"]))},
+                }
+            else:
+                changed_snapshot = {**row.request_snapshot, "tools": []}
+            row.request_snapshot = changed_snapshot
+            await session.flush()
+            with pytest.raises(JournalEvidenceUnavailable):
+                await InvocationService(session).start(project_id=project.id, invocation_id=first)
+            assert row.status == "prepared" and row.submission_started_at is None
+            await session.rollback()
+
         assert sorted(await asyncio.gather(start(), start())) == [False, True]
         async with factory() as session:
             await scope(session)
@@ -139,6 +189,11 @@ async def test_invocation_identity_unknown_response_and_verified_result_survive_
             await scope(session)
             journal = InvocationService(session)
             restored = await journal.get(project_id=project.id, invocation_id=first)
+            assert await journal.read_request(restored) == args["request_snapshot"]
+            if fragment_request:
+                # PostgreSQL JSONB can normalize a signed zero. The exact
+                # original fingerprint still validates after reading text parts.
+                assert restored.request_snapshot.get("request_parts")
             assert restored.validated_output == {"text": "Verified"}
             with pytest.raises(ConflictError):
                 await journal.complete(
