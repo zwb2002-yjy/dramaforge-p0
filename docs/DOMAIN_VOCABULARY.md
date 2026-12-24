@@ -104,7 +104,7 @@ explicit user value > accepted proposal > project override > pack default
 | 术语 | 唯一含义 | 代码锚点 |
 |---|---|---|
 | **Director Runtime** | 提案式编排 Runtime：理解、推理、建议、等待、恢复、决策、委派；**不拥有媒体** | `director/runtime/`、`workers/director.py` |
-| **Director Runtime Flow** | Director Runtime 的内部控制流。**不叫 DirectorGraph**。内部由 LangGraph 实现，但 LangGraph 不作为领域概念暴露 | `director/runtime/langgraph_adapter.py` |
+| **Director Runtime Flow** | Director Runtime 的内部控制流。**不叫 DirectorGraph**。内部使用显式对话循环和基于业务事实的持久等待 | `director/agent_harness.py`、`director/runtime/workflow_steps.py` |
 | **DirectorThread** | 导演会话线程 | `director/assistant_models.py::DirectorThread` |
 | **DirectorMessage** | 线程中的一条消息 | `director/assistant_models.py::DirectorMessage` |
 | **DirectorTurn** | 一次有界的导演轮次（有状态、可恢复、可 fencing） | `director/turn_models.py::DirectorTurn`、`turn_service.py` |
@@ -113,7 +113,7 @@ explicit user value > accepted proposal > project override > pack default
 | **DirectorDecision** | 用户对导演提案的显式接受、部分接受或拒绝；不合并 Save / Formal / Export 等其他领域操作 | `director/proposal_commands.py` |
 | **DirectorInbox** | 传给导演的事件收件箱 | `director/inbox_models.py::DirectorInbox`、`inbox.py` |
 | **DirectorWakeup** | 唤醒导演的信号（含重放） | `director/inbox_models.py::DirectorWakeup`、`wakeup.py`、`wakeup_replay.py` |
-| **Checkpoint** | Director 轮次的可恢复检查点 | `director/runtime/checkpoint.py`；旧 BusinessCheckpoints 已退役 |
+| **Checkpoint** | 旧 Director 图的历史位置，随原备份保留 | 当前执行位置由 Turn、RuntimeControl 和业务回执解释 |
 
 **用户门（不可绕过）：** Apply / Save / Formal / Export。Director 自主度任何时候都
 不得绕过这四个显式用户门。
@@ -206,7 +206,7 @@ explicit user value > accepted proposal > project override > pack default
 | MasterRun | 跨多个Turn监督的持续创作目标 | 第三轮候选，目标director_master_runs；不是每个HTTP请求 |
 | MasterRunPlanRevision | 目标的不可变计划版本 | 目标director_master_run_plans；复用typed Proposal决定 |
 | MasterRunControlReceipt | pause/resume/cancel/verify受理结果的不可变幂等回执 | 目标专用回执表；不是任务或生产状态 |
-| BusinessFlowDefinition | 代码注册的版本化业务步骤/条件/恢复合同 | 目标Python LangGraph注册入口；不是用户JSON解释器 |
+| BusinessFlowDefinition | 代码注册的版本化业务步骤/条件/恢复合同 | 版本化 Python 注册入口，参数由领域合同限定 |
 | BusinessFlowInstance / BusinessFlowStep / BusinessFlowStepAttempt | 跨Turn业务流程 / 业务步骤 / 一次冻结输入的业务尝试 | 第三轮三表目标；production attempt只关联一个NodeRun |
 | RuntimeControl | 有界执行的授权、lease/epoch、停止与恢复控制端口 | runtime/control.py已有局部；O6统一接口先于删旧Turn字段 |
 | EgressPolicyRevision | 项目内容外发许可不可变版本 | 目标策略revision/head；与SSRF网络守卫不同 |

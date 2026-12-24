@@ -253,7 +253,7 @@ class FormalStoryWorld:
 
 
 @pytest.fixture
-async def formal_story_world(http_agent, agent_destinations, formal_checkpoint, monkeypatch):
+async def formal_story_world(http_agent, agent_destinations, monkeypatch):
     """A real single-episode N13 story and timeline in the app-role database."""
     origin = http_agent
     created = await origin.client.post(

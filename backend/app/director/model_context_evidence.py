@@ -14,6 +14,7 @@ from app.director.context_metrics import (
     turn_context_metrics,
 )
 from app.director.history_vision import PreparedVision
+from app.director.invocation_models import DirectorInvocation
 from app.director.text_transport import (
     PreparedAgentTextRequest,
     ResolvedAgentTextModel,
@@ -111,3 +112,12 @@ def project_context_pass(
         "pass_count": measured["step"],
         **({"ttfb_ms": first_answer} if first_answer is not None else {}),
     }
+
+
+def record_first_answer(invocation: DirectorInvocation, ttfb_ms: float | None) -> None:
+    measured = invocation.response_summary.get("context_metrics")
+    if isinstance(measured, dict) and ttfb_ms is not None and "ttfb_ms" not in measured:
+        invocation.response_summary = {
+            **invocation.response_summary,
+            "context_metrics": {**measured, "ttfb_ms": ttfb_ms},
+        }

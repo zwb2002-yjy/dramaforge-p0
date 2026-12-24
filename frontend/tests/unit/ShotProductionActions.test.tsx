@@ -1288,18 +1288,16 @@ describe("ShotProductionActions", () => {
     expect(screen.queryByTestId("generate-video")).not.toBeInTheDocument();
   });
 
-  it("keeps AUTO unavailable with an explanation when the runtime engine is not enabled", async () => {
+  it("explains unavailable Director delegation when its database is missing", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
       if (url.endsWith("/director/capabilities")) {
         return json({
-          effective_engine: "legacy",
+          effective_engine: "python",
           runtime_turns_available: false,
-          blocker_code: "DIRECTOR_RUNTIME_NOT_ENABLED",
-          blocker_message:
-            "当前部署的导演引擎为 legacy；自动（AUTO）导演轮次需要经过验证的 langgraph 引擎。",
+          blocker_code: "DIRECTOR_DATABASE_NOT_CONFIGURED",
+          blocker_message: "导演需要使用项目的 PostgreSQL 数据库来保存对话进度。",
           manual_production_available: true,
-          checkpoint_configured: false,
         });
       }
       return json({});
@@ -1309,7 +1307,7 @@ describe("ShotProductionActions", () => {
 
     await waitFor(() => expect(directorDelegate("keyframe")).toBeDisabled());
     expect(directorDelegate("video")).toBeDisabled();
-    expect(screen.getByTestId("shot-production-director-blocked")).toHaveTextContent("legacy");
+    expect(screen.getByTestId("shot-production-director-blocked")).toHaveTextContent("PostgreSQL");
     // Manual generation stays available: MANUAL never depends on the Director.
     expect(screen.getByTestId("generate-keyframe")).toBeEnabled();
     expect(screen.queryByTestId("generate-video")).not.toBeInTheDocument();
@@ -1320,12 +1318,11 @@ describe("ShotProductionActions", () => {
       const url = String(input);
       if (url.endsWith("/director/capabilities")) {
         return json({
-          effective_engine: "langgraph",
+          effective_engine: "python",
           runtime_turns_available: true,
           blocker_code: null,
           blocker_message: null,
           manual_production_available: true,
-          checkpoint_configured: true,
         });
       }
       return json({});

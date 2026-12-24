@@ -20,6 +20,10 @@ SCAN_ROOTS = (
 
 # Match active identifiers and exact contract strings, not prose substrings.
 FORBIDDEN_TEXT = (
+    "director_runtime_" + "engine",
+    "DIRECTOR_RUNTIME_" + "ENGINE",
+    "checkpoint_" + "configured",
+    "DIRECTOR_CHECKPOINT_" + "NOT_CONFIGURED",
     "LEGACY_" + "COMPAT",
     "AUDIO_" + "TTS",
     "audio." + "tts",
@@ -104,6 +108,9 @@ FORBIDDEN_TEXT = (
     "Ark" + "HubClient",
 )
 FORBIDDEN_FILES = (
+    ROOT / "backend" / "app" / "director" / "runtime" / "langgraph_adapter.py",
+    ROOT / "backend" / "app" / "director" / "runtime" / "checkpoint.py",
+    ROOT / "backend" / "app" / "director" / "runtime" / "checkpoint_refs.py",
     ROOT / "backend" / "app" / "production" / "archive_models.py",
     ROOT / "backend" / "app" / "providers" / "generation_service.py",
     ROOT / "backend" / "app" / "providers" / "model_system_models.py",

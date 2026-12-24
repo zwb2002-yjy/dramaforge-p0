@@ -18,7 +18,6 @@ from app.contracts.agent import AgentMessage
 from app.contracts.production_facts import ShotMediaCandidateReadPort
 from app.director import agent_context, research_discussion
 from app.director.admission_creative_facts import read_creative_admission_facts
-from app.director.agent_admission import goal_allows_text, master_run_basis, stale_question
 from app.director.agent_budget import (
     DEFAULT_TOKENS_PER_BYTE,
     estimated_input_limit,
@@ -31,6 +30,7 @@ from app.director.agent_contracts import (
     SelectedReference,
 )
 from app.director.agent_creative_context import load_agent_creative_context
+from app.director.agent_facts import goal_allows_text, master_run_basis, stale_question
 from app.director.agent_harness import AgentHalt
 from app.director.agent_history import (
     AgentHistory,
@@ -95,7 +95,7 @@ from app.shared.text_binding import TextContextContract
 from app.shared.vision import ArtifactVisionInput
 
 if TYPE_CHECKING:
-    from app.director.proposal_bridge import FilmPlanBridge
+    from app.director.film_plan_bridge import FilmPlanBridge
 
 
 class ContextAssembler:

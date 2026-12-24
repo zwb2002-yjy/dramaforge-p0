@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict
 from app.config import Settings
 from app.shared.errors import ConflictError
 
-DIRECTOR_BLOCKER_CHECKPOINT_NOT_CONFIGURED = "DIRECTOR_CHECKPOINT_NOT_CONFIGURED"
+DIRECTOR_BLOCKER_DATABASE_NOT_CONFIGURED = "DIRECTOR_DATABASE_NOT_CONFIGURED"
 
 
 class DirectorCapabilitiesRead(BaseModel):
@@ -25,8 +25,6 @@ class DirectorCapabilitiesRead(BaseModel):
     blocker_message: str | None = None
     # MANUAL production never depends on the Director worker or this engine.
     manual_production_available: bool = True
-    # Historical public field retained during the runtime dependency cutover.
-    checkpoint_configured: bool = False
 
 
 def build_director_capabilities(settings: Settings) -> DirectorCapabilitiesRead:
@@ -38,12 +36,11 @@ def build_director_capabilities(settings: Settings) -> DirectorCapabilitiesRead:
         return DirectorCapabilitiesRead(
             effective_engine="python",
             runtime_turns_available=False,
-            blocker_code=DIRECTOR_BLOCKER_CHECKPOINT_NOT_CONFIGURED,
+            blocker_code=DIRECTOR_BLOCKER_DATABASE_NOT_CONFIGURED,
             blocker_message=(
                 "导演需要使用项目的 PostgreSQL 数据库来保存对话进度。"
             ),
             manual_production_available=True,
-            checkpoint_configured=False,
         )
     return DirectorCapabilitiesRead(
         effective_engine="python",
@@ -51,7 +48,6 @@ def build_director_capabilities(settings: Settings) -> DirectorCapabilitiesRead:
         blocker_code=None,
         blocker_message=None,
         manual_production_available=True,
-        checkpoint_configured=False,
     )
 
 
@@ -69,7 +65,7 @@ def require_director_runtime_available(settings: Settings) -> None:
 
 
 __all__ = [
-    "DIRECTOR_BLOCKER_CHECKPOINT_NOT_CONFIGURED",
+    "DIRECTOR_BLOCKER_DATABASE_NOT_CONFIGURED",
     "DirectorCapabilitiesRead",
     "build_director_capabilities",
     "require_director_runtime_available",

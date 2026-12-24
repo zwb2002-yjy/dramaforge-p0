@@ -56,7 +56,8 @@ import {
   agentTurnFailureMessage,
 } from "../director/agentPanelLabels";
 import { useDeliveryGoal, useProjectDirectorThread } from "../director/deliveryGoalQueries";
-import { AgentProposalCard, DirectorAgentPanel } from "../director/DirectorAgentPanel";
+import { AgentProposalCard } from "../director/AgentProposalCard";
+import { DirectorAgentPanel } from "../director/DirectorAgentPanel";
 import { discussionTarget, questionTarget, sameTarget } from "../director/discussionTarget";
 import { ShotSpeakerChooser } from "../director/ShotSpeakerChooser";
 import {

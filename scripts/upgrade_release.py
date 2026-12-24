@@ -236,18 +236,15 @@ def recovery_facts(command: Any) -> dict[str, str]:
 
 def _check_application_reads() -> None:
     """Execute inside the selected release image."""
-    import asyncio
     import json
     from urllib.parse import urlsplit
 
     import psycopg
     import redis
     from app.config import get_settings
-    from app.director.runtime.checkpoint import verify_checkpoint_store
     from minio import Minio
 
     s = get_settings()
-    asyncio.run(verify_checkpoint_store(s))
     with psycopg.connect(s.database_url.replace("postgresql+asyncpg://", "postgresql://")) as db:
         db.execute("SET TRANSACTION READ ONLY")
         flags = db.execute(
@@ -257,6 +254,7 @@ def _check_application_reads() -> None:
         if flags != (False,):
             raise RuntimeError("APP_ROLE_PRIVILEGED")
         db.execute("SELECT id FROM projects LIMIT 1").fetchall()
+        db.execute("SELECT runtime_execution_id FROM director_runtime_controls LIMIT 1").fetchall()
         db.execute("SELECT id FROM node_runs WHERE status = 'queued' LIMIT 1").fetchall()
     with redis.Redis.from_url(s.redis_url, socket_timeout=5) as connection:
         if not connection.ping():
@@ -285,7 +283,7 @@ def _check_application_reads() -> None:
         json.dumps(
             {
                 "restricted_role": True,
-                "checkpoint": True,
+                "director_state": True,
                 "queued_runs": True,
                 "redis": True,
                 "media": "byte_read" if sample else "empty_bucket",
@@ -308,7 +306,7 @@ def app_read_probe(project: str) -> dict:
     need(
         all(
             facts.get(key) is True
-            for key in ("restricted_role", "checkpoint", "queued_runs", "redis")
+            for key in ("restricted_role", "director_state", "queued_runs", "redis")
         )
         and facts.get("media") in ("empty_bucket", "byte_read"),
         "live recovery read checks failed",

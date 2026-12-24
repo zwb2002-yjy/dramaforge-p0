@@ -6,10 +6,19 @@ import os
 import subprocess
 import sys
 import uuid
+from hashlib import sha256
 from pathlib import Path
 
 import asyncpg
 import pytest
+from app.maintenance.backup_manifest import (
+    BucketMember,
+    DatabaseMember,
+    DeploymentMember,
+    build_manifest,
+)
+from app.maintenance.backup_runner import dump_database, pg_client_environment, plan_commands
+from app.maintenance.restic_repository import ResticRepository, seal_bundle
 from pg_support import alembic_head, env_target
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
@@ -93,7 +102,7 @@ def _alembic(dbname: str, *args: str, error: str | None = None) -> None:
 
 
 @pytest.mark.asyncio
-async def test_populated_director_upgrade_preserves_history_and_turn_constraints() -> None:
+async def test_populated_director_upgrade_preserves_history_and_turn_constraints(tmp_path) -> None:
     dbname = f"dramaforge_director_turn_{uuid.uuid4().hex[:8]}"
     try:
         await _create_database(dbname)
@@ -177,6 +186,78 @@ async def test_populated_director_upgrade_preserves_history_and_turn_constraints
                 checkpoint, {"checkpoint_thread": checkpoint_thread},
             ).one()
 
+        async def archive_copy(label: str) -> None:
+            with engine.connect() as connection:
+                head = connection.scalar(revision)
+                cluster = connection.scalar(text(
+                    "SELECT system_identifier::text FROM pg_control_system()"
+                ))
+                expected_turn = connection.execute(turn_evidence, ids).one()
+                expected_fragments = connection.execute(text(
+                    "SELECT turn_id, digest, payload FROM director_request_fragments "
+                    "WHERE project_id=:project ORDER BY digest"
+                ), ids).all()
+            staging, repository_path, restored = [tmp_path / f"{label}-{part}" for part in (
+                "staging", "repository", "restored",
+            )]
+            for folder in (staging, repository_path, restored):
+                folder.mkdir()
+            password = tmp_path / f"{label}-key"
+            password.write_text("synthetic-local-backup-passphrase", encoding="utf-8")
+            manifest = build_manifest(
+                databases=[
+                    DatabaseMember(role="primary", server_identity=cluster, database=dbname,
+                                   alembic_head=head),
+                    DatabaseMember(role="checkpoint", server_identity=cluster, database=dbname,
+                                   schema="director_runtime_checkpoints"),
+                ],
+                buckets=[
+                    BucketMember(purpose="media", endpoint_identity="fixture", bucket="empty"),
+                ],
+                deployment=DeploymentMember(
+                    app_image="sha256:" + "1" * 64, app_schema_version=head,
+                ),
+                objects=[],
+            )
+            source_dsn = _async_url(dbname).replace("postgresql+asyncpg://", "postgresql://", 1)
+            for command in plan_commands(manifest=manifest, staging_dir=staging):
+                assert dump_database(command, source_dsn=source_dsn) == 0
+            seal_bundle(staging, manifest)
+            repository = ResticRepository(repository=repository_path, password_file=password)
+            repository.initialize_empty()
+            receipt = repository.snapshot(staging)
+            repository.restore_bundle(receipt, restored)
+            copy_name = f"dramaforge_restore_{uuid.uuid4().hex[:10]}"
+            await _create_database(copy_name)
+            copy_engine = create_engine(_sync_url(copy_name))
+            try:
+                target_dsn = _async_url(copy_name).replace(
+                    "postgresql+asyncpg://", "postgresql://", 1,
+                )
+                for member in ("primary", "checkpoint"):
+                    result = subprocess.run(
+                        ["pg_restore", "--exit-on-error", "--single-transaction", "--no-password",
+                         "--dbname", copy_name, str(restored / f"{member}.dump")],
+                        env=pg_client_environment(target_dsn, copy_name), capture_output=True,
+                        text=True, check=False,
+                    )
+                    assert result.returncode == 0, result.stderr
+                _alembic(copy_name, "upgrade", "head")
+                with copy_engine.connect() as connection:
+                    assert connection.scalar(revision) == alembic_head()
+                    assert connection.execute(turn_evidence, ids).one() == expected_turn
+                    assert connection.execute(transcript, ids).all() == old_messages
+                    assert connection.execute(
+                        checkpoint, {"checkpoint_thread": checkpoint_thread},
+                    ).one() == old_checkpoint
+                    assert connection.execute(text(
+                        "SELECT turn_id, digest, payload FROM director_request_fragments "
+                        "WHERE project_id=:project ORDER BY digest"
+                    ), ids).all() == expected_fragments
+            finally:
+                copy_engine.dispose()
+                await _drop_database(copy_name)
+
         # Exercise a real forward upgrade from the populated task-root revision.
         _alembic(dbname, "upgrade", "0005_director_task_root")
         root_id = old_messages[0].id
@@ -205,6 +286,7 @@ async def test_populated_director_upgrade_preserves_history_and_turn_constraints
                 "UPDATE director_turns SET status='completed' WHERE id=:turn",
             ), {"turn": turn_id})
 
+        await archive_copy("old-runtime")
         _alembic(dbname, "upgrade", "head")
         with engine.connect() as connection:
             assert connection.scalar(revision) == alembic_head()
@@ -250,6 +332,14 @@ async def test_populated_director_upgrade_preserves_history_and_turn_constraints
                 SELECT id FROM director_messages
                 WHERE thread_id=:thread AND content ILIKE '%石桥拱洞%'
             """), ids) == old_messages[0].id
+        payload = '{"content":"same immutable request fragment","role":"user","weight":-0.0}'
+        with engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO director_request_fragments (turn_id, project_id, digest, payload)
+                VALUES (:turn, :project, :digest, :payload)
+            """), {"turn": turn_id, "project": ids["project"],
+                   "digest": sha256(payload.encode()).hexdigest(), "payload": payload})
+        await archive_copy("new-runtime")
         duplicate = text(
             "INSERT INTO director_turns "
             "(workspace_id,project_id,actor_id,scope_type,scope_entity_id,"

@@ -95,7 +95,7 @@ const errors: Record<string, string> = {
   model_output_truncated: "回复没有写完。可以请导演从上一段继续，或分步说明。",
   DIRECTOR_AGENT_TOOLS_UNAVAILABLE:
     "这个模型无法读取项目内容。请在模型设置中选择支持工具对话的连接。",
-  DIRECTOR_CHECKPOINT_NOT_CONFIGURED: "导演暂时无法保存对话。请稍后再试。",
+  DIRECTOR_DATABASE_NOT_CONFIGURED: "导演暂时无法保存对话。请稍后再试。",
   DIRECTOR_AGENT_THREAD_BUSY: "上一条消息还在处理中。可以补充要求，也可以等它完成。",
   DIRECTOR_INTERJECTION_CLOSED: "本轮已结束或正在收尾。可以保留文字，等待下一轮发送。",
   DIRECTOR_INTERJECTION_KEY_REUSED: "这条插话的回执与当前文字不一致，请核对会话。",

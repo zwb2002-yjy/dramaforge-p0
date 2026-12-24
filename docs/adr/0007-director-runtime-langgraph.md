@@ -19,7 +19,7 @@ LiteLLM 文本通道，且关闭导演时手动生产不受影响。
 ## 决策
 
 V1 的导演持久编排内核采用 Python LangGraph，锁定 `langgraph>=1.2.14,<1.3` 与
-`langgraph-checkpoint-postgres>=3.1.3,<3.2`。解析版本以 `backend/uv.lock` 为准，运行时基线为 Python 3.14.x。
+`langgraph-checkpoint-postgres>=3.1.3,<3.2`。当时解析版本记录在旧提交的 `backend/uv.lock`，运行时基线为 Python 3.14.x。
 状态 Schema 与引擎身份由 `backend/app/director/runtime/` 的版本常量定义；
 已有轮次按冻结版本恢复，不由新配置替换引擎。
 
@@ -44,10 +44,10 @@ LangGraph adapter 已接入独立 Director Worker/队列、Turn 引擎身份、�
 的事实所有权不变，关闭 Director Worker 后 MANUAL 路径仍独立。
 
 PostgreSQL checkpointer 的 `JsonPlusSerializer` 使用空扩展模块白名单，见
-[checkpoint.py](../../backend/app/director/runtime/checkpoint.py)。序列化和私有 schema
+旧提交中的 `director/runtime/checkpoint.py`。序列化和私有 schema
 隔离属于恢复边界，不能为兼容旧内容擅自开放任意对象反序列化。
 
-可重复验证保留在 `test_langgraph_director_runtime.py`、`test_director_engine_routing.py`
+原验证通过历史提交中的 `test_langgraph_director_runtime.py`、`test_director_engine_routing.py` 追溯
 及 PostgreSQL checkpoint / 控制 / 恢复测试中。单次切片的 PASS 表、导入耗时和文件体积
 只通过 Git 历史追溯，不作为当前容量、部署或真实模型质量证明。
 

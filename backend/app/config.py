@@ -88,10 +88,6 @@ class Settings(BaseSettings):
         le=86400,
         description="Recycle connections older than this to survive idle resets",
     )
-    director_runtime_engine: Literal["langgraph"] = Field(
-        default="langgraph",
-        description="The single durable Director execution engine",
-    )
     director_runtime_lease_seconds: int = Field(default=300, ge=45, le=300)
     director_runtime_heartbeat_seconds: int = Field(default=30, ge=5, le=60)
     redis_url: str = Field(default="redis://localhost:6379/0")

@@ -7925,11 +7925,6 @@ export interface components {
              * @default true
              */
             manual_production_available: boolean;
-            /**
-             * Checkpoint Configured
-             * @default false
-             */
-            checkpoint_configured: boolean;
         };
         /** DirectorInterjectionBody */
         DirectorInterjectionBody: {

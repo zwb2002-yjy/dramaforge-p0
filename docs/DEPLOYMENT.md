@@ -225,12 +225,12 @@ service role's engine pool explicitly: api `DB_POOL_SIZE=20` +
 `DB_MAX_OVERFLOW=10`, dispatcher `3+2`, worker-default `10+5`,
 worker-director `4+2`, worker-heavy `5+5`. At one process per listed role,
 the application engine ceilings sum to 66. The remaining capacity must also
-cover Director checkpoint pools, migrations, maintenance, PostgreSQL reserved
+cover migrations, maintenance, PostgreSQL reserved
 slots and every other client; `160` is a deployment setting, not a general
 capacity guarantee.
 
-Scaling changes the arithmetic: every additional API or Worker replica, a
-larger checkpoint pool, or extra administrative clients (analytics, manual
+Scaling changes the arithmetic: every additional API or Worker replica or
+extra administrative client (analytics, manual
 `psql` sessions) consumes from the same `max_connections` budget. Recompute
 the per-role values (and raise `max_connections`) before adding replicas —
 exhaustion surfaces as pool checkout timeouts, not as queue backlog.
@@ -355,7 +355,10 @@ its restore entrypoint is `scripts/p0_backup_restore.py` (see
 
 ## Director runtime engine
 
-The Director runs on LangGraph. API and the unified Worker use the configured application database for checkpoint storage. The Worker runs the dispatcher and three separate queues in one process.
+The Director uses an in-memory Agent loop and fixed Workflow steps persisted in the
+application database. The dedicated Director worker consumes accepted turns and
+wakeups. Runtime leases fence stale workers. Historical checkpoint tables remain
+inside the same database for backup recovery and audit.
 
 ## AIOS/AISphere handoff boundary
 
@@ -470,7 +473,7 @@ v2 恢复目标使用显式多资源 target-config，参数及资源核对方式
 拒绝非空/无明确本任务所有权的库或桶；默认使用新隔离资源，不让--clean覆盖已有业务对象。
 路径/压缩包成员与认证校验保留，解密失败/错hash/缺成员立即停止，不吞异常重建空表。
 
-恢复后必须验证：Alembic与checkpoint schema、角色/GRANT/FORCE RLS、全部对象hash、私有/公共权限，
+恢复后必须验证应用 Alembic 版本、运行控制、历史检查点成员、角色、全部对象 hash 和私有/公共权限，
 Run/Turn/Flow/Invocation/Operation/Artifact身份，Timeline/Export版本和所有未决远端ID。
 运行角色必须非owner/NOBYPASSRLS，pg_restore --no-owner不能把应用角色顺手变为全表owner。
 以合成任务演练恢复队列、失去通知、Worker重启与未知提交；断言外部Create计数不增加。
@@ -541,7 +544,7 @@ URI 无效或与指定目标库不符时，恢复校验返回 `RESTORE_DB_DSN_IN
 维护容器验证实际 PG 集群和数据库、核对已部署 API、checkpoint、Proxy 的端点，并在没有其他数据库客户端的情况下锁定源表。
 捕获专用 MinIO 服务的全部桶、列出的对象、当前 schema、未决操作数量与身份摘要；无法完整表示的多版本对象历史会明确拒绝。
 同一物理数据库按实际 schema 拆分或去重。恢复时核对 Proxy 表结构与未决操作身份摘要。
-checkpoint 存储当前与主库同源：捕获直接按主库 DSN 处理 `director_runtime_checkpoints`，没有独立的存储选择参数或 checkpoint 专用管理 DSN。
+历史 checkpoint 仍与主库同源。捕获按主库 DSN 保留 `director_runtime_checkpoints` 成员，并按原备份清单恢复。新运行时从应用轮次、租约及调用和生产回执恢复。
 正式部署仅支持确认归属于单一 Compose 项目的本地存储服务，此路径不向容器授予 Docker socket 权限。
 捕获失败按原运行集合重新启动。宿主意外掉电或恢复就绪失败时检查 `<项目>-cold-backup-lock` 的
 `org.dramaforge.maintenance.original-writers` 标签、实际进程状态及未决操作，确认捕获进程已停止后由维护负责人处理。

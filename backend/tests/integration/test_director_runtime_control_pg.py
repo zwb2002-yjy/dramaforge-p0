@@ -7,8 +7,8 @@ import pytest
 from app.access.guard import select_access_scope
 from app.contracts.director_runtime import ResumeSignal, RuntimeScope
 from app.director.runtime.control import DirectorRuntimeControlService
-from app.director.runtime.langgraph_adapter import ENGINE_VERSION, STATE_SCHEMA_VERSION
 from app.director.runtime.models import DirectorRuntimeControl
+from app.director.runtime.versions import WORKFLOW_STEPS, engine_version
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError
 from pg_support import _alembic, _async_url, _create_database, _drop_database
@@ -74,8 +74,8 @@ async def test_engine_binding_fencing_signal_claims_and_project_rls():
             control = await service.bind(
                 project_id=project.id,
                 turn_id=turn.id,
-                engine_version=ENGINE_VERSION,
-                state_schema_version=STATE_SCHEMA_VERSION,
+                engine_version=engine_version(WORKFLOW_STEPS),
+                state_schema_version=WORKFLOW_STEPS,
             )
             execution_id = control.runtime_execution_id
             await session.commit()
@@ -83,8 +83,8 @@ async def test_engine_binding_fencing_signal_claims_and_project_rls():
             replay = await service.bind(
                 project_id=project.id,
                 turn_id=turn.id,
-                engine_version=ENGINE_VERSION,
-                state_schema_version=STATE_SCHEMA_VERSION,
+                engine_version=engine_version(WORKFLOW_STEPS),
+                state_schema_version=WORKFLOW_STEPS,
             )
             assert replay.runtime_execution_id == execution_id
             with pytest.raises(ConflictError):
@@ -92,7 +92,7 @@ async def test_engine_binding_fencing_signal_claims_and_project_rls():
                     project_id=project.id,
                     turn_id=turn.id,
                     engine_version="legacy:changed",
-                    state_schema_version=STATE_SCHEMA_VERSION,
+                    state_schema_version=WORKFLOW_STEPS,
                 )
             await session.rollback()
 
@@ -188,7 +188,7 @@ async def test_engine_binding_fencing_signal_claims_and_project_rls():
             with pytest.raises(IntegrityError):
                 await session.execute(
                     update(DirectorTurn).where(DirectorTurn.id == legacy.id).values(
-                        engine_version=ENGINE_VERSION,
+                        engine_version=engine_version(WORKFLOW_STEPS),
                     )
                 )
                 await session.flush()
@@ -237,8 +237,8 @@ async def test_step_admission_holds_no_lock_and_late_results_are_fenced():
             control = await service.bind(
                 project_id=project.id,
                 turn_id=turn.id,
-                engine_version=ENGINE_VERSION,
-                state_schema_version=STATE_SCHEMA_VERSION,
+                engine_version=engine_version(WORKFLOW_STEPS),
+                state_schema_version=WORKFLOW_STEPS,
             )
             execution_id = control.runtime_execution_id
             await session.commit()

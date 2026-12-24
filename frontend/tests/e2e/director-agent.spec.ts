@@ -130,8 +130,8 @@ async function installAgentMock(
     intent_snapshot: {},
     model_resolution: { model_id: "litellm/owned/director" },
     transport_record_id: null,
-    engine_version: "langgraph:test:director-agent-v1",
-    state_schema_version: "director-agent-v1",
+    engine_version: "python:director-agent-loop-v1",
+    state_schema_version: "director-agent-loop-v1",
     runtime_execution_id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
     runtime_revision: 1,
     request_summary: {},
@@ -170,9 +170,8 @@ async function installAgentMock(
     if (path === `${BASE}/capabilities`) {
       await route.fulfill({
         json: {
-          effective_engine: "langgraph",
+          effective_engine: "python",
           runtime_turns_available: true,
-          checkpoint_configured: true,
           manual_production_available: true,
         },
       });

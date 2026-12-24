@@ -22,7 +22,6 @@ from app.director.invocation_models import DirectorInvocation
 from app.director.master_runs import MasterRunService
 from app.director.model_calls import AgentModelCalls
 from app.director.proposal_bridge import ProposalBridge
-from app.director.runtime import checkpoint
 from app.director.text_transport import content_hash
 from app.director.turn_models import DirectorTurn
 from app.main import create_app
@@ -351,14 +350,6 @@ async def _agent_scope(agent: HttpAgent, session: AsyncSession) -> tuple[User, P
     project = await session.get(Project, agent.project_id)
     assert actor is not None and project is not None
     return actor, project
-
-
-@pytest.fixture
-async def formal_checkpoint(http_agent: HttpAgent):
-    """Verify the installed Workflow checkpoint schema for Formal probes."""
-    assert http_agent.database.name.startswith("dramaforge_agent_http_")
-    await checkpoint.verify_checkpoint_store(get_settings())
-    yield
 
 
 @pytest.fixture

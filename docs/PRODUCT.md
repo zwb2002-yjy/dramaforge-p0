@@ -43,7 +43,7 @@ Owner 已启动机构版产品与架构改造。首期单用户，Windows + WSL2
    私有原件的权限。已引用版本不可覆盖，修改建立新版本或项目变体。
 5. MasterRun 监督持续创作目标，可以跨多个用户请求和 Turn；普通问答与进度查询不自动建立
    目标。BusinessFlow 保存业务步骤与依赖；旧 Workflow 按真实事实分类正式改名。
-   复用现有 LangGraph 与 Production Runtime，不新增并行执行权威。
+   复用 Director 的轮次控制与 Production Runtime。
    正式变更走 Proposal → Approval → Apply；研究直接编辑不套用提案审批。
 6. 用户变更暂停相关未开始步骤，解释影响后重新规划；成功产物保留，失败局部处理。
    新建付费生产仍须明确授权和冻结计划；恢复只查询已有任务，未知提交不得重放。

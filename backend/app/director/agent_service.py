@@ -42,6 +42,7 @@ from app.director.assistant_models import (
 )
 from app.director.context_assembler import ContextAssembler
 from app.director.creative_capabilities.agent_skills import SkillProduct
+from app.director.film_plan_bridge import FilmPlanBridge
 from app.director.interjections import (
     ACCEPTING_STATUSES,
     DirectorInterjectionBody,
@@ -58,7 +59,7 @@ from app.director.personal_skill import (
     read_personal_skill,
     update_personal_skill,
 )
-from app.director.proposal_bridge import FilmPlanBridge, ProposalBridge
+from app.director.proposal_bridge import ProposalBridge
 from app.director.proposal_models import DirectorProposal
 from app.director.text_transport import (
     ResolvedAgentTextModel,

@@ -55,6 +55,7 @@ from app.director.model_context_evidence import (
     invocation_context_projection,
     measure_model_context,
     project_context_pass,
+    record_first_answer,
 )
 from app.director.personal_skill import PERSONAL_SKILL_VERSION
 from app.director.research_discussion import (
@@ -127,15 +128,6 @@ class _Submission:
     prepared_request: PreparedAgentTextRequest | None
     output_contract: type[AgentModelResponse]
     allow_live_answer: bool
-
-
-def _record_first_answer(invocation: DirectorInvocation, ttfb_ms: float | None) -> None:
-    measured = invocation.response_summary.get("context_metrics")
-    if isinstance(measured, dict) and ttfb_ms is not None and "ttfb_ms" not in measured:
-        invocation.response_summary = {
-            **invocation.response_summary,
-            "context_metrics": {**measured, "ttfb_ms": ttfb_ms},
-        }
 
 
 class AgentModelCalls:
@@ -719,7 +711,7 @@ class AgentModelCalls:
                     invocation = await journal.get(
                         project_id=self._sessions.project_id, invocation_id=invocation_id,
                     )
-                    _record_first_answer(invocation, ttfb_ms)
+                    record_first_answer(invocation, ttfb_ms)
                 if lease.runtime is None or await owns_agent_lease(session, failed_turn, lease):
                     failed_turn.transport_status = "failed" if known else "unknown_submission"
                     await session.flush()
@@ -774,7 +766,7 @@ class AgentModelCalls:
                 token_usage=dict(response.usage),
                 reported_cost=response.reported_cost,
             )
-            _record_first_answer(invocation, ttfb_ms)
+            record_first_answer(invocation, ttfb_ms)
             measured = invocation.response_summary.get("context_metrics")
             if isinstance(measured, dict):
                 invocation.response_summary = {

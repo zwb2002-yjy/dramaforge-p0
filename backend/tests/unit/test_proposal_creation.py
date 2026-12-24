@@ -154,7 +154,7 @@ async def test_delegation_records_existing_user_grant_without_changing_execution
     monkeypatch.setattr(session, "commit", commit)
     before = datetime.now(UTC)
     result = await delegation.DirectorRuntimeDelegationService(
-        session, settings=Settings(director_runtime_engine="langgraph"),
+        session, settings=Settings(),
     ).accept(
         project=project, actor=actor, shot_id=shot_id, decision_id=decision_id,
         execution=execution, authorization_expires_at=before + timedelta(minutes=10), max_steps=1,

@@ -2,10 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  AgentProposalCard,
-  DirectorAgentPanel,
-} from "../../src/features/director/DirectorAgentPanel";
+import { AgentProposalCard } from "../../src/features/director/AgentProposalCard";
+import { DirectorAgentPanel } from "../../src/features/director/DirectorAgentPanel";
 import { getDirectorAgentRequest, type AgentTurnResult } from "../../src/features/director/api";
 import { agentPanelStorageKey } from "../../src/features/director/agentPanelStorage";
 import type { ShotLite } from "../../src/features/shots/api";

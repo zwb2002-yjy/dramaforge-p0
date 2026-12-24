@@ -38,7 +38,6 @@ from tests.fixtures.director_http_pg import (
     _turn_failure,
 )
 from tests.fixtures.director_http_pg import agent_destinations as agent_destinations
-from tests.fixtures.director_http_pg import formal_checkpoint as formal_checkpoint
 from tests.fixtures.director_http_pg import http_agent as http_agent
 from tests.fixtures.director_http_pg import http_database as http_database
 from tests.fixtures.research_formal_story import _chat_tool, _licensed_still
@@ -84,7 +83,7 @@ async def _audio(db, actor, project, store, path):
 
 
 @pytest.fixture
-async def audio_film(http_agent, agent_destinations, formal_checkpoint, monkeypatch, tmp_path):
+async def audio_film(http_agent, agent_destinations, monkeypatch, tmp_path):
     monkeypatch.setenv("REDIS_URL", "redis://redis-quality:6379/14")
     clear_settings_cache()
     created = await http_agent.client.post(

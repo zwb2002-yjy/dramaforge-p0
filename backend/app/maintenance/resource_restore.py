@@ -136,7 +136,7 @@ def _runtime_posture(
         # performing the separate admin-only integrity inspection.
         runtime.execute("SELECT id FROM projects LIMIT 1")
         runtime.execute("SELECT id FROM node_runs LIMIT 1")
-        runtime.execute("SELECT 1 FROM director_runtime_checkpoints.checkpoints LIMIT 1")
+        runtime.execute("SELECT runtime_execution_id FROM director_runtime_controls LIMIT 1")
         return RolePosture(role=role, cluster_admin=bool(flags[0]), database_owner=bool(owner[0]))
 
 async def _verify_runtime_db(

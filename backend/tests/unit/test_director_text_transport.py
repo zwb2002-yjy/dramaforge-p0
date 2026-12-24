@@ -451,7 +451,7 @@ async def test_missing_checkpoint_rejects_before_text_call_or_turn_write(
             actor=user,
             request=_request(scene, shot, key="missing-checkpoint"),
         )
-    assert exc.value.details["code"] == "DIRECTOR_CHECKPOINT_NOT_CONFIGURED"
+    assert exc.value.details["code"] == "DIRECTOR_DATABASE_NOT_CONFIGURED"
     assert calls == []
     assert await session.scalar(select(func.count()).select_from(DirectorTurn)) == 0
     assert await session.scalar(select(func.count()).select_from(DirectorInvocation)) == 0

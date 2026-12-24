@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from app.config import Settings
 from app.director.runtime.capabilities import (
-    DIRECTOR_BLOCKER_CHECKPOINT_NOT_CONFIGURED,
+    DIRECTOR_BLOCKER_DATABASE_NOT_CONFIGURED,
     build_director_capabilities,
 )
 
@@ -19,29 +19,19 @@ def _settings(**overrides: object) -> Settings:
     return Settings(**base)  # type: ignore[arg-type]
 
 
-def test_old_engine_configuration_is_rejected() -> None:
-    import pytest
-    from pydantic import ValidationError
-
-    with pytest.raises(ValidationError):
-        _settings(director_runtime_engine="legacy")
-
-
 def test_workflow_without_application_database_is_blocked() -> None:
     capabilities = build_director_capabilities(
-        _settings(director_runtime_engine="langgraph", database_url="")
+        _settings(database_url="")
     )
 
     assert capabilities.effective_engine == "python"
     assert capabilities.runtime_turns_available is False
-    assert capabilities.blocker_code == DIRECTOR_BLOCKER_CHECKPOINT_NOT_CONFIGURED
-    assert capabilities.checkpoint_configured is False
+    assert capabilities.blocker_code == DIRECTOR_BLOCKER_DATABASE_NOT_CONFIGURED
 
 
 def test_workflow_with_application_database_is_available() -> None:
     capabilities = build_director_capabilities(
         _settings(
-            director_runtime_engine="langgraph",
             database_url="postgresql://user:pw@db:5432/dramaforge",
         )
     )
@@ -49,19 +39,17 @@ def test_workflow_with_application_database_is_available() -> None:
     assert capabilities.runtime_turns_available is True
     assert capabilities.blocker_code is None
     assert capabilities.blocker_message is None
-    assert capabilities.checkpoint_configured is False
     # A whitespace-only DSN is not a configured database.
     blank = build_director_capabilities(
-        _settings(director_runtime_engine="langgraph", database_url="   ")
+        _settings(database_url="   ")
     )
     assert blank.runtime_turns_available is False
-    assert blank.blocker_code == DIRECTOR_BLOCKER_CHECKPOINT_NOT_CONFIGURED
+    assert blank.blocker_code == DIRECTOR_BLOCKER_DATABASE_NOT_CONFIGURED
 
 
 def test_capabilities_never_leak_secrets() -> None:
     capabilities = build_director_capabilities(
         _settings(
-            director_runtime_engine="langgraph",
             database_url="postgresql://user:sup3rsecret@db:5432/x",
         )
     )

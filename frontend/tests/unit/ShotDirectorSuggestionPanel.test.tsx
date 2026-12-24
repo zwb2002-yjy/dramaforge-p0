@@ -88,8 +88,8 @@ function directorTurn(
     },
     transport_record_id: "provider-request-1",
     transport_status: "succeeded",
-    engine_version: "langgraph:1.2.11:director-runtime-state-v1",
-    state_schema_version: "director-runtime-state-v1",
+    engine_version: "python:director-workflow-steps-v1",
+    state_schema_version: "director-workflow-steps-v1",
     runtime_execution_id: "44444444-4444-4444-8444-444444444444",
     runtime_revision: 2,
     request_summary: { task, max_steps: 4 },
@@ -160,8 +160,8 @@ describe("ShotDirectorSuggestionPanel", () => {
       {
         status: "queued",
         wait_reason: "director_worker",
-        engine_version: "langgraph:1.2.11:director-runtime-state-v1",
-        state_schema_version: "director-runtime-state-v1",
+        engine_version: "python:director-workflow-steps-v1",
+        state_schema_version: "director-workflow-steps-v1",
         runtime_execution_id: "44444444-4444-4444-8444-444444444444",
         runtime_revision: null,
       },
@@ -205,8 +205,8 @@ describe("ShotDirectorSuggestionPanel", () => {
         thread_id: "55555555-5555-4555-8555-555555555555",
         status: "thinking",
         wait_reason: null,
-        engine_version: "langgraph:1.2.14:director-agent-v1",
-        state_schema_version: "director-agent-v1",
+        engine_version: "python:director-agent-loop-v1",
+        state_schema_version: "director-agent-loop-v1",
       },
     );
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
@@ -262,8 +262,8 @@ describe("ShotDirectorSuggestionPanel", () => {
     const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
     let generated = false;
     const turn = directorTurn("shot_director_suggestion", suggestionOutput(), {
-      engine_version: "langgraph:1.2.11:director-runtime-state-v1",
-      state_schema_version: "director-runtime-state-v1",
+      engine_version: "python:director-workflow-steps-v1",
+      state_schema_version: "director-workflow-steps-v1",
       runtime_execution_id: "44444444-4444-4444-8444-444444444444",
       runtime_revision: 2,
     });

@@ -27,7 +27,6 @@ from tests.fixtures.director_http_pg import (
     _turn_failure,
 )
 from tests.fixtures.director_http_pg import agent_destinations as agent_destinations
-from tests.fixtures.director_http_pg import formal_checkpoint as formal_checkpoint
 from tests.fixtures.director_http_pg import http_agent as http_agent
 from tests.fixtures.director_http_pg import http_database as http_database
 from tests.fixtures.film_narration import (
@@ -41,7 +40,7 @@ from tests.fixtures.research_formal_story import _chat_text, _chat_tool, _licens
 
 
 async def test_blank_promo_narration_stops_at_tool_validation_before_any_production(
-    http_agent, agent_destinations, formal_checkpoint, monkeypatch,
+    http_agent, agent_destinations, monkeypatch,
 ) -> None:
     # Every upstream is synthetic; unmocked network or media preview fails the test.
     network = AsyncMock(side_effect=AssertionError("unmocked HTTP transport"))
@@ -164,7 +163,7 @@ async def test_blank_promo_narration_stops_at_tool_validation_before_any_product
 
 @pytest.mark.parametrize("processing_grant", [False, True])
 async def test_blank_promo_independent_narration_through_director_and_export(
-    http_agent, agent_destinations, formal_checkpoint, monkeypatch, tmp_path, processing_grant,
+    http_agent, agent_destinations, monkeypatch, tmp_path, processing_grant,
 ) -> None:
     from hashlib import sha256
 

@@ -393,15 +393,9 @@ async def test_independent_worker_runs_director_restart_recovery(monkeypatch) ->
     monkeypatch.setattr(director, "recover_interrupted_director_turns", recovery)
     await ProductionWorker.on_startup({})
     recovery.assert_not_awaited()
-    checkpoint = AsyncMock()
-    monkeypatch.setattr(
-        "app.director.runtime.checkpoint.verify_checkpoint_store",
-        checkpoint,
-    )
     ctx = {"redis": object()}
     await director.WorkerSettings.on_startup(ctx)
     recovery.assert_awaited_once_with(ctx)
-    checkpoint.assert_awaited_once()
     assert isinstance(ctx["director_consumer"], director.DirectorEventConsumer)
 
 
@@ -428,10 +422,10 @@ async def _decision_turn(session: AsyncSession):
     }
     turn.output_hash = media_execution_hash(turn.output_snapshot)
     turn.transport_status = "succeeded"
-    from app.director.runtime.langgraph_adapter import ENGINE_VERSION, STATE_SCHEMA_VERSION
+    from app.director.runtime.versions import WORKFLOW_STEPS, engine_version
 
-    turn.engine_version = ENGINE_VERSION
-    turn.state_schema_version = STATE_SCHEMA_VERSION
+    turn.engine_version = engine_version(WORKFLOW_STEPS)
+    turn.state_schema_version = WORKFLOW_STEPS
     turn.runtime_execution_id = uuid4()
     turn.runtime_revision = 1
     await session.flush()

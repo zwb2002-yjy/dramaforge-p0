@@ -125,8 +125,7 @@ Asset tag 归一化由运行时 `str.strip().casefold()` 决定；0096 将 0070 
 
 LangGraph checkpoint tables (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`,
 `checkpoint_migrations`) live in the separate `director_runtime_checkpoints` schema and are not
-part of the application ORM registry. [The runtime](../backend/app/director/runtime/checkpoint.py)
-uses the same database credentials with a fixed schema and checks each checkpoint key against its project.
+part of the application ORM registry. These historical tables retain the installation format for backup recovery. Active Director state lives in application turns, runtime controls, invocations and tool receipts.
 This is application scoping, not database row security or a separate checkpoint login.
 
 ## 当前应用授权与后台归属
@@ -146,8 +145,8 @@ Workspace 不符时不设置作用域，也不改用不受限的业务读写。�
 数据库仍用复合 FK、唯一键、CHECK 和实际迁移中的触发器保护事实。例如资料修订不能接另一项目的原件，
 Turn/Invocation/工具回执不能串项目，外发策略头不能指向另一项目的修订。约束不能代替读写授权。
 ORM/迁移一致性与隔离是两类证据：分别用 `test_alembic_metadata_pg.py`、
-`test_director_agent_http_pg.py`（真实鉴权/工作区负例）及 `test_director_checkpoint_scope_pg.py`
-（实际 PostgreSQL checkpoint 范围）等既有用例核对，不把静态检查称为所有入口均已通过。
+`test_director_agent_http_pg.py`（真实鉴权/工作区负例）及 `test_director_workflow_scope_pg.py`
+（实际 PostgreSQL 运行控制范围）等既有用例核对，不把静态检查称为所有入口均已通过。
 
 ## Removed tables and columns
 
@@ -718,7 +717,7 @@ verify事实未满足是已受理的核对，保留结果回执，但不把Run�
 三表由迁移0107建立；当前读投影入口与行为见 API/Director Runtime，验证状态见执行状态。
 
 Definition是版本化代码注册项，不建表：key/version/contract_hash、输入输出schema、state_schema_version、
-step_specs、completion_rule_ids、resume_rule_id、graph_entrypoint。只注册Python LangGraph入口；
+step_specs、completion_rule_ids、resume_rule_id、graph_entrypoint。只注册版本化 Python 业务步骤入口；
 不接受客户端函数名/动态import，不解释任意JSON DAG，不新增Run/Flow根checkpoint。
 数据库保存冻结实例与交接，Graph执行逻辑仍在原Director Runtime。
 

@@ -6,7 +6,6 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
-from app.director.runtime.checkpoint import SUPPORTED_CHECKPOINT_VERSION
 from pg_support import _admin_url, _alembic, _create_database, _drop_database
 from pg_support import pytestmark as pytestmark
 
@@ -35,7 +34,7 @@ async def test_initial_schema_keeps_postgresql_invariants() -> None:
             assert await connection.fetchval("""
                 SELECT array_agg(v ORDER BY v)
                 FROM director_runtime_checkpoints.checkpoint_migrations
-            """) == list(range(SUPPORTED_CHECKPOINT_VERSION + 1))
+            """) == list(range(10))
             assert await connection.fetchval("""
                 SELECT tgdeferrable AND tginitdeferred FROM pg_trigger
                 WHERE tgname = 'validate_cross_context_provenance'

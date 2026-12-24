@@ -1,31 +1,30 @@
 """The supported persisted Director bindings and their control ownership."""
 
-from importlib.metadata import version
 from typing import Literal
 
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError
 
-LangGraphState = Literal[
+HistoricalState = Literal[
     "director-agent-v1", "director-agent-v2",
     "director-runtime-state-v1", "director-runtime-state-v2",
 ]
-AGENT_V1: LangGraphState = "director-agent-v1"
-AGENT_V2: LangGraphState = "director-agent-v2"
-WORKFLOW_V1: LangGraphState = "director-runtime-state-v1"
-WORKFLOW_V2: LangGraphState = "director-runtime-state-v2"
-_LANGGRAPH = version("langgraph")
+AGENT_V1: HistoricalState = "director-agent-v1"
+AGENT_V2: HistoricalState = "director-agent-v2"
+WORKFLOW_V1: HistoricalState = "director-runtime-state-v1"
+WORKFLOW_V2: HistoricalState = "director-runtime-state-v2"
+_HISTORICAL_VERSION = "1.2.14"
 
 
 AGENT_LOOP: Literal["director-agent-loop-v1"] = "director-agent-loop-v1"
 WORKFLOW_STEPS: Literal["director-workflow-steps-v1"] = "director-workflow-steps-v1"
-DirectorState = LangGraphState | Literal["director-agent-loop-v1", "director-workflow-steps-v1"]
+DirectorState = HistoricalState | Literal["director-agent-loop-v1", "director-workflow-steps-v1"]
 
 
 def engine_version(state: DirectorState) -> str:
     if state in {AGENT_LOOP, WORKFLOW_STEPS}:
         return f"python:{state}"
-    return f"langgraph:{_LANGGRAPH}:{state}"
+    return f"langgraph:{_HISTORICAL_VERSION}:{state}"
 
 
 def bound_state(turn: DirectorTurn) -> DirectorState:

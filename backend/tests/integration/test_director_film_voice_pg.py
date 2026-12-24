@@ -36,7 +36,6 @@ from sqlalchemy import select
 from test_single_comic_dialogue_pg import comic as comic
 from tests.fixtures.director_http_pg import _agent_scope, _open_thread
 from tests.fixtures.director_http_pg import agent_destinations as agent_destinations
-from tests.fixtures.director_http_pg import formal_checkpoint as formal_checkpoint
 from tests.fixtures.director_http_pg import http_agent as http_agent
 from tests.fixtures.director_http_pg import http_database as http_database
 from tests.fixtures.final_film_seed import _seed_voice_binding

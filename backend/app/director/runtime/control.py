@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.guard import require_project_scope
 from app.contracts.director_runtime import ResumeSignal
 from app.director.agent_audit import fingerprint
-from app.director.runtime.checkpoint_refs import CheckpointRef, validate_reference
 from app.director.runtime.models import DirectorRuntimeControl, DirectorRuntimeSignalClaim
 from app.director.runtime.versions import AGENT_V2, WORKFLOW_STEPS, WORKFLOW_V2, bound_state
 from app.director.turn_models import DirectorTurn
@@ -204,7 +203,6 @@ class DirectorRuntimeControlService:
 
     async def commit_step(
         self, ticket: StepTicket, *, runtime_status: str,
-        checkpoint_ref: CheckpointRef | None = None,
     ) -> DirectorRuntimeControl:
         """Short publication: refused when the epoch or row moved while the step ran."""
         row = await self._get(
@@ -229,7 +227,7 @@ class DirectorRuntimeControlService:
                     "revision": row.revision,
                 },
             )
-        self._finish(row, runtime_status, checkpoint_ref)
+        self._finish(row, runtime_status)
         await self._session.flush()
         return row
 
@@ -238,22 +236,14 @@ class DirectorRuntimeControlService:
 
     async def settle(
         self, lease: RuntimeLease, *, runtime_status: str,
-        checkpoint_ref: CheckpointRef | None = None,
     ) -> DirectorRuntimeControl:
         row = await self.check(lease)
-        self._finish(row, runtime_status, checkpoint_ref)
+        self._finish(row, runtime_status)
         await self._session.flush()
         return row
 
     @staticmethod
-    def _finish(
-        row: DirectorRuntimeControl, status: str, checkpoint_ref: CheckpointRef | None = None,
-    ) -> None:
-        if checkpoint_ref is not None:
-            validate_reference(row, checkpoint_ref)
-            if checkpoint_ref.lease_epoch != row.lease_epoch:
-                raise DirectorRuntimeControlService._stale_lease()
-            row.checkpoint_ref = checkpoint_ref.model_dump(mode="json")
+    def _finish(row: DirectorRuntimeControl, status: str) -> None:
         row.lease_owner = None
         row.lease_expires_at = None
         row.status = {
@@ -375,21 +365,6 @@ class DirectorRuntimeControlService:
                 return False
             self._require_same_signal(existing, signal)
             return False
-
-    async def signal_claimed(
-        self, *, signal: ResumeSignal, runtime_execution_id: UUID,
-    ) -> bool:
-        existing = await self._session.scalar(
-            select(DirectorRuntimeSignalClaim).where(
-                DirectorRuntimeSignalClaim.signal_id == signal.signal_id,
-                DirectorRuntimeSignalClaim.project_id == signal.scope.project_id,
-                DirectorRuntimeSignalClaim.runtime_execution_id == runtime_execution_id,
-            )
-        )
-        if existing is None:
-            return False
-        self._require_same_signal(existing, signal)
-        return True
 
     async def signal_outcome(
         self, *, signal: ResumeSignal, runtime_execution_id: UUID,

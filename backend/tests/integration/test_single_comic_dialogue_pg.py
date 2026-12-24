@@ -40,7 +40,6 @@ from tests.fixtures.director_http_pg import (
     _turn_failure,
 )
 from tests.fixtures.director_http_pg import agent_destinations as agent_destinations
-from tests.fixtures.director_http_pg import formal_checkpoint as formal_checkpoint
 from tests.fixtures.director_http_pg import http_agent as http_agent
 from tests.fixtures.director_http_pg import http_database as http_database
 from tests.fixtures.private_edit_media import write_private_edit_media
@@ -104,7 +103,7 @@ async def _character(db, actor, project, store, path, name):
 
 
 @pytest.fixture
-async def comic(http_agent, agent_destinations, formal_checkpoint, monkeypatch, tmp_path):
+async def comic(http_agent, agent_destinations, monkeypatch, tmp_path):
     if os.environ.get("TEST_DIRECTOR_REDIS_URL") not in {
         "redis://redis-quality:6379/0", "redis://redis-quality:6379/14",
     }:

@@ -70,7 +70,6 @@ async def test_stop_before_first_step_settles_start_and_stop_wakeups(
             project, _binding, actor = await _seed(session)
             await session.commit()
         settings = Settings(
-            director_runtime_engine="langgraph",
             database_url=_async_url(dbname),
         )
         scope = RuntimeScope(
@@ -208,7 +207,6 @@ async def test_new_runtime_turn_completes_from_persisted_proposal_decision_event
             project, _binding, actor = await _seed(session)
             await session.commit()
         settings = Settings(
-            director_runtime_engine="langgraph",
             database_url=_async_url(dbname),
         )
         async with factory() as session:
@@ -518,7 +516,6 @@ async def test_runtime_submits_only_the_persisted_production_authorization(
             )
             await session.commit()
         settings = Settings(
-            director_runtime_engine="langgraph",
             database_url=_async_url(dbname),
         )
         async with factory() as session:

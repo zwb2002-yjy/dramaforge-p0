@@ -23,7 +23,6 @@ from tests.fixtures.director_http_pg import (
     _turn_failure,
 )
 from tests.fixtures.director_http_pg import agent_destinations as agent_destinations
-from tests.fixtures.director_http_pg import formal_checkpoint as formal_checkpoint
 from tests.fixtures.director_http_pg import http_agent as http_agent
 from tests.fixtures.director_http_pg import http_database as http_database
 from tests.fixtures.research_formal_story import _chat_tool, _licensed_still
@@ -31,7 +30,7 @@ from tests.fixtures.research_formal_story import _chat_tool, _licensed_still
 
 @pytest.mark.parametrize("revoked_use", ["creation", "export"])
 async def test_materials_read_feeds_a_pending_complete_film_plan(
-    http_agent, agent_destinations, formal_checkpoint, revoked_use,
+    http_agent, agent_destinations, revoked_use,
 ):
     created = await http_agent.client.post(
         "/api/v1/projects", headers=http_agent.headers,

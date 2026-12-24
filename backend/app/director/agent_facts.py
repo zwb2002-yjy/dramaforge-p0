@@ -21,7 +21,7 @@ from app.director.business_flow_models import (
 )
 from app.director.master_run_models import DirectorMasterRun
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
-from app.shared.errors import NotFoundError
+from app.shared.errors import ConflictError, NotFoundError
 
 _RECEIPT_IDS = frozenset(
     {
@@ -492,4 +492,25 @@ async def read_director_ledger(
         proposals=await proposal_items(pending=True),
         decisions=await proposal_items(pending=False),
         execution_receipts=LedgerFact(items=results, total=total, omitted=total - len(rows)),
+    )
+
+
+def goal_allows_text(run: DirectorMasterRun, *, discussion: bool) -> bool:
+    if discussion and run.desired_state == "pause":
+        return run.status == "paused"
+    return run.desired_state == "run" and run.status in {"planning", "waiting", "running"}
+
+
+def master_run_basis(run: DirectorMasterRun) -> dict[str, object]:
+    return {
+        "run_id": str(run.id),
+        "control_epoch": run.control_epoch,
+        "plan_id": str(run.current_plan_id) if run.current_plan_id is not None else None,
+    }
+
+
+def stale_question() -> ConflictError:
+    return ConflictError(
+        "问题或当前对象已变化，请查看最新对话。",
+        details={"code": "DIRECTOR_QUESTION_STALE", "request_accepted": False},
     )

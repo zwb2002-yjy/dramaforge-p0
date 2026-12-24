@@ -28,7 +28,6 @@ async def test_unbound_replay_is_rejected_without_an_old_engine_path() -> None:
     controls = AsyncMock()
     router = DirectorEngineRouter(
         settings=Settings(
-            director_runtime_engine="langgraph",
             database_url="postgresql://role:secret@db/app",
         ),
         controls=controls,
@@ -48,7 +47,6 @@ async def test_enabled_new_turn_binds_exact_validated_engine_once() -> None:
     turn = _turn()
     router = DirectorEngineRouter(
         settings=Settings(
-            director_runtime_engine="langgraph",
             database_url="postgresql://role:secret@db/app",
         ),
         controls=controls,

@@ -35,7 +35,6 @@ from tests.fixtures.director_http_pg import (
     _turn_failure,
 )
 from tests.fixtures.director_http_pg import agent_destinations as agent_destinations
-from tests.fixtures.director_http_pg import formal_checkpoint as formal_checkpoint
 from tests.fixtures.director_http_pg import http_agent as http_agent
 from tests.fixtures.director_http_pg import http_database as http_database
 from tests.fixtures.research_formal_story import _chat_text, _chat_tool, _licensed_still
@@ -86,7 +85,7 @@ async def _notice(agent, store, title, date):
 
 
 @pytest.fixture
-async def festival_promo(http_agent, agent_destinations, formal_checkpoint, monkeypatch):
+async def festival_promo(http_agent, agent_destinations, monkeypatch):
     monkeypatch.setenv("REDIS_URL", "redis://redis-quality:6379/14")
     clear_settings_cache()
     created = await http_agent.client.post(

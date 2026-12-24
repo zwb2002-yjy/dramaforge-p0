@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from app.director.agent_admission import stale_question
 from app.director.agent_contracts import fingerprint
+from app.director.agent_facts import stale_question
 from app.director.agent_sources import (
     AgentSourceBasis,
     merge_source_bases,

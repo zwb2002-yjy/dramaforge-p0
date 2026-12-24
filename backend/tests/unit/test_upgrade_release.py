@@ -189,7 +189,7 @@ def test_upgrade_applies_only_after_tested_snapshot(upgrade, monkeypatch, tmp_pa
         upgrade, "image_identity", lambda reference, *a: images.get(reference, reference)
     )
     monkeypatch.setattr(upgrade, "require_running_image", lambda *a: None)
-    monkeypatch.setattr(upgrade, "app_read_probe", lambda *a: {"checkpoint": True})
+    monkeypatch.setattr(upgrade, "app_read_probe", lambda *a: {"director_state": True})
     monkeypatch.setattr(
         upgrade, "recovery_facts", lambda *a: {"pending": "same", "control_epochs": "same"}
     )

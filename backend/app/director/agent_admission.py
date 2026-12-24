@@ -25,7 +25,12 @@ from app.director.agent_contracts import (
     fingerprint,
     retry_candidate,
 )
-from app.director.agent_facts import goal_state_fact
+from app.director.agent_facts import (
+    goal_allows_text,
+    goal_state_fact,
+    master_run_basis,
+    stale_question,
+)
 from app.director.agent_harness import AgentHalt
 from app.director.agent_leases import recover_expired
 from app.director.agent_memory import memory_selection_matches
@@ -58,28 +63,7 @@ from app.shared.errors import AppError, ConflictError, NotFoundError, Validation
 
 if TYPE_CHECKING:
     from app.director.context_assembler import ContextAssembler
-    from app.director.proposal_bridge import FilmPlanBridge
-
-
-def goal_allows_text(run: DirectorMasterRun, *, discussion: bool) -> bool:
-    if discussion and run.desired_state == "pause":
-        return run.status == "paused"
-    return run.desired_state == "run" and run.status in {"planning", "waiting", "running"}
-
-
-def master_run_basis(run: DirectorMasterRun) -> dict[str, object]:
-    return {
-        "run_id": str(run.id),
-        "control_epoch": run.control_epoch,
-        "plan_id": str(run.current_plan_id) if run.current_plan_id is not None else None,
-    }
-
-
-def stale_question() -> ConflictError:
-    return ConflictError(
-        "问题或当前对象已变化，请查看最新对话。",
-        details={"code": "DIRECTOR_QUESTION_STALE", "request_accepted": False},
-    )
+    from app.director.film_plan_bridge import FilmPlanBridge
 
 
 async def _require_question(
