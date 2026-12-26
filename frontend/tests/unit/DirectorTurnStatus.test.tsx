@@ -11,10 +11,7 @@ const TURN = {
   revision: 7,
   runtime_revision: null,
   last_error: null,
-  intent_snapshot: { user_instruction: "保持纪实自然" },
-  request_summary: {},
-  response_summary: {},
-  output_snapshot: {},
+  user_instruction: "保持纪实自然",
 };
 
 function turn(overrides: Record<string, unknown>) {

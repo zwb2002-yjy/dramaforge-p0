@@ -211,7 +211,7 @@ function AgentPanelScope({
           ...ids(receiptTurn?.proposal_ids),
           ...agentTurns
             .filter((turn) => turn.thread_id === threadId)
-            .flatMap((turn) => ids(turn.output_snapshot.proposal_ids)),
+            .flatMap((turn) => turn.proposal_ids ?? []),
         ]),
       ]
     : [];

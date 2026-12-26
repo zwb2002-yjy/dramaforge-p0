@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import type { components } from "../../src/shared/api/generated";
+import { directorTurnSummary } from "../fixtures/directorTurnSummary";
 import {
   EDIT_SESSION_ID,
   installProfessionalMock,
@@ -114,7 +115,7 @@ async function installAgentMock(
     read_url: `${BASE}/threads/${round.threadId}/requests?request_key=${encodeURIComponent(round.requestKey)}`,
     request_key: round.requestKey,
   });
-  const turn = (round: Round) => ({
+  const turn = (round: Round): components["schemas"]["DirectorTurnRead"] => ({
     ...receipt(round),
     id: turnId(round),
     project_id: PROJECT_ID,
@@ -135,6 +136,7 @@ async function installAgentMock(
     runtime_execution_id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
     runtime_revision: 1,
     request_summary: {},
+    source_evidence_redacted: false,
     response_summary: {},
     token_usage: { total_tokens: 15 },
     reported_cost: null,
@@ -377,7 +379,7 @@ async function installAgentMock(
               value.threadId !== PROJECT_THREAD &&
               value.shotId === url.searchParams.get("scope_entity_id"),
           )
-          .map(turn),
+          .map((round) => directorTurnSummary(turn(round))),
       });
       return;
     }

@@ -28,6 +28,7 @@ from app.api.deps import (
     SettingsDep,
     require_selected_workspace,
 )
+from app.api.director_turn_list import DirectorTurnSummary, list_turn_summaries
 from app.api.public_metadata import public_source_metadata
 from app.config import get_settings
 from app.contracts.agent import DirectorQuestion
@@ -820,7 +821,7 @@ async def suggest_shot_design(
 
 @router.get(
     "/projects/{project_id}/director/turns",
-    response_model=list[DirectorTurnRead],
+    response_model=list[DirectorTurnSummary],
 )
 async def list_director_turns(
     project_id: UUID,
@@ -829,15 +830,15 @@ async def list_director_turns(
     scope_type: str | None = Query(default=None, max_length=24),
     scope_entity_id: UUID | None = None,
     limit: int = Query(default=50, ge=1, le=100),
-) -> list[DirectorTurnRead]:
+) -> list[DirectorTurnSummary]:
     await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    turns = await DirectorTurnService(session).list(
+    return await list_turn_summaries(
+        session,
         project_id=project_id,
         scope_type=scope_type,
         scope_entity_id=scope_entity_id,
         limit=limit,
     )
-    return [DirectorTurnRead.from_model(turn) for turn in turns]
 
 
 @router.get(

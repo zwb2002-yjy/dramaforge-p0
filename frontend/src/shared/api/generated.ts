@@ -8296,6 +8296,85 @@ export interface components {
              */
             updated_at: string;
         };
+        /** DirectorTurnSummary */
+        DirectorTurnSummary: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Thread Id */
+            thread_id: string | null;
+            /**
+             * Turn Kind
+             * @enum {string}
+             */
+            turn_kind: "agent" | "workflow";
+            /** Origin Agent Turn Id */
+            origin_agent_turn_id: string | null;
+            /** Scope Type */
+            scope_type: string;
+            /**
+             * Scope Entity Id
+             * Format: uuid
+             */
+            scope_entity_id: string;
+            /** Request Key */
+            request_key: string;
+            /** Status */
+            status: string;
+            /** Wait Reason */
+            wait_reason: string | null;
+            /** Transport Status */
+            transport_status: string;
+            /** Runtime Execution Id */
+            runtime_execution_id: string | null;
+            /** Runtime Revision */
+            runtime_revision: number | null;
+            /** Revision */
+            revision: number;
+            /** Step Count */
+            step_count: number;
+            /** Last Error */
+            last_error: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Proposal Id */
+            proposal_id: string | null;
+            /** Proposal Ids */
+            proposal_ids?: string[];
+            /** Node Run Ids */
+            node_run_ids: string[];
+            /** Task */
+            task: string | null;
+            /** User Instruction */
+            user_instruction: string | null;
+            /** Intent Kind */
+            intent_kind: string | null;
+            /** Suggestion Summary */
+            suggestion_summary: string | null;
+            /** Suggestion Decision */
+            suggestion_decision: string | null;
+            /** Next Action */
+            next_action: string | null;
+            /** Model Pass Count */
+            model_pass_count: number | null;
+            /** Source Evidence Redacted */
+            source_evidence_redacted: boolean;
+        };
         /** DirectorUsageRead */
         DirectorUsageRead: {
             /** Prompt Tokens */
@@ -18662,7 +18741,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DirectorTurnRead"][];
+                    "application/json": components["schemas"]["DirectorTurnSummary"][];
                 };
             };
             /** @description Validation Error */

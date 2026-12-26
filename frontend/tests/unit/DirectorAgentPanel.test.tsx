@@ -54,7 +54,7 @@ const turn = {
   request_key: "saved-request",
   status: "completed",
   revision: 4,
-  output_snapshot: { proposal_ids: ["proposal-1"] },
+  proposal_ids: ["proposal-1"],
 };
 const proposal = {
   id: "proposal-1",
@@ -166,7 +166,7 @@ function setup({
                 status: outcome?.status ?? "thinking",
                 wait_reason: outcome?.stop_reason ?? null,
                 transport_status: outcome?.transport_status ?? "submission_started",
-                output_snapshot: { proposal_ids: outcome?.proposal_ids ?? [] },
+                proposal_ids: outcome?.proposal_ids ?? [],
               },
             ]
           : [],

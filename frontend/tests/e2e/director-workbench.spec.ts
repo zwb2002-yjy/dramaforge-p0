@@ -142,7 +142,7 @@ test("shot collaboration history opens on demand beside the current project conv
           turn_kind: "agent",
           thread_id: historicalThread,
           status: "completed",
-          output_snapshot: {},
+          proposal_ids: [],
           revision: 3,
         },
       ],

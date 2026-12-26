@@ -132,9 +132,10 @@ def test_turn_read_list_are_scoped_and_typed(
     listed = client.get(f"/api/v1/projects/{project_id}/director/turns")
     assert listed.status_code == 200, listed.text
     assert [row["id"] for row in listed.json()] == [str(turn.id)]
-    assert listed.json()[0]["model_resolution"]["model_id"] == "controlled-model"
+    assert "model_resolution" not in listed.json()[0]
+    assert "output_snapshot" not in listed.json()[0]
+    assert "request_summary" not in listed.json()[0]
     assert listed.json()[0]["node_run_ids"] == turn.node_run_ids
-    assert listed.json()[0]["schema_repair_count"] == 1
     assert listed.json()[0]["thread_id"] is None
     assert listed.json()[0]["turn_kind"] == "workflow"
     assert listed.json()[0]["origin_agent_turn_id"] is None
@@ -142,6 +143,8 @@ def test_turn_read_list_are_scoped_and_typed(
     read = client.get(f"/api/v1/projects/{project_id}/director/turns/{turn.id}")
     assert read.status_code == 200
     assert read.json()["status"] == "awaiting_user"
+    assert read.json()["model_resolution"]["model_id"] == "controlled-model"
+    assert read.json()["schema_repair_count"] == 1
     assert read.json()["output_snapshot"] == {"summary": "safe result"}
     cross_project = client.get(
         f"/api/v1/projects/{other_project_id}/director/turns/{turn.id}"
@@ -174,6 +177,14 @@ def test_turn_http_omits_internal_source_grants_and_keeps_the_user_request(api) 
             await session.commit()
 
     _run(seed())
+    listed = client.get(f"/api/v1/projects/{project_id}/director/turns")
+    assert listed.status_code == 200, listed.text
+    [summary] = listed.json()
+    assert summary["source_evidence_redacted"] is True
+    assert summary["user_instruction"] == "Keep the bridges"
+    assert summary["task"] == "shot_director_suggestion"
+    assert "Keep the phrase source_basis." not in listed.text
+    assert public_link not in listed.text
     result = client.get(f"/api/v1/projects/{project_id}/director/turns/{turn.id}")
     assert result.status_code == 200, result.text
     data = result.json()

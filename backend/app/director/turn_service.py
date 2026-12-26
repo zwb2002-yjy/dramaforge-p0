@@ -195,25 +195,6 @@ class DirectorTurnService:
             raise NotFoundError("Director turn not found")
         return turn
 
-    async def list(
-        self,
-        *,
-        project_id: UUID,
-        scope_type: str | None = None,
-        scope_entity_id: UUID | None = None,
-        limit: int = 50,
-    ) -> list[DirectorTurn]:
-        require_project_scope(self._session, project_id)
-        stmt = select(DirectorTurn).where(DirectorTurn.project_id == project_id)
-        if scope_type is not None:
-            stmt = stmt.where(DirectorTurn.scope_type == scope_type)
-        if scope_entity_id is not None:
-            stmt = stmt.where(DirectorTurn.scope_entity_id == scope_entity_id)
-        rows = await self._session.execute(
-            stmt.order_by(DirectorTurn.created_at.desc(), DirectorTurn.id.desc()).limit(limit)
-        )
-        return list(rows.scalars().all())
-
     async def claim(
         self,
         *,

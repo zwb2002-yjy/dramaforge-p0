@@ -1,7 +1,11 @@
 import { ApiError, apiGet, apiGetList, apiSend, fetchCsrf } from "../../lib/api";
 import { getSelectedWorkspaceId } from "../../lib/navigationPreferences";
 import type { components, paths } from "../../shared/api/generated";
-import type { DirectorTurnRead, ShotDirectorSuggestion } from "./suggestion-types";
+import type {
+  DirectorTurnRead,
+  DirectorTurnSummary,
+  ShotDirectorSuggestion,
+} from "./suggestion-types";
 
 /**
  * Director request routes, kept in the generated OpenAPI contract's own
@@ -137,13 +141,13 @@ export async function listDirectorTurns(
   scopeEntityId: string,
   limit = 10,
   signal?: AbortSignal,
-): Promise<DirectorTurnRead[]> {
+): Promise<DirectorTurnSummary[]> {
   const search = new URLSearchParams({
     scope_type: scopeType,
     scope_entity_id: scopeEntityId,
     limit: String(limit),
   });
-  const rows = await apiGetList<DirectorTurnRead>(
+  const rows = await apiGetList<DirectorTurnSummary>(
     `${directorPath(projectId, "turns")}?${search.toString()}`,
     undefined,
     signal,
@@ -152,8 +156,12 @@ export async function listDirectorTurns(
   return rows;
 }
 
-export function getDirectorTurn(projectId: string, turnId: string): Promise<DirectorTurnRead> {
-  return apiGet(directorPath(projectId, "turn", { turn_id: turnId }));
+export function getDirectorTurn(
+  projectId: string,
+  turnId: string,
+  signal?: AbortSignal,
+): Promise<DirectorTurnRead> {
+  return apiGet(directorPath(projectId, "turn", { turn_id: turnId }), undefined, signal);
 }
 
 export type ShotSuggestionDraftRef = components["schemas"]["ShotSuggestionDraftRef"];
@@ -186,7 +194,7 @@ export async function decideDirectorRuntimeTurn(
     accepted_operation_indices: number[];
   },
 ): Promise<DirectorTurnRead> {
-  if (turn.runtime_revision == null) throw new Error("导演运行时尚未到达决定检查点");
+  if (turn.runtime_revision == null) throw new Error("导演轮次尚未进入等待决定状态。");
   const csrf = await fetchCsrf();
   return apiSend(
     "POST",
@@ -203,7 +211,7 @@ export async function decideDirectorRuntimeTurn(
 
 export async function stopDirectorRuntimeTurn(
   projectId: string,
-  turn: DirectorTurnRead,
+  turn: DirectorTurnSummary,
 ): Promise<DirectorTurnRead> {
   const csrf = await fetchCsrf();
   if (turn.turn_kind === "agent") {
@@ -228,13 +236,6 @@ export async function stopDirectorRuntimeTurn(
     },
     csrf,
   );
-}
-
-export async function refreshDirectorTurn(
-  projectId: string,
-  turn: DirectorTurnRead,
-): Promise<DirectorTurnRead> {
-  return getDirectorTurn(projectId, turn.id);
 }
 
 export type AgentTurnResult = components["schemas"]["AgentTurnResult"];

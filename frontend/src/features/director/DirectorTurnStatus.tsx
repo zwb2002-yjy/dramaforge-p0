@@ -1,14 +1,14 @@
 import { Disclosure, Button } from "../../components/ui";
-import type { DirectorTurnRead } from "./suggestion-types";
+import type { DirectorTurnSummary } from "./suggestion-types";
 import { AgentPresence } from "./AgentPresence";
 
 type DirectorTurnStatusProps = {
-  turns: DirectorTurnRead[];
+  turns: DirectorTurnSummary[];
   loading: boolean;
   syncError: string | null;
   busyTurnId: string | null;
-  onStop: (turn: DirectorTurnRead) => void;
-  onRefresh: (turn: DirectorTurnRead) => void;
+  onStop: (turn: DirectorTurnSummary) => void;
+  onRefresh: (turn: DirectorTurnSummary) => void;
   requestPending?: boolean;
   requestFailed?: boolean;
 };
@@ -56,35 +56,14 @@ const WAIT_LABEL: Record<string, string> = {
   step_limit_reached: "本轮协作步数已用完；如需继续，请发送新的指令",
 };
 
-function objectValue(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function currentAction(turn: DirectorTurnRead): Record<string, unknown> | null {
-  const coordination = objectValue(turn.response_summary.coordination);
-  return objectValue(coordination?.current_action);
-}
-
-function understanding(turn: DirectorTurnRead): string {
-  const instruction = turn.intent_snapshot.user_instruction;
-  if (typeof instruction === "string" && instruction.trim()) return instruction;
-  const kind = turn.intent_snapshot.kind;
-  if (kind === "proactive_shot_analysis") return "主动分析当前镜头的表演与调度";
+function understanding(turn: DirectorTurnSummary): string {
+  if (turn.user_instruction?.trim()) return turn.user_instruction;
+  if (turn.intent_kind === "proactive_shot_analysis") return "主动分析当前镜头的表演与调度";
   return "基于当前已保存创作事实继续判断";
 }
 
-function focusedSuggestion(turn: DirectorTurnRead): string | null {
-  for (const key of ["change_summary", "suggested_change", "rationale"] as const) {
-    const value = turn.output_snapshot[key];
-    if (typeof value === "string" && value.trim()) return value;
-  }
-  return null;
-}
-
 /**
- * Creative label for a runtime checkpoint action.
+ * Creative label for a pending workflow action.
  *
  * The stored action key is an internal state name; the ordinary surface names
  * the creative step and keeps the key out of the product language.
@@ -184,18 +163,16 @@ export function DirectorTurnStatus({
             <dd data-testid="director-wait-reason">
               {WAIT_LABEL[latest.wait_reason ?? ""] ?? "等待导演继续"}
             </dd>
-            {focusedSuggestion(latest) ? (
+            {latest.suggestion_summary ? (
               <>
                 <dt>重点建议</dt>
-                <dd data-testid="director-focused-suggestion">{focusedSuggestion(latest)}</dd>
+                <dd data-testid="director-focused-suggestion">{latest.suggestion_summary}</dd>
               </>
             ) : null}
-            {currentAction(latest) ? (
+            {latest.next_action ? (
               <>
                 <dt>下一确认点</dt>
-                <dd data-testid="director-next-action">
-                  {nextActionLabel(currentAction(latest)?.action)}
-                </dd>
+                <dd data-testid="director-next-action">{nextActionLabel(latest.next_action)}</dd>
               </>
             ) : null}
           </dl>
@@ -256,7 +233,7 @@ export function DirectorTurnStatus({
               <li key={turn.id}>
                 <span>{STATUS_LABEL[turn.status] ?? turn.status}</span>
                 <p>{understanding(turn)}</p>
-                {focusedSuggestion(turn) && <p>{focusedSuggestion(turn)}</p>}
+                {turn.suggestion_summary && <p>{turn.suggestion_summary}</p>}
                 <small>#{turn.id.slice(0, 8)}</small>
               </li>
             ))}

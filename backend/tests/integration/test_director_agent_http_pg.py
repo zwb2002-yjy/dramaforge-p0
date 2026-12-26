@@ -341,8 +341,9 @@ async def test_authenticated_agent_proposal_and_explicit_apply_are_one_current_c
     listing = await agent.client.get(turns_path)
     assert listing.status_code == 200, listing.text
     [listed] = [row for row in listing.json() if row["id"] == result["turn_id"]]
-    assert listed["response_summary"]["context"]["pass_count"] == 2
-    assert "passes" not in listed["response_summary"]["context"]
+    assert listed["model_pass_count"] == 2
+    assert listed["proposal_ids"] == result["proposal_ids"]
+    assert "response_summary" not in listed and "intent_snapshot" not in listed
     detail = await agent.client.get(f"{turns_path}/{result['turn_id']}")
     assert detail.status_code == 200, detail.text
     passes = detail.json()["response_summary"]["context"]["passes"]

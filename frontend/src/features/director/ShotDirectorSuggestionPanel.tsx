@@ -9,7 +9,6 @@ import {
   decideDirectorRuntimeTurn,
   getDirectorTurn,
   listDirectorTurns,
-  refreshDirectorTurn,
   stopDirectorRuntimeTurn,
   suggestShotDesign,
 } from "./api";
@@ -17,6 +16,7 @@ import { DirectorTurnStatus } from "./DirectorTurnStatus";
 import type {
   DirectorInvocationEvidence,
   DirectorTurnRead,
+  DirectorTurnSummary,
   ModelSlot,
   ShotDirectorSuggestion,
 } from "./suggestion-types";
@@ -31,7 +31,7 @@ type ShotDirectorSuggestionPanelProps = {
   onApplyDraft: (shot: ShotLite, draft: ShotDesignDraft) => void;
 };
 
-const EMPTY_TURNS: DirectorTurnRead[] = [];
+const EMPTY_TURNS: DirectorTurnSummary[] = [];
 const MODEL_SLOTS = new Set<ModelSlot>([
   "planning.brief",
   "planning.script",
@@ -119,10 +119,6 @@ function suggestionFromTurn(turn: DirectorTurnRead): ShotDirectorSuggestion | nu
   };
 }
 
-function decisionFor(turn: DirectorTurnRead): Record<string, unknown> | null {
-  return objectValue(turn.response_summary.user_decision);
-}
-
 /**
  * One-shot Director suggestion surface.
  *
@@ -137,23 +133,56 @@ export function ShotDirectorSuggestionPanel({
 }: ShotDirectorSuggestionPanelProps) {
   const queryClient = useQueryClient();
   const readDirectorDraft = useProjectDirectorDraft(projectId);
-  const [proposal, setProposal] = useState<ShotDirectorSuggestion | null>(null);
+  const [newProposal, setProposal] = useState<ShotDirectorSuggestion | null>(null);
   const [applied, setApplied] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [dismissedTurnIds, setDismissedTurnIds] = useState<Set<string>>(() => new Set());
 
-  const proposalTurnId = proposal?.director_evidence?.turn_id;
-  const stale = proposal !== null && proposal.base_shot_version !== shot.version;
   const turnsKey = queryKeys.director.turns(projectId, "shot", shot.id);
   const turnsQuery = useQuery({
     queryKey: turnsKey,
-    queryFn: () => listDirectorTurns(projectId, "shot", shot.id),
+    queryFn: ({ signal }) => listDirectorTurns(projectId, "shot", shot.id, 10, signal),
     retry: false,
   });
   const turns = turnsQuery.data ?? EMPTY_TURNS;
+  const restorable = newProposal
+    ? undefined
+    : turns.find(
+        (turn) =>
+          turn.status === "awaiting_user" &&
+          turn.task === "shot_director_suggestion" &&
+          !dismissedTurnIds.has(turn.id) &&
+          turn.suggestion_decision !== "reject",
+      );
+  const restoredTurn = useQuery({
+    queryKey: [...turnsKey, "suggestion", restorable?.id, restorable?.revision],
+    queryFn: async ({ signal }) => {
+      const detail = await getDirectorTurn(projectId, restorable!.id, signal);
+      if (
+        detail.id !== restorable!.id ||
+        detail.project_id !== projectId ||
+        detail.scope_type !== "shot" ||
+        detail.scope_entity_id !== shot.id
+      ) {
+        throw new Error("该导演建议不属于当前镜头。");
+      }
+      if (
+        detail.revision !== restorable!.revision ||
+        detail.status !== "awaiting_user" ||
+        objectValue(detail.response_summary.user_decision)?.decision === "reject"
+      )
+        return null;
+      return suggestionFromTurn(detail);
+    },
+    enabled: Boolean(restorable) && !turnsQuery.isError,
+    retry: false,
+  });
+  const proposal = newProposal ?? restoredTurn.data ?? null;
+  const proposalTurnId = proposal?.director_evidence?.turn_id;
+  const stale = proposal !== null && proposal.base_shot_version !== shot.version;
 
   async function refreshTurns() {
-    await queryClient.invalidateQueries({ queryKey: turnsKey });
+    await queryClient.invalidateQueries({ queryKey: turnsKey, exact: true });
   }
 
   useEffect(() => {
@@ -162,17 +191,6 @@ export function ShotDirectorSuggestionPanel({
     setMessage(null);
     setDismissedTurnIds(new Set());
   }, [shot.id]);
-
-  useEffect(() => {
-    const restorable = turns.find(
-      (turn) =>
-        turn.status === "awaiting_user" &&
-        turn.request_summary.task === "shot_director_suggestion" &&
-        !dismissedTurnIds.has(turn.id) &&
-        decisionFor(turn)?.decision !== "reject",
-    );
-    if (!proposal && restorable) setProposal(suggestionFromTurn(restorable));
-  }, [dismissedTurnIds, proposal, turns]);
 
   const request = useMutation({
     mutationKey: ["director-intent", projectId, shot.id],
@@ -222,7 +240,7 @@ export function ShotDirectorSuggestionPanel({
       throw new Error(`该导演轮次已${current.status}，不能再应用。`);
     }
     if (!current.runtime_execution_id) {
-      throw new Error("导演轮次缺少 LangGraph 运行时身份，不能继续旧协调路径。");
+      throw new Error("该导演轮次缺少执行身份，无法保存决定。");
     }
     if (
       current.project_id !== target.project_id ||
@@ -289,16 +307,20 @@ export function ShotDirectorSuggestionPanel({
       turn,
       action,
     }: {
-      turn: DirectorTurnRead;
+      turn: DirectorTurnSummary;
       action: "stop" | "refresh";
     }): Promise<void> => {
       if (action === "stop") {
         if (!turn.runtime_execution_id) {
-          throw new Error("导演轮次缺少 LangGraph 运行时身份，不能停止旧协调路径。");
+          throw new Error("该导演轮次缺少执行身份，无法停止。");
         }
         await stopDirectorRuntimeTurn(projectId, turn);
       } else {
-        await refreshDirectorTurn(projectId, turn);
+        if (restoredTurn.isError && restorable?.id === turn.id) {
+          await restoredTurn.refetch({ throwOnError: true });
+        } else {
+          await getDirectorTurn(projectId, turn.id);
+        }
       }
     },
     onSuccess: () => void refreshTurns(),
@@ -382,6 +404,11 @@ export function ShotDirectorSuggestionPanel({
         >
           请先保存或撤销未保存的镜头设计，再请求导演建议。
         </p>
+      )}
+
+      {restorable && restoredTurn.isLoading && <p role="status">正在读取待确认的镜头建议…</p>}
+      {restorable && restoredTurn.isError && (
+        <p role="alert">镜头建议读取失败，请刷新服务器状态。</p>
       )}
 
       {proposal && (

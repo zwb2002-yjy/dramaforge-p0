@@ -7,6 +7,7 @@ import { ShotDirectorSuggestionPanel } from "../../src/features/director/ShotDir
 import type { DirectorTurnRead } from "../../src/features/director/suggestion-types";
 import type { ShotLite } from "../../src/features/shots/api";
 import { ProjectDirectorDraft } from "../fixtures/ProjectDirectorDraft";
+import { directorTurnSummary } from "../fixtures/directorTurnSummary";
 
 const SHOT: ShotLite = {
   id: "shot-1",
@@ -174,7 +175,8 @@ describe("ShotDirectorSuggestionPanel", () => {
         : undefined;
       calls.push({ url, method, body });
       if (url.endsWith("/auth/csrf")) return Promise.resolve(json({ csrf_token: "csrf" }));
-      if (url.includes("/director/turns?")) return Promise.resolve(json([turn]));
+      if (url.includes("/director/turns?"))
+        return Promise.resolve(json([directorTurnSummary(turn)]));
       if (url.endsWith(`/runtime/turns/${turn.id}/stop`)) {
         return Promise.resolve(json({ ...turn, status: "cancelled", wait_reason: "user_stopped" }));
       }
@@ -217,7 +219,8 @@ describe("ShotDirectorSuggestionPanel", () => {
         : undefined;
       calls.push({ url, method, body });
       if (url.endsWith("/auth/csrf")) return Promise.resolve(json({ csrf_token: "csrf" }));
-      if (url.includes("/director/turns?")) return Promise.resolve(json([turn]));
+      if (url.includes("/director/turns?"))
+        return Promise.resolve(json([directorTurnSummary(turn)]));
       if (url.endsWith(`/agent/turns/${turn.id}/stop`)) {
         turn = { ...turn, status: "cancelled", wait_reason: "user_stop", revision: 4 };
         return Promise.resolve(
@@ -275,7 +278,8 @@ describe("ShotDirectorSuggestionPanel", () => {
         : undefined;
       calls.push({ url, method, body });
       if (url.endsWith("/auth/csrf")) return Promise.resolve(json({ csrf_token: "csrf" }));
-      if (url.includes("/director/turns?")) return Promise.resolve(json(generated ? [turn] : []));
+      if (url.includes("/director/turns?"))
+        return Promise.resolve(json(generated ? [directorTurnSummary(turn)] : []));
       if (url.endsWith(`/turns/${turn.id}`)) return Promise.resolve(json(turn));
       if (url.endsWith(`/runtime/turns/${turn.id}/decision`)) {
         return Promise.resolve(
@@ -369,9 +373,9 @@ describe("ShotDirectorSuggestionPanel", () => {
         if (url.includes("/director/turns?")) {
           if (generated && entry === "new" && current === waiting) {
             readOnlyPreviousTurn = true;
-            return Promise.resolve(json([previous]));
+            return Promise.resolve(json([directorTurnSummary(previous)]));
           }
-          return Promise.resolve(json(generated ? [current] : []));
+          return Promise.resolve(json(generated ? [directorTurnSummary(current)] : []));
         }
         if (url.endsWith("/suggestion")) {
           generated = true;
@@ -416,7 +420,7 @@ describe("ShotDirectorSuggestionPanel", () => {
       expect(discard).toBeDisabled();
       fireEvent.click(apply);
       fireEvent.click(discard);
-      expect(readVersions).toEqual([]);
+      expect(readVersions).toEqual(entry === "new" ? [] : [null]);
       expect(decisions).toEqual([]);
 
       current = ready;
@@ -435,14 +439,19 @@ describe("ShotDirectorSuggestionPanel", () => {
           }),
         );
       });
-      await waitFor(() => expect(apply).toBeEnabled());
-      expect(discard).toBeEnabled();
+      await waitFor(() =>
+        expect(screen.getByTestId("apply-shot-director-suggestion")).toBeEnabled(),
+      );
+      expect(screen.getByTestId("discard-shot-director-suggestion")).toBeEnabled();
+      if (entry === "restored") expect(readVersions.at(-1)).toBe(2);
+      else expect(readVersions).toEqual([]);
       expect(decisions).toEqual([]);
       expect(onApplyDraft).not.toHaveBeenCalled();
 
-      fireEvent.click(apply);
+      fireEvent.click(screen.getByTestId("apply-shot-director-suggestion"));
       await waitFor(() => expect(onApplyDraft).toHaveBeenCalledTimes(1));
-      expect(readVersions).toEqual([2]);
+      expect(readVersions.at(-1)).toBe(2);
+      if (entry === "new") expect(readVersions).toEqual([2]);
       expect(decisions).toMatchObject([
         { expected_revision: 6, expected_runtime_revision: 2, decision: "accept" },
       ]);
@@ -467,7 +476,9 @@ describe("ShotDirectorSuggestionPanel", () => {
       if (url.includes("/director/turns?")) {
         if (!generated) return Promise.resolve(json([]));
         if (round === "error") return Promise.resolve(json({ detail: "读取失败" }, 503));
-        return Promise.resolve(json([round === "previous" ? previous : matching]));
+        return Promise.resolve(
+          json([directorTurnSummary(round === "previous" ? previous : matching)]),
+        );
       }
       return Promise.resolve(json({}));
     });
@@ -557,7 +568,9 @@ describe("ShotDirectorSuggestionPanel", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url = String(input);
       calls.push({ url, method: init?.method ?? "GET" });
-      if (url.includes("/director/turns?")) return Promise.resolve(json([turn]));
+      if (url.includes("/director/turns?"))
+        return Promise.resolve(json([directorTurnSummary(turn)]));
+      if (url.endsWith(`/director/turns/${turn.id}`)) return Promise.resolve(json(turn));
       return Promise.resolve(json({}));
     });
 
@@ -595,7 +608,8 @@ describe("ShotDirectorSuggestionPanel", () => {
         method,
         body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined,
       });
-      if (url.includes("/director/turns?")) return Promise.resolve(json([current]));
+      if (url.includes("/director/turns?"))
+        return Promise.resolve(json([directorTurnSummary(current)]));
       if (url.endsWith("/auth/csrf")) return Promise.resolve(json({ csrf_token: "csrf" }));
       if (url.endsWith(`/turns/${waiting.id}`) && method === "GET") {
         current = { ...current, revision: 7 };
@@ -635,7 +649,8 @@ describe("ShotDirectorSuggestionPanel", () => {
     let generated = false;
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
-      if (url.includes("/director/turns?")) return Promise.resolve(json(generated ? [turn] : []));
+      if (url.includes("/director/turns?"))
+        return Promise.resolve(json(generated ? [directorTurnSummary(turn)] : []));
       if (url.endsWith("/auth/csrf")) return Promise.resolve(json({ csrf_token: "csrf" }));
       if (url.endsWith("/suggestion")) {
         generated = true;
@@ -671,7 +686,7 @@ describe("ShotDirectorSuggestionPanel", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
       if (url.includes("/director/turns?")) {
-        return Promise.resolve(json(generated ? [staleTurn] : []));
+        return Promise.resolve(json(generated ? [directorTurnSummary(staleTurn)] : []));
       }
       if (url.endsWith("/auth/csrf")) return Promise.resolve(json({ csrf_token: "csrf" }));
       if (url.endsWith("/suggestion")) {

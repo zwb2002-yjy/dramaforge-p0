@@ -1,5 +1,7 @@
 import { expect, type Page, type Route } from "@playwright/test";
 
+import type { DirectorTurnRead } from "../../src/features/director/suggestion-types";
+import { directorTurnSummary } from "../fixtures/directorTurnSummary";
 import { PROJECT_ID, SCENE_ID, SHOT_ID, type ProfessionalMockState } from "./professional-mocks";
 
 export async function openSceneWithWorkspace(page: Page, target: string) {
@@ -70,11 +72,14 @@ export async function installContextualDirectorMock(
     generated = true;
     await route.fulfill({ json: suggestion });
   });
-  const turn = () => ({
+  const turn = (): DirectorTurnRead => ({
     id: initialStoppedTurn && !generated ? stoppedTurnId : suggestion.director_evidence.turn_id,
     project_id: PROJECT_ID,
     workspace_id: "workspace-professional",
     actor_id: "owner-professional",
+    thread_id: null,
+    turn_kind: "workflow",
+    origin_agent_turn_id: null,
     scope_type: "shot",
     scope_entity_id: SHOT_ID,
     request_key:
@@ -94,6 +99,7 @@ export async function installContextualDirectorMock(
     runtime_execution_id: "44444444-4444-4444-8444-444444444444",
     runtime_revision: decisionRecorded ? 3 : 2,
     request_summary: { task: "shot_director_suggestion", max_steps: 4 },
+    source_evidence_redacted: false,
     response_summary: {
       actual_model: suggestion.director_evidence.actual_model,
       ...(decisionRecorded
@@ -141,7 +147,9 @@ export async function installContextualDirectorMock(
     const request = route.request();
     const url = new URL(request.url());
     if (request.method() === "GET" && url.pathname.endsWith("/director/turns")) {
-      await route.fulfill({ json: generated || initialStoppedTurn ? [turn()] : [] });
+      await route.fulfill({
+        json: generated || initialStoppedTurn ? [directorTurnSummary(turn())] : [],
+      });
       return;
     }
     if (

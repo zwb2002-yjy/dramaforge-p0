@@ -2,7 +2,12 @@
 
 from collections.abc import Mapping
 from copy import deepcopy
-from typing import NamedTuple
+from typing import Any, NamedTuple
+
+from sqlalchemy import SQLColumnExpression, func, or_
+from sqlalchemy.dialects.postgresql import array
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql import ColumnElement
 
 from app.contracts.delivered_film import (
     DELIVERED_FILM_INPUT,
@@ -36,6 +41,19 @@ _PROVIDER_RESPONSE_FIELDS = (
 class PublicMetadata(NamedTuple):
     values: dict[str, object]
     source_evidence_redacted: bool
+
+
+def source_metadata_present(
+    session: AsyncSession, *records: SQLColumnExpression[Any],
+    keys: frozenset[str] = _SOURCE_FIELDS,
+) -> ColumnElement[bool]:
+    """Use the detail redaction keys to report presence without selecting the bodies."""
+    names = sorted(keys)
+    if session.get_bind().dialect.name == "postgresql":
+        return or_(*(func.coalesce(record.bool_op("?|")(array(names)), False)
+                     for record in records))
+    return or_(*(func.json_type(record, f"$.{key}").is_not(None)
+                 for record in records for key in names))
 
 
 def _remove_at(container: object, path: tuple[str, ...]) -> bool:
