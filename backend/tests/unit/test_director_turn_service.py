@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from app.access.models import Project, User, Workspace
+from app.api.director_turn_list import list_turn_summaries
 from app.assets.models import Episode, Scene, Shot
 from app.director.agent_sources import read_formal_story_refs
 from app.director.story_proposal import get_or_create_project_thread
@@ -348,12 +349,16 @@ async def test_stop_and_read_preserve_links_and_do_not_cancel_media(session: Asy
     assert stopped.status == "cancelled"
     assert stopped.wait_reason == "user_stopped"
     assert stopped.node_run_ids == turn.node_run_ids
-    listed = await service.list(
+    [listed] = await list_turn_summaries(
+        session,
         project_id=project.id,
         scope_type="shot",
         scope_entity_id=shot.id,
+        limit=10,
     )
-    assert [row.id for row in listed] == [turn.id]
+    assert listed.id == turn.id
+    assert listed.status == "cancelled" and listed.wait_reason == "user_stopped"
+    assert [str(run_id) for run_id in listed.node_run_ids] == turn.node_run_ids
     same = await service.stop(
         project_id=project.id,
         turn_id=turn.id,
