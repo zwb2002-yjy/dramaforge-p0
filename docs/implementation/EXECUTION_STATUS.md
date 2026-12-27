@@ -27,11 +27,14 @@ N13 完整助手、N14 旧方案退役和 N15 机构版。
 机构阶段两次启动前分别只有 1,510 和 1,860 MiB 可用内存，均低于 2,048 MiB 门槛。机构内网、低权数据库角色和浏览器
 均未执行，Full 退出 75（`inconclusive`）。资源回收完成，摘要为 `tmp/quality-contract/df-quality-kernel-b6b1d269/summary.json`。
 
-同一质量镜像补测了两个用例组，均使用隔离 PostgreSQL。
+同一质量镜像补测了以下用例，均使用隔离 PostgreSQL。
 
 - E07 通过项目预览、保存和 Director HTTP 入口验证宣传片转为两集连续漫剧。新目标读取新版本，旧方案原样可回查但采纳被拒绝，
   剧本和镜头保持原版本，新增生产任务为零。模型与素材许可均使用合成夹具。
   复测入口为 `tmp/kernel-api/run-e07-probe.ps1`，结果见 `tmp/kernel-api/e07-goal-direction-b6b1d269.log`。
+- E34 使用两个项目中 SHA-256 相同的合成图片验证公共素材检索、预览和导出准入。仅可引用的副本不能取得导出许可；
+  撤销其引用许可后，该副本的可用检索和预览被阻断，另一项目的检索、预览与原导出许可保持有效。
+  复测入口为 `tmp/kernel-api/run-e07-probe.ps1 -Probe e34`，结果见 `tmp/kernel-api/e34-same-bytes-scope-b6b1d269.log`。
 - E37 在 Docker 内部网络运行现有 `test_manual_director_off_delivery_pg.py` 的手动交付用例和
   `test_workbench_effective_options.py` 的显式视频模型选择用例。缺少项目视频模型时返回 `MODEL_BINDING_MISSING`。
   选用隔离合成素材后由真实 FFmpeg 导出 MP4/SRT，改字幕后重导复用原视频，新增外部媒体调用为零。
