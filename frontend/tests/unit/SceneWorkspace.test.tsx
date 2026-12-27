@@ -7,7 +7,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SceneWorkspace } from "../../src/features/scenes/SceneWorkspace";
 import { loadShotDraft } from "../../src/features/shots/shotDraftStorage";
+import type { DirectorTurnRead } from "../../src/features/director/suggestion-types";
 import { ProjectDirectorDraft } from "../fixtures/ProjectDirectorDraft";
+import { directorTurnSummary } from "../fixtures/directorTurnSummary";
 
 function json(body: unknown, status = 200) {
   return Promise.resolve(
@@ -1032,18 +1034,45 @@ it("keeps each shot draft and candidate scoped across an A→B→A route selecti
 it("recovers A's accepted suggestion when its decision returns while B is selected", async () => {
   const projectId = "director-scoped-project";
   const ref = { turn_id: "accepted-a", output_hash: "b".repeat(64) };
-  const turn = {
+  const turn: DirectorTurnRead = {
     id: ref.turn_id,
     project_id: projectId,
+    workspace_id: "workspace-1",
+    actor_id: "user-1",
+    thread_id: null,
+    turn_kind: "workflow",
+    origin_agent_turn_id: null,
     scope_type: "shot",
     scope_entity_id: SHOT_1.id,
+    request_key: "shot-a-suggestion",
+    context_hash: "a".repeat(64),
+    input_versions: { shot: 1 },
     status: "awaiting_user",
+    wait_reason: "proposal_decision",
     revision: 3,
     runtime_execution_id: "director-runtime-a",
     runtime_revision: 2,
+    transport_record_id: null,
+    transport_status: "succeeded",
+    engine_version: "python:director-workflow-steps-v1",
+    state_schema_version: "director-workflow-steps-v1",
     request_summary: { task: "shot_director_suggestion" },
     intent_snapshot: { user_instruction: "Push in on A" },
     response_summary: {},
+    source_evidence_redacted: false,
+    token_usage: {},
+    reported_cost: null,
+    cost_status: "unknown",
+    currency: "USD",
+    schema_repair_count: 0,
+    proposal_id: null,
+    dispatched_command_key: null,
+    node_run_ids: [],
+    step_count: 1,
+    deadline: null,
+    last_error: null,
+    created_at: "2026-12-23T00:00:00Z",
+    updated_at: "2026-12-23T00:00:01Z",
     model_resolution: {
       slot: "planning.storyboard",
       model_id: "text",
@@ -1076,7 +1105,7 @@ it("recovers A's accepted suggestion when its decision returns while B is select
     }
     if (url.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
     if (url.includes("/turns?") && url.includes("scope_entity_id=shot-1")) {
-      return json(decisionSettled ? [] : [turn]);
+      return json(decisionSettled ? [] : [directorTurnSummary(turn)]);
     }
     if (url.endsWith(`/turns/${turn.id}`)) return json(turn);
     if (url.endsWith(`/turns/${turn.id}/decision`) && init?.method === "POST") {
