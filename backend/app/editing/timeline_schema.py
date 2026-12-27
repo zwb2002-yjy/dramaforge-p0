@@ -614,12 +614,14 @@ async def _observe_source(
 
 async def observe_clip_audio_source(
     session: AsyncSession, *, project_id: UUID, source: ClipSource, clip_id: str,
+    previous_timeline: dict[str, object] | None = None,
 ) -> dict[str, Any]:
     """Read the same audio-slot evidence before a planned visual exists."""
     _require_kind_fields(source, index=0)
+    previous = _previous_snapshots(previous_timeline).get(clip_id, {})
     media = await _verify_source(
         session, project_id=project_id, source=source, index=0,
-        media_kind="audio", episode_id=None,
+        media_kind="audio", episode_id=None, previous=previous.get("audio_selection_snapshot"),
     )
     observed = await _observe_source(
         session, clip_id=clip_id, source=source, session_version=1, media_artifact=media,

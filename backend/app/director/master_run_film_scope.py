@@ -108,6 +108,7 @@ class MasterRunFilmScope:
         timelines: dict[str, object] = {}
         gen_facts: dict[str, object] = {}
         new_generations: dict[str, CompleteFilmGenerationFacts] = {}
+        originals = {item.episode_number: item for item in delivered.episodes} if delivered else {}
         for episode in film.episodes:
             number = episode.episode_number
             script = parse_script_markdown(episode.story_markdown)
@@ -126,16 +127,23 @@ class MasterRunFilmScope:
             await self._check_film_episode(
                 observed, carried.get(film_episode_key(number), {}).get("save_edit"),
             )
-            if retained := (retained_deliveries or {}).get(number):
+            retained = (retained_deliveries or {}).get(number)
+            prior_timeline = None
+            if original := retained or originals.get(number):
+                # A later adoption does not replace the selected media in an original Export.
                 saved = await require_film_production(self._film_production).original_delivery(
-                    project_id=run.project_id, evidence=retained, require_current_use=True,
+                    project_id=run.project_id, evidence=original,
+                    require_current_use=retained is not None,
                 )
-                timelines[str(number)] = saved.timeline
-                continue
+                if retained is not None:
+                    timelines[str(number)] = saved.timeline
+                    continue
+                prior_timeline = saved.timeline
             timelines[str(number)] = await freeze_timeline(
                 self._session, project_id=self._project.id, actor=self._actor, film=episode,
                 production=self._film_production,
                 delivered_media=(delivered_media or {}).get(number),
+                previous_timeline=prior_timeline,
             )
             slots = cast(dict[str, str], observed.get("shot_slots", {}))
             edited_shots = {str(change.before.shot_id) for change in film.story_updates

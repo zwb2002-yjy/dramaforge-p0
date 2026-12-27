@@ -18,7 +18,17 @@ import httpx
 import pytest
 from app.access.models import Project, User, Workspace
 from app.access.work_scopes import list_pending_business_flow_scopes
-from app.assets.models import AssetVersionReference, Episode, Scene, ScriptDocument, Shot
+from app.assets.from_artifact_service import AssetFromArtifactRequest, AssetFromArtifactService
+from app.assets.models import (
+    Asset,
+    AssetVersion,
+    AssetVersionReference,
+    Episode,
+    Scene,
+    ScriptDocument,
+    Shot,
+)
+from app.assets.private_edit_media import read_private_edit_media
 from app.assets.source_use import SourceUseService
 from app.config import clear_settings_cache, get_settings
 from app.contracts.delivered_film import DeliveredEpisodeEvidence
@@ -48,7 +58,7 @@ from app.providers.model_profiles.orm import ProductionModelProfile
 from app.providers.models import ProviderConnection, ProviderModelBinding
 from app.providers.workspace_credentials import configured_byok_keyring
 from app.runtime.scheduler import NodeRunScheduler, RedisStreamPublisher
-from app.shared.errors import ConflictError
+from app.shared.errors import ConflictError, ValidationAppError
 from app.storage import minio_store
 from app.workers import director, jobs
 from arq import Retry
@@ -1396,6 +1406,53 @@ async def test_delivered_series_new_goal_changes_only_second_caption(revision_wo
     assert goal["status"] == "succeeded" and goal["current_plan_id"] == original["id"]
     first = _receipt(finished, film_episode_key(1), "deliver")
     second = _receipt(finished, film_episode_key(2), "deliver")
+    old_source = original["complete_film"]["episodes"][1]["clips"][0]["source"]
+    assert old_source["kind"] == "asset_version"
+    asset_id = UUID(old_source["asset_id"])
+    old_version_id = UUID(old_source["asset_version_id"])
+    reference_id = UUID(old_source["asset_version_reference_id"])
+    store = minio_store.get_object_store()
+    async with world.agent.factory() as db:
+        actor, project = await _agent_scope(world.agent, db)
+        asset = await db.get(Asset, asset_id)
+        reference = await db.get(AssetVersionReference, reference_id)
+        old_still = await db.get(Artifact, reference.artifact_id)
+        original_hash, original_key = old_still.content_hash, old_still.object_key
+        assert asset.current_version_id == old_version_id
+        image = BytesIO()
+        Image.new("RGB", (40, 40), "#557799").save(image, format="PNG")
+        stored = await store.put_bytes(
+            object_key=f"projects/{project.id}/revision-fixture/new-edition.png",
+            data=image.getvalue(), mime_type="image/png",
+        )
+        assert stored.content_hash != original_hash
+        new_still = Artifact(
+            project_id=project.id, artifact_type="image", storage_state="available",
+            object_key=stored.object_key, content_hash=stored.content_hash,
+            byte_size=stored.byte_size, mime_type="image/png", width=40, height=40,
+        )
+        db.add(new_still)
+        await db.flush()
+        await SourceUseService(db, actor=actor, project=project).declare(
+            artifact_id=new_still.id, allowed_uses=["creation", "export"],
+            statement="合成新版明确获准用于剪辑", request_key="delivered-still-new-edition",
+        )
+        adopted = await AssetFromArtifactService(db).create_with_receipt(
+            project_id=project.id, actor=actor, request_key="delivered-still-promote",
+            request=AssetFromArtifactRequest(
+                kind=asset.kind, name=asset.name, artifact_id=new_still.id,
+                target_asset_id=asset.id, expected_asset_version=asset.version,
+            ),
+        )
+        assert adopted.asset_version_id != old_version_id
+        assert (await db.get(AssetVersion, old_version_id)).status == "historical"
+        with pytest.raises(ValidationAppError) as unbound:
+            await read_private_edit_media(
+                db, project_id=project.id, asset_id=asset_id, version_id=old_version_id,
+                reference_id=reference_id, media_kinds=("image",), purpose="creation",
+            )
+        assert unbound.value.details["code"] == "EDIT_SOURCE_NOT_ADOPTED"
+        await db.commit()
     before = await _state(world)
     assert len(before["renders"]) == 2
     origin = {
@@ -1511,6 +1568,7 @@ async def test_delivered_series_new_goal_changes_only_second_caption(revision_wo
     edit_fields = ("episode_id", "edit_session_id", "timeline_version", "timeline_hash")
     assert changed["changes"]["prior_edit"] == {key: second[key] for key in edit_fields}
     assert changed["clips"][0]["subtitle"] == caption
+    assert changed["clips"][0]["source"] == old_source
     assert changed["source_facts"] == original["complete_film"]["episodes"][1]["source_facts"]
     assert await _state(world) == before
     assert (await _goal(successor))["current_plan_id"] is None
@@ -1548,6 +1606,11 @@ async def test_delivered_series_new_goal_changes_only_second_caption(revision_wo
     assert after["documents"] == before["documents"] and after["media"] == before["media"]
     assert len(after["renders"]) == len(before["renders"]) + 1
     assert [call["kind"] for call in world.media.media_calls] == ["image", "video"]
+    async with world.agent.factory() as db:
+        await _agent_scope(world.agent, db)
+        assert (await db.get(Asset, asset_id)).current_version_id == adopted.asset_version_id
+        assert (await db.get(AssetVersion, old_version_id)).status == "historical"
+    assert sha256(await store.get_bytes(object_key=original_key)).hexdigest() == original_hash
     prior = await _goal(world)
     assert prior["status"] == "succeeded" and prior["revision"] == goal["revision"]
     assert prior["current_plan_id"] == original["id"]

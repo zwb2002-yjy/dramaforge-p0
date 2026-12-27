@@ -41,7 +41,8 @@ N13 完整助手、N14 旧方案退役和 N15 机构版。
   两项通过，结果见 `tmp/kernel-api/e37-offline-render-b6b1d269.log`。
 
 同一候选的空目录离线安装退出 0，健康、网关和首次初始化均返回 200，迁移头为 `0008_director_runtime_cutover`。
-日志为 `tmp/kernel-api/install-kernel-b6b1d269.log`。GitHub 托管环境正在执行同一代码候选的标准 CI。
+日志为 `tmp/kernel-api/install-kernel-b6b1d269.log`。同一代码候选在 GitHub 托管环境的容器质量门退出 0，
+机构内网与低权数据库角色检查、14 项机构浏览器旅程及资源回收均通过。整体 CI 因下述 Python 依赖审计失败。
 [GitHub Actions](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52079077423)
 
 该次 CI 的 Python 整锁审计报告 Pillow 13.0.0 受 `CVE-2026-137940` 影响，退出 1。
@@ -49,6 +50,12 @@ N13 完整助手、N14 旧方案退役和 N15 机构版。
 [审计作业](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52079077423/job/161031517313) ·
 [上游公告](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9) ·
 [PyPI 发行记录](https://pypi.org/project/pillow/)
+
+后续 E33 复验发现，采用新版素材后，从旧交付发起的局部改稿会在提案和执行阶段丢失历史片段依据。
+本分支已让两处复用原分集交付记录中的剪辑快照，并重新校验素材身份、哈希及当前创作和导出许可。
+合成素材升版后，从旧交付只改第二集字幕仍可使用原素材完成新导出，原素材、旧导出和第一集均保留。
+在原质量镜像上挂载修复源码执行 106 项相关单测及 PostgreSQL 回归，全部通过。Ruff、mypy、架构依赖和源码结构通过。
+日志为 `tmp/kernel-api/e33-related-worktree.log`，此证据属于修复后的定向验证。
 
 ## 机构版总候选验收
 

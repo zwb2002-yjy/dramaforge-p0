@@ -13,7 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import Project, User
 from app.assets.models import Episode, Scene, ScriptDocument, Shot
 from app.assets.script_import import parse_script_markdown, parse_serial_draft
-from app.contracts.delivered_film import DeliveredFirstFrameBinding, DeliveredRenderMedia
+from app.contracts.delivered_film import (
+    DeliveredEpisodeEvidence,
+    DeliveredFirstFrameBinding,
+    DeliveredRenderMedia,
+)
 from app.contracts.domain_events import FormalSelected
 from app.contracts.film_story_additions import FilmSceneAddition, FilmStoryAdditionReceipt
 from app.contracts.film_story_updates import (
@@ -218,15 +222,21 @@ async def _assert_current_sources(
     film: CompleteFilmEpisodeInput,
     timeline: dict[str, object],
     delivered: DeliveredRenderMedia | None,
+    original: DeliveredEpisodeEvidence | None,
 ) -> None:
     production = FilmProduction(session)
     if delivered is not None:
         await production.require_delivered_media(
             project_id=project_id, actor_id=actor.id, media=delivered,
         )
+    # Only the verified original delivery can attest a previously selected historical source.
+    saved = await production.original_delivery(
+        project_id=project_id, evidence=original,
+    ) if original is not None else None
     current = await freeze_timeline(
         session, project_id=project_id, actor=actor, film=film, production=production,
         delivered_media=delivered.bindings if delivered is not None else None,
+        previous_timeline=saved.timeline if saved is not None else None,
     )
     if current != timeline:
         raise _stale("方案中的剪辑来源或内容已变更，需要重新确认")
@@ -963,6 +973,7 @@ async def _resolve_generated_clips(
         session,
         project_id=project_id,
         timeline={**frozen, "clips": clips},
+        previous_timeline=frozen,
     )
     approved = _source_observations(frozen, allow_generated_slot=True)
     current = _source_observations(resolved)
@@ -1313,9 +1324,18 @@ async def execute_complete_film_step(
     if generation_key is not None:
         raise _invalid("分集剪辑与交付步骤不能绑定单镜生成槽")
     if step_key in {"save_edit", "queue_export", "deliver"}:
+        original = None
+        if origin := delivered_film_input(plan.plan_data):
+            original = next(
+                (item for item in origin.episodes if item.episode_number == episode.episode_number),
+                None,
+            )
+            if original is None:
+                raise _stale("原作交付记录缺少此分集。")
         await _assert_current_sources(
             session, project.id, actor, episode, timeline,
             delivered_render_media(plan.plan_data, episode.episode_number),
+            original,
         )
         adopted: dict[str, PlannedTechnicalSelection] = {}
         voices: dict[str, FilmVoiceSelection] = {}

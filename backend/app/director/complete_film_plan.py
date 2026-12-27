@@ -499,6 +499,7 @@ async def freeze_timeline(
     film: CompleteFilmEpisodeInput,
     production: ProductionFilmPort | None = None,
     delivered_media: dict[str, DeliveredMediaBinding] | None = None,
+    previous_timeline: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Use the canonical timeline verifier and freeze exact export-eligible sources."""
     fixed = [
@@ -561,7 +562,9 @@ async def freeze_timeline(
         ],
         "metadata": {},
     }
-    timeline = await normalize_timeline_for_save(session, project_id=project_id, timeline=draft)
+    timeline = await normalize_timeline_for_save(
+        session, project_id=project_id, timeline=draft, previous_timeline=previous_timeline,
+    )
     frozen = cast(list[dict[str, object]], timeline["clips"])
     for frozen_clip in frozen:
         if isinstance(audio := frozen_clip.get("audio_selection_snapshot"), dict):
@@ -684,7 +687,7 @@ async def freeze_timeline(
                 audio = {"audio_selection_snapshot": {
                     **await observe_clip_audio_source(
                         session, project_id=project_id, source=clip_intent.audio_source,
-                        clip_id=f"film-clip-{index}",
+                        clip_id=f"film-clip-{index}", previous_timeline=previous_timeline,
                     ),
                     "display_name": "已选音轨",
                 }}
