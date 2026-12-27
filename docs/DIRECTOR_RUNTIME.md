@@ -243,6 +243,12 @@ read-only tool set. Project discussions can run up to three independent inventor
 once, each in its own session. Results return in request order. Mixed calls, repeated arguments,
 scoped reads and production planning run sequentially. The model may issue one call at a time.
 
+Argument errors identify the known field, its list position when applicable and the
+expected type from the admitted tool contract. The receipt omits submitted values and
+unrecognized field names. For an unavailable tool name, correction hints can name only
+read tools from the same admitted set. A correction is a new model tool call and passes
+the same scope, input, source and proposal checks.
+
 ## Live conversation
 
 The worker coalesces public answer deltas over 200 ms and publishes them to the authenticated

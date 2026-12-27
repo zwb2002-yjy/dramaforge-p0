@@ -97,6 +97,7 @@ from app.director.library_tools import (
     ReferenceListInput,
 )
 from app.director.story_cast_setup import STORY_CAST_TOOL, StoryCastProposalInput
+from app.director.tool_input_diagnostics import input_issues, validation_locations
 from app.shared.errors import AppError
 from app.shared.story_provenance import StoryEntityVersion, StorySourceReadRef
 
@@ -836,6 +837,7 @@ def _failure(
     *,
     recoverable: bool = True,
     retry_class: Literal["none", "correct_input", "transient", "refresh_context"] = "correct_input",
+    details: dict[str, object] | None = None,
 ) -> _ToolFailure:
     if code == "ToolPermissionDenied":
         recoverable = False
@@ -846,6 +848,7 @@ def _failure(
             message=message,
             recoverable=recoverable,
             retry_class=retry_class,
+            details=details or {},
         )
     )
 
@@ -949,6 +952,9 @@ class ToolExecutor:
                 raise _failure(
                     "ToolInputInvalid",
                     "Arguments do not match the tool schema.",
+                    details={"input_issues": input_issues(
+                        spec.input_schema, validation_locations(exc), retain_location=True,
+                    )},
                 ) from exc
             timeout = spec.timeout_ms / 1000
             if context.deadline is not None:

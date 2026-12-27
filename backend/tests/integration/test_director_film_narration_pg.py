@@ -135,9 +135,12 @@ async def test_blank_promo_narration_stops_at_tool_validation_before_any_product
         assert rejection.result["ok"] is False
         assert rejection.result["data"] is None
         assert rejection.result["error"]["code"] == "PROPOSAL_INPUT_INVALID"
-        assert {"field": "complete_film", "reason": "missing"} in (
-            rejection.result["error"]["details"]["input_issues"]
-        )
+        issues = rejection.result["error"]["details"]["input_issues"]
+        assert any(
+            issue["field"] == "complete_film.episodes[0].generations[0]"
+            and issue["reason"] == "missing"
+            for issue in issues
+        ), issues
         for table in (Episode, Shot, ScriptDocument, DirectorMasterRunPlan, NodeRun):
             assert await db.scalar(select(table.id).where(
                 table.project_id == project.id,

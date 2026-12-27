@@ -2899,11 +2899,47 @@ async def test_model_receives_only_safe_proposal_field_diagnostics(
         else:
             assert verdict["passed"] is None and verdict["applicable"] is False
     assert rendered["error"]["retry_class"] == "correct_input"
-    assert {(issue["field"], issue["reason"])
-            for issue in rendered["error"]["details"]["input_issues"]} == {
-        ("shots", "invalid_value"), ("shots", "unknown_field"),
-    }
+    assert rendered["error"]["details"]["input_issues"] == [
+        {"field": "shots[0].expected_version", "reason": "invalid_value", "expected": "integer"},
+        {"field": "shots[0]", "reason": "unknown_field", "expected": "object"},
+    ]
     assert "PRIVATE-BAD" not in tool.content and "private_unknown_key" not in tool.content
+
+
+async def test_model_corrects_read_name_and_input_with_admitted_diagnostics(agent_world):
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    model = ScriptedModel(
+        AgentModelResponse(tool_calls=[
+            AgentToolCall(name="shot_gett", call_id="wrong-name", arguments={}),
+            AgentToolCall(name="shot_get", call_id="bad-read", arguments={"shot_id": "PRIVATE"}),
+        ]),
+        read_shot(world.shot_id, "corrected-read"),
+        AgentModelResponse(text="已核对镜头。"),
+    )
+    result = await submit(world, thread.id, AgentRequest(
+        content="读当前镜头。", request_key="correct-read-tool",
+    ), model=model)
+
+    assert result.status == "completed" and result.tool_calls == 3 and len(model.calls) == 3
+    denied = {
+        message.tool_call_id: json.loads(message.content)
+        for message in model.calls[1]["messages"] if message.role == "tool"
+    }
+    suggestions = denied["wrong-name"]["error"]["details"]["read_tool_suggestions"]
+    assert suggestions[0] == "shot_get"
+    offered = {tool["function"]["name"] for tool in model.calls[0]["tools"]}
+    assert set(suggestions) <= offered
+    assert all(not name.endswith("_propose") for name in suggestions)
+    assert denied["bad-read"]["error"]["details"]["input_issues"] == [
+        {"field": "shot_id", "reason": "invalid_value", "expected": "uuid"},
+    ]
+    assert "PRIVATE" not in json.dumps(denied)
+    successful = next(
+        json.loads(message.content) for message in model.calls[2]["messages"]
+        if message.role == "tool" and message.tool_call_id == "corrected-read"
+    )
+    assert successful["ok"] is True and successful["data"]["id"] == str(world.shot_id)
 
 
 async def test_unknown_submission_is_journaled_and_never_replayed(agent_world: AgentWorld) -> None:

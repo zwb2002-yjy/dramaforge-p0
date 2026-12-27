@@ -84,6 +84,7 @@ from app.director.library_tools import (
 )
 from app.director.story_cast_setup import STORY_CAST_TOOL
 from app.director.text_admission import director_egress_decision
+from app.director.tool_input_diagnostics import validation_locations
 from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
@@ -302,6 +303,7 @@ class ProposalBridge:
                 return dict(await audit.complete(
                     project_id=self._sessions.project_id, turn_id=turn.id, call_id=call.call_id,
                     result=unavailable.model_dump(mode="json"),
+                    admitted_reads=tuple(item.name for item in specs if item.risk == "READ"),
                     latency_ms=int((perf_counter() - started_at) * 1000),
                 ))
             if spec is not None and call.name in {
@@ -422,7 +424,7 @@ class ProposalBridge:
                     ).model_dump(mode="json")
                 except (ValidationError, ValidationAppError, ConflictError, NotFoundError) as exc:
                     detail = exc.details.get("code") if isinstance(exc, AppError) else None
-                    diagnostics: list[dict[str, str]] = []
+                    diagnostics: list[dict[str, object]] = []
                     if detail == "PROPOSAL_TARGET_CHANGED":
                         code = "ProposalTargetChanged"
                     elif isinstance(exc, ConflictError) or detail in (
@@ -438,27 +440,14 @@ class ProposalBridge:
                         code = "ToolPermissionDenied"
                     elif isinstance(exc, ValidationError):
                         code = "PROPOSAL_INPUT_INVALID"
-                        fields = spec.input_schema.get("properties")
-                        for issue in exc.errors(
-                            include_input=False, include_context=False, include_url=False,
-                        )[:8]:
-                            loc = issue["loc"]
-                            field = loc[0] if loc else None
-                            reason = {
-                                "missing": "missing", "extra_forbidden": "unknown_field",
-                            }.get(issue["type"], "invalid_value")
-                            safe_field = field if (
-                                isinstance(field, str) and isinstance(fields, dict)
-                                and field in fields
-                            ) else "input"
-                            diagnostics.append({"field": safe_field, "reason": reason})
+                        diagnostics = validation_locations(exc)
                     elif detail == "SHOT_PROMPT_READ_BASIS_MISSING":
                         code = "ShotPromptReadRequired"
                     elif detail == "SHOT_PROMPT_COVERAGE_REQUIRED":
                         code = "ShotPromptCoverageRequired"
                     elif detail == "FLOW_PRODUCTION_LIMIT":
                         code = "PROPOSAL_INPUT_INVALID"
-                        diagnostics.append({"field": "max_provider_calls", "reason": "limit"})
+                        diagnostics.append({"location": ["max_provider_calls"], "reason": "limit"})
                     else:
                         code = "PROPOSAL_PRECONDITION_FAILED"
                     result = {
@@ -475,6 +464,7 @@ class ProposalBridge:
                     turn_id=turn.id,
                     call_id=call.call_id,
                     result=result,
+                    spec=spec,
                     latency_ms=int((perf_counter() - started_at) * 1000),
                 )
                 if receipt.get("ok"):
@@ -766,6 +756,7 @@ class ProposalBridge:
                 turn_id=context.turn_id,
                 call_id=call.call_id,
                 result=read_result.model_dump(mode="json"),
+                spec=spec,
                 latency_ms=int((perf_counter() - started_at) * 1000),
             )
             if call.name == "film_materials_list" and receipt.get("ok") is True:

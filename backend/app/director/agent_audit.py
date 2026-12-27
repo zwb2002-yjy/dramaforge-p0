@@ -12,6 +12,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from difflib import get_close_matches
 from typing import Literal, cast
 from uuid import UUID
 
@@ -19,8 +20,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.contracts.agent import AgentToolCall
-from app.contracts.director_shot_batch import SHOT_BATCH_TOOL, ShotBatchProposalInput
-from app.director.agent_proposals import DeliveryPlanProposalInput, ShotPromptProposalInput
 from app.director.agent_tools import ToolSpec
 from app.director.answer_stream import public_answer
 from app.director.assistant_models import DirectorToolCall
@@ -30,8 +29,7 @@ from app.director.creative_capabilities.agent_skills import (
     SkillConflictEvidence,
     read_skill_conflict,
 )
-from app.director.dialogue_casting import SHOT_SPEAKER_TOOL, ShotSpeakerProposalInput
-from app.director.story_cast_setup import STORY_CAST_TOOL, StoryCastProposalInput
+from app.director.tool_input_diagnostics import input_issues
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
@@ -41,14 +39,6 @@ _TERMINAL = frozenset({"completed", "failed", "cancelled", "unknown_submission"}
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}\Z")
 _TOOL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]{0,159}\Z")
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
-_PROPOSAL_FIELDS = {
-    "project_delivery_plan_propose": frozenset(DeliveryPlanProposalInput.model_fields),
-    "shot_prompt_propose": frozenset(ShotPromptProposalInput.model_fields),
-    SHOT_SPEAKER_TOOL: frozenset(ShotSpeakerProposalInput.model_fields),
-    SHOT_BATCH_TOOL: frozenset(ShotBatchProposalInput.model_fields),
-    STORY_CAST_TOOL: frozenset(StoryCastProposalInput.model_fields),
-}
-_INPUT_ISSUE_REASONS = frozenset({"missing", "unknown_field", "invalid_value", "limit"})
 _ERRORS: dict[str, tuple[str, bool, str]] = {
     "ToolNotFound": ("Tool is not available in this scope.", True, "correct_input"),
     "SkillContextMissing": (
@@ -179,27 +169,6 @@ def _error(code: object) -> dict[str, object]:
     }
 
 
-def _proposal_input_issues(tool_name: str, raw: object) -> list[dict[str, str]]:
-    if not isinstance(raw, dict) or raw.get("code") != "PROPOSAL_INPUT_INVALID":
-        return []
-    details = raw.get("details")
-    issues = details.get("input_issues") if isinstance(details, dict) else None
-    if not isinstance(issues, list):
-        return []
-    fields = _PROPOSAL_FIELDS.get(tool_name, frozenset())
-    safe: list[dict[str, str]] = []
-    for issue in issues[:8]:
-        if not isinstance(issue, dict):
-            continue
-        field, reason = issue.get("field"), issue.get("reason")
-        if (
-            isinstance(field, str) and (field == "input" or field in fields)
-            and isinstance(reason, str) and reason in _INPUT_ISSUE_REASONS
-        ):
-            safe.append({"field": field, "reason": reason})
-    return safe
-
-
 def displayable_skill_conflict(details: object) -> SkillConflictEvidence | None:
     """Use the same answer boundary before persisting a skill conflict or showing a choice."""
     evidence = read_skill_conflict(details)
@@ -229,6 +198,8 @@ def _normalize(
     *,
     latency_ms: int,
     max_bytes: int = MAX_RESULT_BYTES,
+    spec: ToolSpec | None = None,
+    admitted_reads: tuple[str, ...] = (),
 ) -> dict[str, object]:
     """One normalization/hash rule for success, safe errors and interruption."""
     if raw.get("call_id") != row.call_id:
@@ -251,10 +222,20 @@ def _normalize(
     if invalid:
         error_code = "ToolResultInvalid"
     error = _error(error_code)
-    if error_code == "PROPOSAL_INPUT_INVALID" and (issues := _proposal_input_issues(
-        row.tool_name, raw_error,
-    )):
+    if (
+        error_code in ("PROPOSAL_INPUT_INVALID", "ToolInputInvalid")
+        and spec is not None
+        and (spec.name, spec.version, spec.schema_hash)
+        == (row.tool_name, row.tool_version, row.schema_hash)
+        and isinstance(raw_error, dict)
+        and isinstance(details := raw_error.get("details"), dict)
+        and (issues := input_issues(spec.input_schema, details.get("input_issues")))
+    ):
         error["details"] = {"input_issues": issues}
+    if error_code == "ToolNotFound" and (names := get_close_matches(
+        row.tool_name, admitted_reads, n=3, cutoff=0.65,
+    )):
+        error["details"] = {"read_tool_suggestions": names}
     provenance = _provenance(row)
     if not ok and not invalid and error_code == SKILL_OUTPUT_CONFLICT:
         evidence = (
@@ -478,6 +459,8 @@ class AgentToolAudit:
         call_id: str,
         result: dict[str, object],
         latency_ms: int,
+        spec: ToolSpec | None = None,
+        admitted_reads: tuple[str, ...] = (),
     ) -> dict[str, object]:
         await self._lock_turn(project_id=project_id, turn_id=turn_id)
         row = await self._row(project_id=project_id, turn_id=turn_id, call_id=call_id)
@@ -509,6 +492,8 @@ class AgentToolAudit:
             result,
             latency_ms=latency_ms,
             max_bytes=limit if type(limit) is int else MAX_RESULT_BYTES,
+            spec=spec,
+            admitted_reads=admitted_reads,
         )
         row.status = "completed"
         await self._session.flush()
