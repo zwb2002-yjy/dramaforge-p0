@@ -110,14 +110,20 @@ it.each([
   expect(request.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
 });
 
-it.each([true, false])(
-  "keeps actual PDF text and its page when scan OCR is unavailable (complete=%s)",
-  async (complete) => {
+it.each([
+  { complete: true, omittedPages: [], notice: null },
+  { complete: false, omittedPages: [2, 4], notice: "第 2、4 页" },
+  { complete: false, omittedPages: undefined, notice: "有 2 页" },
+])(
+  "keeps actual PDF text and its page when scan OCR is unavailable ($notice)",
+  async ({ complete, omittedPages, notice }) => {
     openReader({
       coverage: {
         complete,
-        omitted_units: complete ? 0 : 1,
+        units_total: complete ? 1 : 4,
+        omitted_units: complete ? 0 : 2,
         omitted_reasons: complete ? [] : ["page_without_text_layer"],
+        omitted_page_numbers: omittedPages,
       },
     });
     const reader = within(await screen.findByRole("region", { name: "解析结果" }));
@@ -127,11 +133,11 @@ it.each([true, false])(
     expect(reader.getByText(complete ? /覆盖.*完整/u : /覆盖.*部分/u)).toBeVisible();
     expect(reader.getByText("已完成本地解析")).toBeVisible();
     expect(await screen.findByText("本机当前不可用的处理功能：PDF 扫描页文字识别。")).toBeVisible();
-    if (complete) {
+    if (notice === null) {
       expect(reader.queryByText(/没有读到文字/u)).toBeNull();
     } else {
       expect(
-        reader.getByText("有 1 页没有读到文字，已读取的文字仍保留。请核对原件。"),
+        reader.getByText(`${notice}没有读到文字，已读取的文字仍保留。请核对原件。`),
       ).toBeVisible();
       expect(reader.getByText(/本机当前无法识别 PDF 扫描页上的文字/u)).toBeVisible();
     }

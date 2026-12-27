@@ -273,11 +273,27 @@ def merge_parts(parts: list[PdfPart], page_count: int) -> ParsedSource:
     native = 0
     ocr_pages = 0
     omitted = 0
+    omitted_page_numbers: list[int] = []
     for part in parts:
         collector.extend(list(part.fragments))
         native += part.pages_with_text
         ocr_pages += part.pages_ocr
         omitted += part.omitted_pages
+        if part.omitted_pages:
+            covered = {
+                start for fragment in part.fragments
+                if fragment.locator_kind == "page_region"
+                and type(start := fragment.locator.get("page_start")) is int
+                and part.page_start <= start < part.page_end
+                and fragment.locator.get("page_end") == start + 1
+            }
+            # Reuse the stored page locators only when they reconcile with the
+            # block receipt. Older receipts still provide counts if they differ.
+            if part.page_end - part.page_start - len(covered) == part.omitted_pages:
+                omitted_page_numbers.extend(
+                    index + 1 for index in range(part.page_start, part.page_end)
+                    if index not in covered
+                )
         for use in part.processors:
             uses.setdefault(use.ref, use)
     if not collector.items:
@@ -296,6 +312,7 @@ def merge_parts(parts: list[PdfPart], page_count: int) -> ParsedSource:
             units_processed=native + ocr_pages,
             omitted=omitted,
             omitted_reasons=reasons,
+            omitted_page_numbers=sorted(omitted_page_numbers),
             pages_with_native_text=native,
             pages_ocr=ocr_pages,
         ),

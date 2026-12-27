@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 from uuid import UUID
 
@@ -15,7 +16,7 @@ from app.shared.security import CSRF_HEADER
 from app.storage.minio_store import InMemoryObjectStore
 from app.workers import project_files as source_worker
 from app.workers.project_files import process_project_files
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from test_director_turn_api import _csrf, _project, _register
 from test_director_turn_api import api as api
 from test_project_files import _pdf_pages
@@ -132,6 +133,7 @@ def test_pdf_without_ocr_language_keeps_readable_text_and_its_source(api, monkey
     store = InMemoryObjectStore()
     monkeypatch.setattr(project_files, "get_object_store", lambda: store)
     # Keep the real executable installed, but expose no language packs.
+    default_tessdata = os.environ.get("TESSDATA_PREFIX")
     language_dir = tmp_path / "no-languages"
     language_dir.mkdir()
     monkeypatch.setenv("TESSDATA_PREFIX", str(language_dir))
@@ -146,11 +148,13 @@ def test_pdf_without_ocr_language_keeps_readable_text_and_its_source(api, monkey
     scan_pdf = tmp_path / "scan.pdf"
     mixed_pdf = tmp_path / "mixed.pdf"
     text_pdf.write_bytes(_pdf_pages(1))
-    image = Image.new("RGB", (300, 100), "white")
-    ImageDraw.Draw(image).text((10, 30), "Scanned source", fill="black")
-    image.save(scan_pdf)
+    image = Image.new("RGB", (720, 180), "white")
+    ImageDraw.Draw(image).text(
+        (24, 40), "Scanned source", fill="black", font=ImageFont.load_default(size=56),
+    )
+    image.save(scan_pdf, resolution=150)
     subprocess.run(
-        ["pdfunite", str(text_pdf), str(scan_pdf), str(mixed_pdf)],
+        ["pdfunite", str(text_pdf), str(scan_pdf), str(text_pdf), str(mixed_pdf)],
         check=True, capture_output=True, timeout=20,
     )
 
@@ -181,25 +185,67 @@ def test_pdf_without_ocr_language_keeps_readable_text_and_its_source(api, monkey
         assert extraction["file_revision_id"] == revision_id
         complete = pdf_path == text_pdf
         assert extraction["coverage"]["complete"] is complete
-        assert extraction["coverage"]["units_total"] == (1 if complete else 2)
-        assert extraction["coverage"]["units_processed"] == 1
+        assert extraction["coverage"]["units_total"] == (1 if complete else 3)
+        assert extraction["coverage"]["units_processed"] == (1 if complete else 2)
         assert extraction["coverage"]["omitted_units"] == (0 if complete else 1)
+        assert extraction["coverage"]["omitted_page_numbers"] == ([] if complete else [2])
         assert extraction["coverage"]["omitted_reasons"] == (
             [] if complete else ["page_without_text_layer"]
         )
         extracts = f"{root}/extractions/{extraction['id']}"
         proof = client.get(extracts).json()["processor_evidence"]
         assert [tool["ref"] for tool in proof["processors"]] == ["pdftotext"]
-        [fragment] = client.get(extracts + "/fragments").json()["items"]
-        assert fragment["file_revision_id"] == revision_id
-        assert fragment["extraction_method"] == "native_text"
-        # Preserve the native Poppler page text (including newlines) and matching offsets.
-        native_text = "Page 1\n\n"
-        assert fragment["text_content"] == native_text
-        assert fragment["locator"] == {
-            "kind": "page_region", "page_start": 0, "page_end": 1,
-            "char_start": 0, "char_end": len(native_text),
-        }
+        fragments = client.get(extracts + "/fragments").json()["items"]
+        page_indices = [0] if complete else [0, 2]
+        assert len(fragments) == len(page_indices)
+        for index, fragment in zip(page_indices, fragments, strict=True):
+            assert fragment["file_revision_id"] == revision_id
+            assert fragment["extraction_method"] == "native_text"
+            native_text = "Page 1\n\n"
+            assert fragment["text_content"] == native_text
+            assert fragment["locator"] == {
+                "kind": "page_region", "page_start": index, "page_end": index + 1,
+                "char_start": 0, "char_end": len(native_text),
+            }
+
+    if default_tessdata is None:
+        monkeypatch.delenv("TESSDATA_PREFIX")
+    else:
+        monkeypatch.setenv("TESSDATA_PREFIX", default_tessdata)
+    capability = client.get(f"{root}/source-capabilities").json()
+    assert capability["components"]["pdf_ocr"] is True
+    revision_path = f"{root}/file-revisions/{inputs['mixed']}"
+    before = client.get(revision_path).json()
+    first_extraction = before["extraction"]["id"]
+    first_path = f"{root}/extractions/{first_extraction}"
+    original_proof = client.get(first_path + "/fragments").json()
+    neighbors = [f"{root}/file-revisions/{inputs[key]}" for key in ("text", "scan")]
+    other_sources = [client.get(path).json() for path in neighbors]
+    reparse = client.post(
+        revision_path + "/reparse",
+        json={
+            "request_key": "mixed-ocr-recovered",
+            "expected_file_version": before["source"]["version"],
+            "expected_attempt": before["source"]["attempt"],
+            "expected_extraction_id": first_extraction,
+            "processor_profile_revision": capability["profile_revision"],
+        },
+        headers={CSRF_HEADER: _csrf(client)},
+    )
+    assert reparse.status_code == 202, reparse.text
+    assert client.get(revision_path).json()["extraction"] == before["extraction"]
+    assert asyncio.run(process_project_files(factory, store=store)) == {"processed": 1, "failed": 0}
+    recovered = client.get(revision_path).json()["extraction"]
+    assert recovered["id"] != first_extraction and recovered["coverage"]["complete"] is True
+    assert recovered["coverage"]["omitted_page_numbers"] == []
+    recovered_fragments = client.get(f"{root}/extractions/{recovered['id']}/fragments").json()
+    assert [
+        fragment["locator"]["page_start"] for fragment in recovered_fragments["items"]
+        if fragment["extraction_method"] == "ocr"
+    ] == [1]
+    assert client.get(first_path + "/fragments").json() == original_proof
+    assert client.get(revision_path + "/original").content == mixed_pdf.read_bytes()
+    assert [client.get(path).json() for path in neighbors] == other_sources
 
 
 def test_storage_failure_is_per_file_retry_is_fenced_and_upload_is_bounded(api, monkeypatch):

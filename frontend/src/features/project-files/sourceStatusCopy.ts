@@ -68,7 +68,16 @@ export function sourceCoverageCopy(
       Array.isArray(coverage.omitted_reasons) &&
       coverage.omitted_reasons.includes("page_without_text_layer")
     ) {
-      notices.push(`有 ${omitted} 页没有读到文字，已读取的文字仍保留。请核对原件。`);
+      const pages = coverage.omitted_page_numbers;
+      const total = coverage.units_total;
+      const pageLabel =
+        Array.isArray(pages) &&
+        pages.length === omitted &&
+        typeof total === "number" &&
+        pages.every((page) => Number.isInteger(page) && page > 0 && page <= total)
+          ? `第 ${pages.join("、")} 页`
+          : `有 ${omitted} 页`;
+      notices.push(`${pageLabel}没有读到文字，已读取的文字仍保留。请核对原件。`);
       if (pdfOcrAvailable === false) {
         notices.push("本机当前无法识别 PDF 扫描页上的文字。需要时可联系管理员核对本地组件。");
       }
