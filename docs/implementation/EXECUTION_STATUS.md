@@ -7,8 +7,9 @@ N13 完整助手、N14 旧方案退役和 N15 机构版。
 
 ## Director 内核重构任务候选
 
-任务分支为 `codex/goal-kernel-rewrite-20261223`。本节的工程证据绑定已推送的代码候选
-`b6b1d269a1795a2ffb75ca7429818057e27359f0`。Director Agent 使用唯一的显式 Python 循环，固定 Workflow 按业务事实推进。
+任务分支为 `codex/goal-kernel-rewrite-20261223`。首先记录内核重构代码候选
+`b6b1d269a1795a2ffb75ca7429818057e27359f0`，后续 E33 修复候选的结果另见下文。
+Director Agent 使用唯一的显式 Python 循环，固定 Workflow 按业务事实推进。
 旧 LangGraph 运行时、检查点适配器、配置入口和框架依赖已从新运行路径移除。历史检查点表及旧绑定只作为备份和审计数据保留。
 
 - B01、B02、B10、B11 覆盖 20 轮和 30 轮回归、轮次列表精简、参数纠错和五镜改稿。采纳前核对同版本目标读取，
@@ -21,6 +22,17 @@ N13 完整助手、N14 旧方案退役和 N15 机构版。
 - B12 覆盖资料方法选择、历史素材复用和研究引用。混合 PDF 显示原件缺页并保留可读片段，研究对照可播放引用的录音时段。
 - B13 的部署能力矩阵和限制见 [MODEL_PROVIDER](../MODEL_PROVIDER.md)。真实部署仍须逐能力验证。
   B14 的真实模型、目标设备和三类实际作品仍待运行与人工签收。B15 的品牌扩展须另行确认产品范围和跨客户共享边界。
+
+以原引擎 `ff411b1b` 与新引擎 `b6b1d269` 的固定镜像在同一内网 PostgreSQL 15.20 对照。
+每个用例在独立测试库中单次运行相同的合成输入，采集从受理到 Worker 完成的 WAL 增量和指定表及索引的页占用增量。
+
+| 读取次数 | WAL 增量，原引擎 → 新引擎 | 受测表与索引增量，原引擎 → 新引擎 | 图检查点行数，原引擎 → 新引擎 |
+|---|---:|---:|---:|
+| 2 | 424,920 → 217,528 B（减少 48.8%） | 606,208 → 393,216 B（减少 35.1%） | 7 → 0 |
+| 32 | 4,643,016 → 2,377,968 B（减少 48.8%） | 3,973,120 → 1,220,608 B（减少 69.3%） | 67 → 0 |
+
+两端短任务均为 3 次模型请求，长任务均为 33 次。长任务单次耗时为 10.67 秒与 9.14 秒。
+复测入口为 `tmp/kernel-api/agent-storage-comparison/run-storage-probe.ps1`，分关系指标见同目录下的 `base-*.log` 和 `kernel-*.log`。
 
 本机以候选 Git 归档运行未过滤 Full。3,565 项后端单测与 golden、363 项 PostgreSQL 集成、16 项媒体资源、
 1 项认证网关、45 项 LiteLLM、924 项前端单测和 216 项 Chromium 均通过，迁移及 `alembic check` 通过。
@@ -46,7 +58,7 @@ N13 完整助手、N14 旧方案退役和 N15 机构版。
 [GitHub Actions](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52079077423)
 
 该次 CI 的 Python 整锁审计报告 Pillow 13.0.0 受 `CVE-2026-137940` 影响，退出 1。
-上游公告指定 13.1.0 为修复版本，2026-12-27 核对时 PyPI 尚未发布该版本。发布门禁保留。
+上游公告指定 13.1.0 为修复版本，2026-12-28 核对时 PyPI 尚未发布该版本。发布门禁保留。
 [审计作业](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52079077423/job/161031517313) ·
 [上游公告](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9) ·
 [PyPI 发行记录](https://pypi.org/project/pillow/)
@@ -56,6 +68,14 @@ N13 完整助手、N14 旧方案退役和 N15 机构版。
 合成素材升版后，从旧交付只改第二集字幕仍可使用原素材完成新导出，原素材、旧导出和第一集均保留。
 在原质量镜像上挂载修复源码执行 106 项相关单测及 PostgreSQL 回归，全部通过。Ruff、mypy、架构依赖和源码结构通过。
 日志为 `tmp/kernel-api/e33-related-worktree.log`，此证据属于修复后的定向验证。
+修复提交 `744af4d19787760554ce3aaf948fc06444c761b4` 的空库离线安装退出 0，健康、网关和首次初始化均返回 200，
+迁移头为 `0008_director_runtime_cutover`，资源回收完成。日志为 `tmp/kernel-api/install-kernel-744af4d1.log`。
+同一修复提交在 GitHub 托管环境的容器质量门退出 0。3,565 项后端单测与 golden、363 项 PostgreSQL 集成、
+16 项媒体资源、1 项认证网关、45 项 LiteLLM、924 项前端单测、216 项 Chromium 及 14 项机构浏览器旅程均通过。
+迁移、`alembic check`、机构内网、低权数据库角色及资源回收均通过。整体 CI 因相同的 Pillow 依赖审计失败。
+[新候选 CI](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52117089282) ·
+[容器质量作业](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52117089282/job/161153351860) ·
+[Python 审计](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52117089282/job/161153352014)
 
 ## 机构版总候选验收
 
