@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID
@@ -61,11 +62,51 @@ SELECT turn_id, tool_name, status, result->'provenance'->>'risk' AS risk,
        result->'ok' AS ok, result->'observed_versions' AS versions,
        result->'latency_ms' AS latency, octet_length(result::text) AS bytes,
        result->'data'->'target_shot_ids' AS shots,
-       result->'data'->>'target_shot_id' AS historical_shot, result->'data'->>'plan_id' AS plan
+       result->'data'->>'target_shot_id' AS historical_shot, result->'data'->>'plan_id' AS plan,
+       CASE WHEN tool_name = :shot_tool THEN result->'data'->'proposal_item_ids' END AS item_ids,
+       CASE WHEN tool_name = :shot_tool AND jsonb_typeof(result->'data'->'kept_shots') = 'array'
+            THEN jsonb_array_length(result->'data'->'kept_shots') END AS kept_count,
+       CASE WHEN tool_name = :shot_tool THEN result->'error'->>'code' END AS shot_error
 FROM director_tool_calls
 WHERE project_id = :project AND turn_id = ANY(:turns)
 ORDER BY step, id
 """
+
+SHOT_DECISION_QUERY = """
+SELECT item.id, item.status,
+       CASE WHEN item.status = 'accepted' AND shot.version > item.expected_target_version THEN
+           CASE item.command
+               WHEN 'shot.update_image_prompt'
+                   THEN shot.image_prompt = item.payload->>'image_prompt'
+               WHEN 'shot.update_video_prompt'
+                   THEN shot.video_prompt = item.payload->>'video_prompt'
+           END
+       END AS current_prompt_matches
+FROM director_proposal_items AS item
+LEFT JOIN shots AS shot ON shot.project_id = item.project_id AND shot.id = CASE
+    WHEN item.payload->>'shot_id' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+    THEN CAST(item.payload->>'shot_id' AS uuid)
+END
+WHERE item.project_id = :project AND item.id = ANY(:items)
+"""
+
+_SHOT_TOOL = "shot_prompt_propose"
+_SHOT_FAILURES = {
+    "ShotPromptReadRequired", "ShotPromptCoverageRequired", "ProposalTargetChanged",
+    "PROPOSAL_INPUT_INVALID", "ToolPermissionDenied",
+}
+
+
+def _item_ids(value: object) -> set[UUID]:
+    ids: set[UUID] = set()
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, str):
+                try:
+                    ids.add(UUID(item))
+                except ValueError:
+                    continue
+    return ids
 
 
 async def report(
@@ -81,29 +122,54 @@ async def report(
             truncated = len(turns) > limit
             turns = turns[:limit]
             calls = (await connection.execute(
-                text(CALL_QUERY), {"project": project, "turns": [turn["id"] for turn in turns]},
+                text(CALL_QUERY), {
+                    "project": project, "turns": [turn["id"] for turn in turns],
+                    "shot_tool": _SHOT_TOOL,
+                },
             )).mappings().all() if turns else []
+            item_ids = {
+                item for row in calls if row["status"] == "completed" and row["ok"] is True
+                for item in _item_ids(row["item_ids"])
+            }
+            outcomes = (await connection.execute(
+                text(SHOT_DECISION_QUERY), {"project": project, "items": sorted(item_ids)},
+            )).mappings().all() if item_ids else []
     finally:
         await engine.dispose()
 
+    outcomes_by_id = {row["id"]: row for row in outcomes}
     by_turn: dict[UUID, list[ToolCallFacts]] = {}
+    shot_items: dict[UUID, set[UUID]] = {}
+    kept_shots: Counter[UUID] = Counter()
+    unrecorded_changes: Counter[UUID] = Counter()
+    shot_failures: dict[UUID, Counter[str]] = {}
     for row in calls:
+        turn_id = row["turn_id"]
+        ok = row["status"] == "completed" and row["ok"] is True
         versions = {
             key: version for key, raw_version in object_map(row["versions"]).items()
             if (version := nonnegative_int(raw_version)) is not None and version > 0
             and isinstance(key, str)
         }
         targets: tuple[str, ...] = ()
-        if row["tool_name"] == "shot_prompt_propose":
+        if row["tool_name"] == _SHOT_TOOL:
             if isinstance(row["shots"], list):
                 targets = tuple(f"shot:{shot}" for shot in row["shots"] if isinstance(shot, str))
             elif row["historical_shot"]:
                 targets = (f"shot:{row['historical_shot']}",)
+            if ok:
+                ids = _item_ids(row["item_ids"])
+                shot_items.setdefault(turn_id, set()).update(ids)
+                kept_shots[turn_id] += row["kept_count"] or 0
+                unrecorded_changes[turn_id] += max(0, len(targets) - len(ids))
+            else:
+                code = row["shot_error"]
+                failures = shot_failures.setdefault(turn_id, Counter())
+                failures[code if code in _SHOT_FAILURES else "other"] += 1
         elif row["tool_name"] == "project_delivery_plan_propose" and row["plan"]:
             targets = (f"project:{project}",)
-        by_turn.setdefault(row["turn_id"], []).append(ToolCallFacts(
-            row["tool_name"], row["risk"] or "unknown",
-            row["status"] == "completed" and row["ok"] is True,
+        by_turn.setdefault(turn_id, []).append(ToolCallFacts(
+            row["tool_name"], row["risk"] or "unknown", ok,
             nonnegative_int(row["latency"]), row["bytes"], versions, targets,
         ))
 
@@ -124,11 +190,26 @@ async def report(
         p1 = proposal_targets_were_read(turn)
         p2 = runtime_effect_verdict(
             turn_status=turn.turn_status, turn_kind=turn.turn_kind,
-            intent_snapshot=row["tool_contract"], response_summary={"tool_calls": row["tool_calls"]},
+            intent_snapshot=row["tool_contract"],
+            response_summary={"tool_calls": row["tool_calls"]},
             tool_results=tuple(call.ok for call in turn.calls),
         )["no_zero_tool_completion"]
         p3 = utilization_in_band(turn)
         p4 = schema_share_bounded(turn)
+        decisions: Counter[str] = Counter()
+        if unrecorded := unrecorded_changes[row["id"]]:
+            decisions["unknown"] = unrecorded
+        accepted_current: Counter[str] = Counter()
+        for item_id in shot_items.get(row["id"], ()):
+            outcome = outcomes_by_id.get(item_id)
+            status = outcome["status"] if outcome else None
+            decision = (
+                status if status in {"accepted", "rejected", "stale", "pending"} else "unknown"
+            )
+            decisions[decision] += 1
+            if status == "accepted" and outcome is not None:
+                matches = outcome["current_prompt_matches"]
+                accepted_current[{True: "matches", False: "differs", None: "unknown"}[matches]] += 1
         output.append({
             "turn_id": str(row["id"]),
             "status": turn.turn_status,
@@ -137,6 +218,12 @@ async def report(
             "successful_calls": sum(call.ok for call in turn.calls),
             "proposal_targets_read": p1.passed,
             "proposal_reads": p1.evidence,
+            "shot_prompt_review": {
+                "kept": kept_shots[row["id"]],
+                "blocked": dict(shot_failures.get(row["id"], {})),
+                "decisions": dict(decisions),
+                "accepted_current_prompt": dict(accepted_current),
+            },
             "nonzero_tool_completion": p2["passed"],
             "tool_check_reason": p2["reason"],
             "context_in_bounds": (

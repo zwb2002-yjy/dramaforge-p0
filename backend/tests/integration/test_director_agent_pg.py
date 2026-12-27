@@ -611,6 +611,72 @@ async def test_effect_report_reads_scoped_receipts_and_backfills_only_single_cal
     limited = await read_report(limit=1)
     assert limited["sample"] == {"returned": 1, "truncated": True}
 
+    async with runtime.factory.begin() as session:
+        five = _turn(tenant, response_summary={"tool_calls": 3})
+        episode = Episode(project_id=tenant.project_id, episode_number=40)
+        session.add_all([five, episode])
+        await session.flush()
+        scene = Scene(
+            episode_id=episode.id, scene_number=1, location_name="Bridge", time_of_day="day",
+        )
+        session.add(scene)
+        await session.flush()
+        statuses = ("accepted", "accepted", "rejected", "stale")
+        shots = [
+            Shot(
+                project_id=tenant.project_id, scene_id=scene.id,
+                shot_number=index, sort_order=index, version=2, visual_description="Bridge",
+                image_prompt="safe synthetic match" if index == 1 else "manual correction",
+            )
+            for index in range(1, 6)
+        ]
+        proposal = DirectorProposal(
+            project_id=tenant.project_id, thread_id=tenant.thread_id, created_by=tenant.actor_id,
+            scope_type="scene", scope_entity_id=scene.id,
+        )
+        session.add_all([*shots, proposal])
+        await session.flush()
+        items = [
+            DirectorProposalItem(
+                project_id=tenant.project_id, proposal_id=proposal.id, status=status,
+                command="shot.update_image_prompt", expected_target_version=1,
+                payload={"shot_id": str(shot.id), "image_prompt": "safe synthetic match"},
+            )
+            for shot, status in zip(shots[:4], statuses, strict=True)
+        ]
+        session.add_all(items)
+        await session.flush()
+        versions = {f"shot:{shot.id}": 1 for shot in shots}
+        session.add_all([
+            _tool(tenant, turn_id=five.id, tool_name="shots_list", result={
+                "ok": True, "observed_versions": versions, "provenance": {"risk": "READ"},
+            }),
+            _tool(tenant, turn_id=five.id, step=2, tool_name="shot_prompt_propose", result={
+                "ok": False, "error": {"code": "ShotPromptCoverageRequired"},
+                "provenance": {"risk": "PROPOSE"},
+            }),
+            _tool(tenant, turn_id=five.id, step=3, tool_name="shot_prompt_propose", result={
+                "ok": True, "observed_versions": versions, "provenance": {"risk": "PROPOSE"},
+                "data": {
+                    "target_shot_ids": [str(shot.id) for shot in shots[:4]],
+                    "proposal_item_ids": [str(item.id) for item in items],
+                    "kept_shots": [
+                        {"shot_id": str(shots[4].id), "rationale": "private kept reason"},
+                    ],
+                },
+            }),
+        ])
+    reviewed = await read_report()
+    review = next(row for row in reviewed["turns"] if row["turn_id"] == str(five.id))
+    assert review["proposal_targets_read"] is True and review["proposal_reads"]["targets"] == 4
+    assert review["shot_prompt_review"] == {
+        "kept": 1, "blocked": {"ShotPromptCoverageRequired": 1},
+        "decisions": {"accepted": 2, "rejected": 1, "stale": 1},
+        "accepted_current_prompt": {"matches": 1, "differs": 1},
+    }
+    rendered = json.dumps(reviewed, ensure_ascii=False)
+    assert "private kept reason" not in rendered and "manual correction" not in rendered
+
 
 async def _cancel_pending(*tasks: asyncio.Task) -> None:
     for task in tasks:

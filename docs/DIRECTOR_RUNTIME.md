@@ -331,7 +331,10 @@ against their tool receipts. Historical stored verdicts retain their original me
 `sample.truncated` marks a limited window. `proposal_turns` compares context diagnostics
 with same-version reads **before** each successful proposal. Missing target evidence stays
 unknown. Inspect `in_bounds_but_unread` for turns where both budget checks passed despite
-an absent or stale read. Compare successful-call P95 with all timed attempts, failures
+an absent or stale read. `shot_prompt_review` counts kept shots, blocked attempts by safe
+reason, and Apply decisions. For accepted items it compares the current project-scoped
+prompt with the adopted proposal. Missing evidence stays unknown. No prompt or rationale
+text is included. Compare successful-call P95 with all timed attempts, failures
 and missing samples. Missing baseline tools, failures or missing timings prevent a positive
 comparison. An observed regression remains a failure even with other evidence missing.
 
