@@ -2,6 +2,23 @@ import { expect, test } from "@playwright/test";
 import { installProfessionalMock, PROJECT_ID } from "./professional-mocks";
 import { selectValue } from "./selectValue";
 
+function silentRecording() {
+  const body = Buffer.alloc(44 + 8000 * 2 * 5);
+  body.write("RIFF", 0);
+  body.writeUInt32LE(body.length - 8, 4);
+  body.write("WAVEfmt ", 8);
+  body.writeUInt32LE(16, 16);
+  body.writeUInt16LE(1, 20);
+  body.writeUInt16LE(1, 22);
+  body.writeUInt32LE(8000, 24);
+  body.writeUInt32LE(16000, 28);
+  body.writeUInt16LE(2, 32);
+  body.writeUInt16LE(16, 34);
+  body.write("data", 36);
+  body.writeUInt32LE(body.length - 44, 40);
+  return body;
+}
+
 test("compares two fixed event sources and preserves an unknown year after the owner decides", async ({
   page,
 }) => {
@@ -28,19 +45,17 @@ test("compares two fixed event sources and preserves an unknown year after the o
       citations: [
         {
           id: `${id}-citation`,
-          filename: `${title}.txt`,
+          filename: `${title}.${id === "first" ? "pdf" : "wav"}`,
           file_version: 1,
           file_revision_id: `${id}-file`,
           source_fragment_id: `${id}-fragment`,
           claim_key: "root",
-          extraction_method: "native_text",
+          extraction_method: id === "first" ? "native_text" : "transcript",
           extraction_schema_version: 2,
-          locator: {
-            kind: "paragraph",
-            container_key: "text-lines",
-            paragraph_start: 0,
-            paragraph_end: 1,
-          },
+          locator:
+            id === "first"
+              ? { kind: "page_region", page_start: 6, page_end: 7 }
+              : { kind: "time_range", start_ms: 1200, end_ms: 3700 },
           source_available: true,
           quoted_text: quote,
         },
@@ -49,6 +64,11 @@ test("compares two fixed event sources and preserves an unknown year after the o
   }));
   let writes = 0;
   let adopted: { id: string; body: Record<string, unknown> } | undefined;
+  await page
+    .context()
+    .route(`**${root}/file-revisions/other-file/original?**`, (route) =>
+      route.fulfill({ contentType: "audio/wav", body: silentRecording() }),
+    );
   await page.route(`**${root}/**`, async (route) => {
     const request = route.request();
     const { pathname } = new URL(request.url());
@@ -117,8 +137,28 @@ test("compares two fixed event sources and preserves an unknown year after the o
   await page.getByText("对照事件年代", { exact: true }).click();
   await selectValue(page.locator("#research-time-alternate"), "other");
   const compare = page.getByRole("region", { name: "事件年代对照" });
-  await expect(compare.getByRole("article", { name: "第一条说法" })).toContainText("1886年");
-  await expect(compare.getByRole("article", { name: "第二条说法" })).toContainText("1892年");
+  const written = compare.getByRole("article", { name: "第一条说法" });
+  await expect(written).toContainText("1886年");
+  await expect(written).toContainText("第 7 页");
+  await expect(written.getByRole("link", { name: "下载引用版本的原件" })).toHaveAttribute(
+    "href",
+    /\/file-revisions\/first-file\/original(?:\?|$)/u,
+  );
+  await expect(written.getByRole("link", { name: "播放引用时段" })).toHaveCount(0);
+  const spoken = compare.getByRole("article", { name: "第二条说法" });
+  await expect(spoken).toContainText("1892年");
+  await expect(spoken).toContainText("1.2–3.7 秒");
+  const play = spoken.getByRole("link", { name: "播放引用时段" });
+  await expect(play).toHaveAttribute(
+    "href",
+    /\/file-revisions\/other-file\/original\?preview=true(?:&[^#]*)?#t=1\.2,3\.7$/u,
+  );
+  const [recording] = await Promise.all([page.waitForEvent("popup"), play.click()]);
+  const player = recording.locator("video, audio");
+  await expect
+    .poll(() => player.evaluate((node: HTMLMediaElement) => node.currentTime))
+    .toBeGreaterThanOrEqual(1.2);
+  await recording.close();
   await selectValue(page.locator("#research-time-first-citation"), "first-citation");
   await selectValue(page.locator("#research-time-second-citation"), "other-citation");
 

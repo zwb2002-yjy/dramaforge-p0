@@ -135,9 +135,9 @@ export async function unlinkSource(
   );
 }
 
-export function sourceOriginalUrl(projectId: string, revisionId: string): string {
+export function sourceOriginalUrl(projectId: string, revisionId: string, preview = false): string {
   return workspaceScopedUrl(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/file-revisions/${encodeURIComponent(revisionId)}/original`,
+    `/api/v1/projects/${encodeURIComponent(projectId)}/file-revisions/${encodeURIComponent(revisionId)}/original${preview ? "?preview=true" : ""}`,
   );
 }
 export type SourceUseRead = components["schemas"]["SourceUseRead"];

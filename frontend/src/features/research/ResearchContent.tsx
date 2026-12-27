@@ -152,32 +152,60 @@ function CitationList({
   if (!citations.length) return <p>此版本未附引文。</p>;
   return (
     <ul aria-label={label}>
-      {citations.map((citation) => (
-        <li key={citation.id}>
-          <q>{!citation.source_available ? "原文已不可用" : citation.quoted_text || "引用整段"}</q>
-          <span>
-            {" "}
-            · {citation.extraction_method}
-            {citation.claim_key === "identity" ? " · 同名对照依据" : ""}
-            {citation.source_available ? "" : " · 来源已不可用"}
-          </span>
-          <p>
-            {citation.filename} · 文件版本 {citation.file_version} ·{" "}
-            {locatorText(
-              { ...citation.locator, ...citation.locator_override },
-              citation.extraction_schema_version,
+      {citations.map((citation) => {
+        const locator = { ...citation.locator, ...citation.locator_override };
+        const { start_ms: start, end_ms: end } = locator;
+        const timeSlice =
+          citation.source_available &&
+          citation.extraction_method === "transcript" &&
+          citation.extraction_schema_version === 2 &&
+          /\.(?:wav|mp3|ogg|mp4)$/iu.test(citation.filename) &&
+          locator.kind === "time_range" &&
+          typeof start === "number" &&
+          typeof end === "number" &&
+          Number.isSafeInteger(start) &&
+          Number.isSafeInteger(end) &&
+          start >= 0 &&
+          end > start
+            ? `#t=${start / 1000},${end / 1000}`
+            : null;
+        return (
+          <li key={citation.id}>
+            <q>
+              {!citation.source_available ? "原文已不可用" : citation.quoted_text || "引用整段"}
+            </q>
+            <span>
+              {" "}
+              · {citation.extraction_method}
+              {citation.claim_key === "identity" ? " · 同名对照依据" : ""}
+              {citation.source_available ? "" : " · 来源已不可用"}
+            </span>
+            <p>
+              {citation.filename} · 文件版本 {citation.file_version} ·{" "}
+              {locatorText(locator, citation.extraction_schema_version)}
+            </p>
+            {citation.source_available && (
+              <div className="df-resource-actions">
+                {timeSlice && (
+                  <a
+                    href={sourceOriginalUrl(projectId, citation.file_revision_id, true) + timeSlice}
+                    target="_blank"
+                    rel="noopener"
+                  >
+                    播放引用时段
+                  </a>
+                )}
+                <a download href={sourceOriginalUrl(projectId, citation.file_revision_id)}>
+                  下载引用版本的原件
+                </a>
+              </div>
             )}
-          </p>
-          {citation.source_available && (
-            <a download href={sourceOriginalUrl(projectId, citation.file_revision_id)}>
-              下载引用版本的原件
-            </a>
-          )}
-          {citation.limitations?.length ? (
-            <p>{citation.limitations.map((code) => sourceLimits[code] ?? code).join("、")}</p>
-          ) : null}
-        </li>
-      ))}
+            {citation.limitations?.length ? (
+              <p>{citation.limitations.map((code) => sourceLimits[code] ?? code).join("、")}</p>
+            ) : null}
+          </li>
+        );
+      })}
     </ul>
   );
 }
