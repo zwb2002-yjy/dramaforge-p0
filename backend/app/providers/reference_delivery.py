@@ -62,8 +62,9 @@ def require_reference_public_origin(settings: Settings | None = None) -> str:
     error = "REFERENCE_PUBLIC_BASE_URL must be a public HTTPS origin"
     try:
         parsed = urlsplit(origin)
+        host = parsed.hostname
         valid = (
-            parsed.scheme == "https" and parsed.hostname is not None
+            parsed.scheme == "https"
             and not (parsed.path or parsed.query or parsed.fragment)
             and parsed.username is None and parsed.password is None
             and (parsed.port is None or parsed.port > 0)
@@ -72,15 +73,15 @@ def require_reference_public_origin(settings: Settings | None = None) -> str:
         raise ValidationAppError(
             error, details={"code": "REFERENCE_DELIVERY_NOT_CONFIGURED"},
         ) from None
-    if not valid:
+    if not valid or host is None:
         raise ValidationAppError(error, details={"code": "REFERENCE_DELIVERY_NOT_CONFIGURED"})
-    if parsed.hostname == "localhost":
+    if host == "localhost":
         raise ValidationAppError(
             "REFERENCE_PUBLIC_BASE_URL must not use a local host",
             details={"code": "REFERENCE_DELIVERY_NOT_CONFIGURED"},
         )
     try:
-        if ipaddress.ip_address(parsed.hostname).is_private:
+        if ipaddress.ip_address(host).is_private:
             raise ValidationAppError(
                 "REFERENCE_PUBLIC_BASE_URL must not use a private address",
                 details={"code": "REFERENCE_DELIVERY_NOT_CONFIGURED"},
