@@ -295,6 +295,44 @@ async def test_video_stage_completes_to_a_formal_video(
     assert ready.shot.formal_video_artifact_id == video.id
 
 
+@pytest.mark.parametrize("reference_origin", ["", "http://localhost:8091", "https://[malformed"])
+async def test_missing_public_reference_origin_blocks_only_reference_video_before_queueing(
+    session: AsyncSession, monkeypatch, reference_origin: str,
+) -> None:
+    ready = await _shot_with_formal_keyframe(session, monkeypatch)
+    body = ExecutionPlanBody(
+        stage="video", mode_id="first_frame", prompt=ready.shot.video_prompt,
+        requested_binding_id=ready.video_binding.id, expected_shot_version=ready.shot.version,
+    )
+    args = (ready.project.id, ready.shot.id)
+    actor = (ready.owner, session, None)
+    initial = await create_execution_plan(*args, body, *actor)
+    proof = initial.compiler_contract_preview
+    assert proof is not None and proof.wire_fingerprint is not None
+    monkeypatch.setenv("REFERENCE_PUBLIC_BASE_URL", reference_origin)
+    clear_settings_cache()
+
+    preview = await create_execution_plan(*args, body, *actor)
+    blocked = preview.compiler_contract_preview
+    assert blocked is not None and blocked.readiness == "blocked"
+    assert blocked.errors == ["REFERENCE_DELIVERY_NOT_CONFIGURED"]
+    assert blocked.wire_fingerprint is None
+
+    command = ExecutionBody(**body.model_dump(), plan_fingerprint=initial.plan_fingerprint,
+                            compiler_wire_fingerprint=proof.wire_fingerprint)
+    with pytest.raises(ValidationAppError):
+        await create_execution(*args, command, *actor, idempotency_key="missing-reference-origin")
+    assert not await session.scalar(
+        select(NodeRun.id).where(NodeRun.idempotency_key == "missing-reference-origin")
+    )
+    assert not _creates(ready.video_requests)
+
+    text_body = body.model_copy(update={"mode_id": "text_to_video"})
+    text = await create_execution_plan(*args, text_body, *actor)
+    assert text.compiler_contract_preview is not None
+    assert text.compiler_contract_preview.readiness == "contract_validated"
+
+
 @pytest.mark.parametrize("boundary", ["preview", "confirm", "first_worker_send"])
 async def test_latest_rejection_blocks_only_new_consumption_of_a_formal_first_frame(
     session: AsyncSession, monkeypatch, boundary: str,

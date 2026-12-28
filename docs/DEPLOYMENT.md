@@ -214,9 +214,11 @@ egress enforcement:
 - `REFERENCE_PUBLIC_BASE_URL` (default empty): public HTTPS API origin used
   for short-lived signed Provider references. Models whose wire contract
   consumes public URLs (Ark, MiniMax, Agnes video contract revisions) issue
-  these grants from the Worker; without this setting those reference-bearing
-  generations fail closed with `REFERENCE_DELIVERY_NOT_CONFIGURED` instead of
-  silently degrading.
+  these grants from the Worker. The shot and film previews block URL-based
+  references with `REFERENCE_DELIVERY_NOT_CONFIGURED` when the origin is missing
+  or invalid; the Worker still rechecks it at delivery. A valid setting does not
+  prove external reachability. Text-only generation and byte-based references
+  do not use this setting.
 
 ## PostgreSQL connection budget
 

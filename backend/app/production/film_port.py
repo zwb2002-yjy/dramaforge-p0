@@ -429,7 +429,10 @@ async def _freeze_first_frame_approval(
         admit_reference_delivery,
         freeze_reference_authority,
     )
-    from app.providers.reference_delivery import runtime_reference_transport
+    from app.providers.reference_delivery import (
+        require_reference_public_origin,
+        runtime_reference_transport,
+    )
     from app.providers.registry import get_plugin
     from app.providers.workbench_contract import select_workbench_contract
 
@@ -499,6 +502,7 @@ async def _freeze_first_frame_approval(
             if paired else "所选模型不接受恰好一份图片作为首帧。"
         )
     if transport == "public_url":
+        require_reference_public_origin()
         authority = await freeze_reference_authority(
             session,
             project=project,

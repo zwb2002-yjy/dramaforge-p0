@@ -63,6 +63,9 @@ export function ShotPreflightDrawer({
   const p = plan?.plan;
   // The normalized Compiler proof is independently checked by the execution command and Worker.
   const compilerPreview = plan?.compiler_contract_preview;
+  const referenceDeliveryUnavailable = compilerPreview?.errors?.includes(
+    "REFERENCE_DELIVERY_NOT_CONFIGURED",
+  );
   const references = p?.planned_references ?? [];
   const exactRefs = references.filter((r) => r.delivery === "exact");
   const approxRefs = references.filter((r) => r.delivery === "approximate");
@@ -324,7 +327,11 @@ export function ShotPreflightDrawer({
                     ? "已通过只读编译器合同映射"
                     : "编译器合同暂未验证通过"
                 }
-                description="已冻结参数和引用槽位的规范化编译指纹。真实素材字节与临时传输令牌仍由 Worker 核验，发送前必须与确认指纹一致。"
+                description={
+                  referenceDeliveryUnavailable
+                    ? "当前部署未配置供应商可访问的 HTTPS 参考素材入口。请联系管理员配置后重新预检；系统不会跳过素材或自动改为文生视频。"
+                    : "真实素材字节与临时传输令牌仍由 Worker 核验，发送前必须与确认指纹一致。"
+                }
               />
               <pre data-testid="preflight-compiler-options" style={{ fontSize: "12px" }}>
                 {JSON.stringify(compilerPreview.effective_options, null, 2)}

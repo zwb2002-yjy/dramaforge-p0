@@ -125,6 +125,32 @@ describe("ShotPreflightDrawer", () => {
     ).toBeInTheDocument();
   });
 
+  it("explains the missing HTTPS reference entry and prevents submitting a reference video", () => {
+    const compiler = mockPlan.compiler_contract_preview!;
+    render(
+      <ShotPreflightDrawer
+        open
+        onClose={vi.fn()}
+        stage="video"
+        rawPrompt="Harbor"
+        plan={{
+          ...mockPlan,
+          compiler_contract_preview: {
+            ...compiler,
+            readiness: "blocked",
+            wire_fingerprint: null,
+            errors: ["REFERENCE_DELIVERY_NOT_CONFIGURED"],
+          },
+        }}
+        isLoading={false}
+        onConfirmGenerate={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("confirm-generate-button")).toBeDisabled();
+    expect(screen.getByText(/未配置供应商可访问的 HTTPS 参考素材入口/)).toBeInTheDocument();
+    expect(screen.getByText(/不会跳过素材或自动改为文生视频/)).toBeInTheDocument();
+  });
+
   it("renders prompt, parameter, and fingerprint sections when plan is loaded", () => {
     render(
       <ShotPreflightDrawer

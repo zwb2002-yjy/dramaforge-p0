@@ -261,6 +261,7 @@ async def preview_compile(
     references: list[PreviewReference],
     expected_mode_id: str | None = None,
     include_redacted_wire: bool = False,
+    require_configured_reference_delivery: bool = False,
 ) -> CompilePreview:
     import hashlib
 
@@ -334,13 +335,24 @@ async def preview_compile(
         compiler = image_compiler if isinstance(intent, ImageGenerationIntent) else video_compiler
         # Use the selected compiler contract, never the probe transport or
         # provider-name heuristics. No reference bytes are loaded here.
-        from app.providers.reference_delivery import runtime_reference_transport
+        from app.providers.reference_delivery import (
+            require_reference_public_origin,
+            runtime_reference_transport,
+        )
+        from app.shared.errors import ValidationAppError
 
         transport = runtime_reference_transport(compiler, manifest)
         if transport not in {"bytes", "public_url"}:
             return CompilePreview(
                 readiness="blocked", errors=["REFERENCE_TRANSPORT_UNDECLARED"], **common
             )
+        if references and transport == "public_url" and require_configured_reference_delivery:
+            try:
+                require_reference_public_origin()
+            except ValidationAppError as exc:
+                return CompilePreview(
+                    readiness="blocked", errors=[str(exc.details["code"])], **common,
+                )
         # An invented byte buffer cannot satisfy a real SHA-256 media hash.
         # Build the preview reference in the transport the selected compiler
         # actually consumes, so the preview projection matches the Worker

@@ -158,10 +158,13 @@ async def test_saved_shot_duration_overrides_and_clears_the_contract_default(ses
 
 
 async def test_diagnostic_and_execution_preview_compile_identical_saved_eight_second_shot(
-    session,
+    session, monkeypatch,
 ):
+    from app.config import clear_settings_cache
     from app.production.model_inspection import ModelInspectionService
 
+    monkeypatch.setenv("REFERENCE_PUBLIC_BASE_URL", "https://media.example")
+    clear_settings_cache()
     manifest = _video_manifest_with_contract()
     contract = manifest["operations"]["video.generate"]["input_contracts"]["image_to_video"]
     contract["common_options"]["duration_seconds"] = {

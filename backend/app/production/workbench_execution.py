@@ -1932,6 +1932,7 @@ class WorkbenchExecutionService:
             references=references,
             expected_mode_id=plan.input_contract_id,
             include_redacted_wire=True,
+            require_configured_reference_delivery=True,
         )
 
     async def lock_command_scope(self, *, project_id: UUID) -> None:

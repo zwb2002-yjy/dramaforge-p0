@@ -55,14 +55,25 @@ class PublicArtifactReference:
     public_asset_link_id: UUID | None = None
 
 
-def _public_origin(settings: Settings) -> str:
+def require_reference_public_origin(settings: Settings | None = None) -> str:
+    """Require a configured HTTPS origin without resolving DNS or issuing a token."""
+    settings = settings or get_settings()
     origin = settings.reference_public_base_url.strip().rstrip("/")
-    parsed = urlsplit(origin)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.path not in {"", "/"}:
-        raise ValidationAppError(
-            "REFERENCE_PUBLIC_BASE_URL must be a public HTTPS origin",
-            details={"code": "REFERENCE_DELIVERY_NOT_CONFIGURED"},
+    error = "REFERENCE_PUBLIC_BASE_URL must be a public HTTPS origin"
+    try:
+        parsed = urlsplit(origin)
+        valid = (
+            parsed.scheme == "https" and parsed.hostname is not None
+            and not (parsed.path or parsed.query or parsed.fragment)
+            and parsed.username is None and parsed.password is None
+            and (parsed.port is None or parsed.port > 0)
         )
+    except ValueError:
+        raise ValidationAppError(
+            error, details={"code": "REFERENCE_DELIVERY_NOT_CONFIGURED"},
+        ) from None
+    if not valid:
+        raise ValidationAppError(error, details={"code": "REFERENCE_DELIVERY_NOT_CONFIGURED"})
     if parsed.hostname == "localhost":
         raise ValidationAppError(
             "REFERENCE_PUBLIC_BASE_URL must not use a local host",
@@ -259,7 +270,7 @@ async def issue_artifact_reference(
             "参考素材的当前来源用途不允许签发", details={"code": "SOURCE_USE_BLOCKED"},
         )
     cfg = settings or get_settings()
-    origin = _public_origin(cfg)
+    origin = require_reference_public_origin(cfg)
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
     expires_at = datetime.now(UTC) + timedelta(seconds=cfg.reference_token_ttl_seconds)
