@@ -89,10 +89,19 @@ Director Agent 使用唯一的显式 Python 循环，固定 Workflow 按业务�
 [容器质量作业](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52209595054/job/161450385458) ·
 [Python 审计](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52209595054/job/161450385427)
 
-B14 本机准备使用 `744af4d1` 隔离实例。三种作品的原创虚构简报通过解析、跨项目隔离及浏览器原件定位，
-权限为仅内部存档。一次独立授权的断网 Qwen 文本验收完成两次请求，识别只读项目查询工具并取得宣传片
-第 1 版项目回执。最终答复未通过核验，原始答复未留存，无法定位内容或格式差异。三类实际作品与人工
-签收仍待完成。记录见 `tmp/kernel-api/b14-acceptance-744af4d1/{sample-browser,local-text-acceptance}.json`。
+B14 的本机隔离工作台（回环 8091）已更新到 `ee28fe1478e29e92aad8096fba7237c031b3552e`。该候选在
+镜头预检及完整影片首帧方案核对 HTTPS 参考素材入口，缺失或无效时阻止带引用的请求，不自动改为文生视频；显式选择的纯文生视频不受影响。
+此处只核对配置，不能证明供应商可达。未过滤的 [GitHub Full 容器门](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52277548293/job/161669709504)
+通过，含 3,568 项后端单测与 golden、363 项 PostgreSQL、16 项媒体资源、1 项认证网关、45 项 LiteLLM、
+925 项前端单测、216 项 Chromium 与 14 项机构浏览器旅程；迁移、`alembic check` 和资源回收通过。
+[独立 Python 审计](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52277548293/job/161669709621)
+仍只报告 Pillow 13.0.0 的 `CVE-2026-137940`。它属于发布检查，不是 B14 作品验收的前置条件。
+
+两个隔离数据卷和三份原创虚构提案保持原状，项目云端发送关闭，外部生成记录为零。已复查 `deepseek-flash`、
+`agnes-image-2.5-flash` 与 `agnes-video-2.5-flash` 三条绑定；目录和解析成功不等于账户免费资格或真实效果。
+断网副本通过正式采纳、镜头保存与 20 份无引用预检（10 镜，视频共 90 秒）；不代替真实成片或固定角色资产验收。
+先前一次独立授权的断网 Qwen 文本试验取得项目读取回执，但最终答复未通过核验。
+实际项目仍待 Owner 采纳和保存；真实调用、可达的参考素材入口以及三类成片与局部改稿的人工签收尚未完成。
 
 ## 机构版总候选验收
 
