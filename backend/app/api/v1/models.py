@@ -698,8 +698,8 @@ async def get_execution_model_preflight(
     """Resolve the exact provider bindings production will freeze.
 
     The profile preview above answers which logical model a profile names.  A
-    production run additionally needs an enabled, credentialed workspace
-    ``ProviderModelBinding`` for the relevant purpose.  Returning that second
+    production run additionally needs an enabled workspace ``ProviderModelBinding``
+    with a valid connection revision for the relevant purpose. Returning that second
     answer explicitly prevents a UI from saying "use default" while the first
     paid action will fail with ``MODEL_BINDING_MISSING``.
     """

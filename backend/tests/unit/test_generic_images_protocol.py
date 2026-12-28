@@ -287,6 +287,14 @@ def test_admin_api_registers_two_models_without_catalog_or_code_changes(api, mon
         )
         assert selected.status_code == 200, selected.text
         assert selected.json()["media"]["image"]["model_binding_id"] == manual.json()["id"]
+        preflight = client.get(f"/api/v1/projects/{project}/execution-models/preflight")
+        assert preflight.status_code == 200, preflight.text
+        keyframe = next(
+            stage for stage in preflight.json()["stages"] if stage["stage"] == "image_keyframe"
+        )
+        assert keyframe["provider_model_binding_id"] == manual.json()["id"]
+        assert keyframe["ready"] is True, keyframe
+        assert keyframe["reason"] is None
         bound.append(manual.json()["id"])
     assert len(set(bound)) == 2
     assert before == list(ModelCatalogLoader().load())

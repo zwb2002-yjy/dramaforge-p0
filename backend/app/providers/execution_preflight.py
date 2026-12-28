@@ -116,14 +116,18 @@ async def resolve_execution_model_preflight(
                     ready = False
                     reason = "PROVIDER_CONNECTION_REVISION_MISSING"
                 else:
-                    credential = await session.get(
-                        EncryptedProviderCredential,
-                        revision.credential_revision_id,
-                    )
+                    credential_id = revision.credential_revision_id
+                    credential_valid = revision.auth_mode == "none" and credential_id is None
+                    if revision.auth_mode == "bearer" and credential_id is not None:
+                        credential = await session.get(EncryptedProviderCredential, credential_id)
+                        credential_valid = (
+                            credential is not None
+                            and credential.workspace_id == project.workspace_id
+                        )
                     if (
-                        credential is None
-                        or credential.workspace_id != project.workspace_id
-                        or revision.credential_revision_id != connection.credential_id
+                        not credential_valid
+                        or revision.auth_mode != connection.auth_mode
+                        or credential_id != connection.credential_id
                     ):
                         ready = False
                         reason = "PROVIDER_CREDENTIAL_REVISION_MISSING"
