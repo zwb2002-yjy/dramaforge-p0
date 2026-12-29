@@ -1040,6 +1040,64 @@ async def test_soft_memory_survives_history_window_without_extra_calls_and_keeps
         )) == 1
 
 
+async def test_complete_film_default_window_carries_the_first_batch_of_tool_receipts(
+    agent_world,
+):
+    from app.director.agent_harness import AgentLimits
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    async with world.factory() as session:
+        shot = await session.get(Shot, world.shot_id)
+        assert shot is not None
+        scene_id = shot.scene_id
+        shot.image_prompt = "纸片拼贴动画。保留已核对的灯与折痕。" * 200
+        expected_prompt = shot.image_prompt
+        await session.commit()
+    model = ScriptedModel(
+        AgentModelResponse(tool_calls=[
+            AgentToolCall(call_id="project", name="project_get", arguments={}),
+            AgentToolCall(call_id="scenes", name="scenes_list", arguments={"limit": 3}),
+            AgentToolCall(
+                call_id="shots", name="shots_list",
+                arguments={"scene_id": str(scene_id), "limit": 3},
+            ),
+        ]),
+        AgentModelResponse(text="已读到当前项目，尚未开始制作。"),
+    )
+    result = await submit(
+        world, thread.id,
+        AgentRequest(
+            content="制定完整方案，先核对项目和保存的镜头，不修改提示词。",
+            request_key="film-plan-tool-receipts",
+            intent="create_goal",
+        ),
+        model=model,
+    )
+    assert result.status == "completed", result.stop_reason
+    assert len(model.calls) == 2
+    receipts = [item for item in model.calls[-1]["messages"] if item.role == "tool"]
+    assert [item.tool_call_id for item in receipts] == ["project", "scenes", "shots"]
+    assert all(json.loads(item.content)["ok"] for item in receipts)
+    [returned_shot] = json.loads(receipts[-1].content)["data"]["items"]
+    assert returned_shot["id"] == str(world.shot_id)
+    assert returned_shot["image_prompt"] == expected_prompt
+
+    # A caller's explicit smaller limit remains effective.
+    limited = ScriptedModel()
+    blocked = await submit(
+        world, thread.id,
+        AgentRequest(
+            content="制作一个不同的项目目标。",
+            request_key="film-plan-explicit-small-window",
+            intent="create_goal",
+            limits=AgentLimits(context_bytes=8192),
+        ), model=limited,
+    )
+    assert blocked.stop_reason == "context_limit"
+    assert not limited.calls
+
+
 async def test_runtime_effect_is_persisted_and_counted_once_on_terminal_replay(
     agent_world,
 ):

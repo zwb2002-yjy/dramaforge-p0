@@ -185,6 +185,7 @@ class ContextAssembler:
         )
         context_bytes = planned_context_bytes(
             request.limits.context_bytes, input_limit, tokens_per_byte,
+            goal_planning=context.goal_planning,
         )
         vision_supported = agent_binding_supports_images(model.resolution)
         excerpt_only = request.has_original_excerpts

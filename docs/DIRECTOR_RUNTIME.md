@@ -180,16 +180,17 @@ change after strict counting stops submission. Metrics keep the estimate, count 
 usage separate and identify the tool-set digest and reasons for omission.
 
 The default prompt byte budget follows a declared window up to the runtime's 512,000-byte
-transport cap. Other supplied byte budgets remain limits. Connections with no declared
-window keep the current byte budget. Existing turns retain their recorded prompt limits and
-projection behavior.
+transport cap. Without a declared window, planning or revising a complete film defaults
+to 128,000 bytes so the richer tool contract leaves room for current tool receipts;
+other turns keep the 64,000-byte default. Non-default caller byte limits still apply.
+Existing turns retain their recorded prompt limits and projection behavior.
 
 The estimate behind that budget is learned per model. Admission looks at the project's
 completed text calls of the exact same model and needs at least six. It freezes the highest
 recorded prompt-token ratio with a five percent margin, kept between one eighth and three
 fifths of a token per byte. The default byte budget and the retained history follow the
-frozen ratio for the whole turn. A turn that supplies its own byte budget, or whose model
-declares no window, keeps that byte budget. A model without recorded usage keeps the
+frozen ratio for the whole turn. An explicit non-default budget or an undeclared model
+window does not grow with calibration. A model without recorded usage keeps the
 original three-bytes-per-token estimate. The turn receipt reports the ratio, how many
 calls taught it, the declared window and how much of it the latest model pass used.
 

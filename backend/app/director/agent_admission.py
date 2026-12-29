@@ -320,6 +320,7 @@ class AgentAdmission:
             limits["context_bytes"] = planned_context_bytes(
                 request.limits.context_bytes, frozen_input_limit(snapshot),
                 frozen_tokens_per_byte(snapshot),
+                goal_planning=request.intent in {"create_goal", "revise_goal"},
             )
             turn = DirectorTurn(
                 id=turn_id,
@@ -586,6 +587,7 @@ class AgentAdmission:
         limits["context_bytes"] = planned_context_bytes(
             request.limits.context_bytes, frozen_input_limit(snapshot),
             frozen_tokens_per_byte(snapshot),
+            goal_planning=request.intent in {"create_goal", "revise_goal"},
         )
         turn.request_summary = {**turn.request_summary, "limits": limits}
         turn.response_summary = {**turn.response_summary, "history_selection": history.audit}

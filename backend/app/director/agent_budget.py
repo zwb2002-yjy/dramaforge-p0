@@ -9,6 +9,7 @@ from fractions import Fraction
 from app.shared.text_binding import TextContextContract
 
 DEFAULT_CONTEXT_BYTES = 64_000
+GOAL_PLANNING_CONTEXT_BYTES = 128_000
 MAX_CONTEXT_BYTES = 512_000
 MIN_CONTEXT_BYTES = 4_096
 
@@ -87,9 +88,15 @@ def estimated_input_limit(model: TextContextContract) -> int | None:
 def planned_context_bytes(
     requested_bytes: int, input_limit: int | None,
     tokens_per_byte: Fraction = DEFAULT_TOKENS_PER_BYTE,
+    *,
+    goal_planning: bool = False,
 ) -> int:
-    if input_limit is None or requested_bytes != DEFAULT_CONTEXT_BYTES:
+    if requested_bytes != DEFAULT_CONTEXT_BYTES:
         return requested_bytes
+    if input_limit is None:
+        # A complete-film turn presents a richer tool contract. Reserve room
+        # for the first read receipts without dropping current-turn evidence.
+        return GOAL_PLANNING_CONTEXT_BYTES if goal_planning else requested_bytes
     return min(
         MAX_CONTEXT_BYTES,
         max(MIN_CONTEXT_BYTES, int(input_limit / tokens_per_byte)),
