@@ -13,6 +13,8 @@ from app.contracts.director_model_tools import (
 )
 from app.director.agent_tools import ToolContext, ToolExecutor
 from app.production.model_tools import DirectorModelTools
+from app.providers.capability_inspection import inspect_catalog_model
+from app.providers.catalog_loader import CATALOG_MODELS
 from app.providers.models import ProviderConnectionRevision
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from pydantic import ValidationError
@@ -110,6 +112,36 @@ async def test_inspection_and_preview_do_not_read_credentials_call_network_or_wr
         for sql in statements
     )
     assert all("encrypted_provider_credentials" not in sql for sql in statements)
+
+
+async def test_inspect_agnes_flash_video_keeps_all_declared_modes_under_tool_limit(session):
+    catalog_model = "agnes-video-2.5-flash"
+    manifest = next(row for row in CATALOG_MODELS if row["model_id"] == catalog_model)
+    project, binding, actor = await _seed(session, manifest_override=manifest)
+    await select_project_media(session, project.id, binding)
+    await session.commit()
+    port = DirectorModelTools(async_sessionmaker(bind=session.bind, expire_on_commit=False))
+    scope = ModelToolScope(
+        actor_id=actor.id,
+        workspace_id=project.workspace_id,
+        project_id=project.id,
+        scope_type="project",
+        scope_entity_id=project.id,
+    )
+
+    report = await port.inspect(
+        scope=scope, request=ModelCapabilitiesInput(stage="video", mode_id="text_to_video"),
+    )
+
+    assert report.binding_id == binding.id
+    official = inspect_catalog_model(f"agnes/{catalog_model}")
+    assert report.capabilities.keys() == official.capabilities.keys()
+    for name, capability in official.capabilities.items():
+        restored = type(capability).model_validate(report.capabilities[name])
+        assert restored.model_dump(exclude={"transport_profile_id"}) == capability.model_dump(
+            exclude={"transport_profile_id"}
+        )
+    assert report.generation_options["duration_seconds"]
 
 
 async def test_executor_wires_capability_hashes_into_read_only_compile_preview(

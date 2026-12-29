@@ -138,7 +138,7 @@ class DirectorModelTools:
                     "binding_status": result.resolution.status,
                     "binding_reason": result.resolution.reason,
                     "capabilities": {
-                        key: value.model_dump(mode="json")
+                        key: value.model_dump(mode="json", exclude_defaults=True)
                         for key, value in result.report.capabilities.items()
                     },
                     "controls": result.report.controls,
