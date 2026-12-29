@@ -228,6 +228,63 @@ async def test_shot_get_reads_saved_tail_only_through_scoped_production_port(wor
     )
 
 
+async def test_shot_get_includes_bounded_production_receipts_before_media_absence_claims(
+    world: World,
+) -> None:
+    from app.contracts.production_facts import ExecutionDiagnostic, ExecutionDiagnosticsRead
+
+    artifact_id, node_run_id = uuid4(), uuid4()
+    scopes = []
+
+    class ExistingProduction(ProductionRunFacts):
+        async def diagnostics(self, *, scope, request):
+            scopes.append((scope, request))
+            return ExecutionDiagnosticsRead(
+                shot_id=request.shot_id,
+                items=[ExecutionDiagnostic(
+                    node_run_id=node_run_id, node_key="keyframe", status="completed",
+                    created_at=datetime.now(UTC), finished_at=datetime.now(UTC),
+                    result_artifact_id=artifact_id, operation_id=None, operation_attempt=None,
+                    operation_status=None, operation_outcome_unknown=False,
+                    error_code=None, error_category=None, model=None, review=None,
+                )],
+                next_before_run_id=uuid4(),
+                observed_versions={f"shot:{request.shot_id}": 1},
+            )
+
+    executor = ToolExecutor(world.factory, run_production_factory=ExistingProduction)
+    context = world.context.model_copy(update={
+        "scope_type": "shot", "scope_entity_id": world.shot_ids[0],
+    })
+    world.statements.clear()
+    read = await executor.execute(
+        name="shot_get", arguments={"shot_id": str(world.shot_ids[0])},
+        call_id="existing-candidate", context=context,
+    )
+    assert read.ok and read.data is not None, read.error
+    assert read.data["status"] == "draft"
+    execution = read.data["execution"]
+    assert execution["items"][0]["result_artifact_id"] == str(artifact_id)
+    assert execution["items"][0]["node_run_id"] == str(node_run_id)
+    assert execution["next_before_run_id"] is not None
+    assert len(scopes) == 1
+    scope, request = scopes[0]
+    assert request.limit == 3 and request.shot_id == world.shot_ids[0]
+    assert scope.actor_id == context.actor_id and scope.workspace_id == context.workspace_id
+    assert scope.project_id == context.project_id
+    assert scope.scope_entity_id == context.scope_entity_id
+    assert read.observed_versions[f"shot:{world.shot_ids[0]}"] == 1
+    denied = await executor.execute(
+        name="shot_get", arguments={"shot_id": str(world.shot_ids[1])},
+        call_id="other-shot", context=context,
+    )
+    assert denied.error and denied.error.code == "ToolPermissionDenied"
+    assert len(scopes) == 1
+    assert not any(
+        sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
+        for sql in world.statements
+    )
+
 async def test_model_can_correct_invalid_argument_then_page(world: World) -> None:
     invalid = await world.executor.execute(
         name="shots_list",

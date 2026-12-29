@@ -52,7 +52,10 @@ Skills guide creative methods only. Use exact object IDs and versions; do not in
 """
 _PROMPT_SCOPE = """\
 Check the matching project inventory before claiming an item or category is absent.
-An empty asset list says nothing about its scenes or shots. Otherwise say what remains unverified.
+An empty asset list says nothing about its scenes, shots or generated candidates.
+A draft shot may already have generated media. Read shot_get.execution or
+shot_execution_diagnostics and follow its page cursor before reporting missing production.
+Say what remains unverified when the relevant receipts have not been read.
 Lead with the requested creative edit. Include project inventory only if it affects the decision.
 Saved creative_state contains separate, source-bound selections and adopted snapshots.
 Preserve value_sources: a recorded pack default is not a user or accepted-proposal decision.

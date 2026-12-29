@@ -41,6 +41,7 @@ from app.contracts.film_story_updates import (
     film_story_text_hash,
 )
 from app.contracts.production_facts import (
+    DiagnosticScope,
     ExecutionDiagnosticsInput,
     ExecutionDiagnosticsRead,
     ProductionRunPort,
@@ -365,6 +366,10 @@ class SceneRead(_Strict):
 
 
 class ShotRead(_Strict):
+    execution: ExecutionDiagnosticsRead | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="Recent production receipts. Page shot_execution_diagnostics with the cursor.",
+    )
     saved_dialogue_speaker: CompleteFilmDialogueSpeaker | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
@@ -488,14 +493,17 @@ _DEFINITIONS = (
     _Definition("scene_get", "Read one scene within the authorized scope.", SceneInput, SceneRead),
     _Definition(
         "shots_list",
-        "List shots in one scene within the authorized scope.",
+        "List saved shots in one scene. Read shot_get.execution or shot_execution_diagnostics "
+        "for generated candidates and execution failures.",
         ShotsInput,
         ShotPage,
         ("project", "story", "scene"),
     ),
     _Definition(
         "shot_get",
-        "Read an authorized shot, its uniquely saved speaker version and video tail, if present.",
+        "Read a shot, its saved speaker and video tail, and three recent production receipts. "
+        "Draft shots may already have generated candidates. Page shot_execution_diagnostics "
+        "with execution.next_before_run_id when more receipts remain.",
         ShotInput,
         ShotRead,
     ),
@@ -874,7 +882,9 @@ def _shot_read(row: Shot, episode_id: UUID) -> ShotRead:
     return ShotRead.model_validate({
         **{
             key: getattr(row, key) for key in ShotRead.model_fields
-            if key not in {"formal_story_member", "saved_last_frame", "saved_dialogue_speaker"}
+            if key not in {
+                "formal_story_member", "saved_last_frame", "saved_dialogue_speaker", "execution",
+            }
         },
         "formal_story_member": FilmStoryMember(
             kind="shot", episode_id=episode_id, scene_id=row.scene_id, shot_id=row.id,
@@ -1391,8 +1401,19 @@ class ToolExecutor:
                             speaker = None
                         else:
                             observe("asset", speaker.asset_id, asset_version)
+                    shot_execution = await production.diagnostics(
+                        scope=DiagnosticScope(
+                            actor_id=context.actor_id, workspace_id=context.workspace_id,
+                            project_id=context.project_id, scope_type=context.scope_type,
+                            scope_entity_id=context.scope_entity_id,
+                            expected_versions=context.expected_versions,
+                        ),
+                        request=ExecutionDiagnosticsInput(shot_id=shot.id, limit=3),
+                    )
+                    observed.update(shot_execution.observed_versions)
                     return result.model_copy(update={
                         "saved_last_frame": saved, "saved_dialogue_speaker": speaker,
+                        "execution": shot_execution,
                     })
                 return result
             if definition.name == "assets_list" and isinstance(inputs, PageInput):
