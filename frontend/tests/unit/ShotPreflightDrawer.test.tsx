@@ -145,7 +145,12 @@ describe("ShotPreflightDrawer", () => {
               destination_host: "video.example.com",
               purpose: "video_generation",
               required_purposes: ["video_generation"],
-              payload_summary: { text_count: 1, reference_count: 0, file_count: 0, fragment_count: 0 },
+              payload_summary: {
+                text_count: 1,
+                reference_count: 0,
+                file_count: 0,
+                fragment_count: 0,
+              },
               source_eligibility: {
                 allowed: true,
                 status: "no_source_inputs",

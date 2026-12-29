@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button, Field, Textarea } from "../ui";
 import { fetchProjectAssets, type AssetRead } from "../../features/assets/api";
 import { queryKeys } from "../../lib/queryKeys";
+import { uniqueMentionLabel } from "../../lib/mentionLabels";
 import {
   createShotReference,
   deleteShotReference,
@@ -119,10 +120,10 @@ export function AssetMentionInput({
           /^@[\p{L}\p{N}_-]+$/u.test(row.label),
       );
       if (existing) return existing;
-      const base = `@${asset.name.replace(/[^\p{L}\p{N}_-]/gu, "_").slice(0, 130) || "素材"}`;
-      let label = base;
-      for (let index = 2; allBindings.some((row) => row.label === label); index += 1)
-        label = `${base}_${index}`;
+      const label = uniqueMentionLabel(
+        asset.name,
+        allBindings.map((row) => row.label),
+      );
       return createShotReference(projectId, shotId, {
         asset_id: asset.id,
         purpose,

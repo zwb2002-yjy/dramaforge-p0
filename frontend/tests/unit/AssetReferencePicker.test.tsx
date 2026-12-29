@@ -1,4 +1,4 @@
-import { selectValue, selectOptions } from "./selectValue";
+import { expectSelectValue, selectValue, selectOptions } from "./selectValue";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -245,4 +245,64 @@ it("refuses an invalid @alias before sending any binding write", async () => {
   fireEvent.click(screen.getByRole("button", { name: `保存引用 ${BINDING_ID}` }));
   expect(await screen.findByRole("alert")).toHaveTextContent("引用标签必须以 @ 开头");
   expect(calls).toEqual([]);
+});
+
+describe("AssetReferencePicker creation labels and failures", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("creates a valid unique alias for a role name containing punctuation", async () => {
+    const writes: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/auth/csrf")) return json({ csrf_token: "csrf-test" });
+      if (url.endsWith(`/projects/${PROJECT_ID}/assets`)) {
+        return json([{ ...ASSETS[0], name: "阿萤（黄围巾）" }]);
+      }
+      if (url.includes("/references/resolve")) return json([]);
+      if (url.endsWith(`/shots/${SHOT_ID}/references`)) {
+        if (init?.method === "POST") {
+          const body = JSON.parse(String(init.body));
+          writes.push(body);
+          if (!/^@[\p{L}\p{N}_-]+$/u.test(body.label)) {
+            return json({ detail: "invalid @reference label" }, 422);
+          }
+          return json({ ...BINDING, ...body, id: "new-reference" }, 201);
+        }
+        return json([{ ...BINDING, label: "@阿萤_黄围巾_" }]);
+      }
+      return json([]);
+    });
+    renderPicker();
+    fireEvent.click(await screen.findByRole("button", { name: "添加" }));
+    await selectValue(await screen.findByLabelText("选择素材"), ACTIVE_ASSET);
+    fireEvent.click(screen.getByRole("button", { name: "添加引用" }));
+
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].label).toBe("@阿萤_黄围巾__2");
+    await waitFor(() => expect(screen.queryByLabelText("选择素材")).not.toBeInTheDocument());
+  });
+
+  it("shows a failed create while preserving the selected material", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/auth/csrf")) return json({ csrf_token: "csrf-test" });
+      if (url.endsWith(`/projects/${PROJECT_ID}/assets`)) return json(ASSETS);
+      if (url.includes("/references/resolve")) return json([]);
+      if (url.endsWith(`/shots/${SHOT_ID}/references`)) {
+        if (init?.method === "POST") {
+          return json({ code: "VALIDATION_ERROR", detail: "reference asset is recycled" }, 422);
+        }
+        return json([BINDING]);
+      }
+      return json([]);
+    });
+    renderPicker();
+    fireEvent.click(await screen.findByRole("button", { name: "添加" }));
+    await selectValue(await screen.findByLabelText("选择素材"), ACTIVE_ASSET);
+    fireEvent.click(screen.getByRole("button", { name: "添加引用" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("添加引用失败");
+    expectSelectValue(screen.getByLabelText("选择素材"), ACTIVE_ASSET);
+    expect(screen.getByRole("button", { name: "添加引用" })).toBeEnabled();
+  });
 });

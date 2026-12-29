@@ -8,6 +8,7 @@ import "./asset-reference-picker.css";
 import { AssetReferenceThumbnail } from "./AssetReferenceThumbnail";
 import { purposeLabel } from "./referenceLabels";
 import { queryKeys } from "../../lib/queryKeys";
+import { uniqueMentionLabel } from "../../lib/mentionLabels";
 import {
   createShotReference,
   deleteShotReference,
@@ -147,7 +148,10 @@ export function AssetReferencePicker({
         purpose: selectedPurpose,
         asset_id: selectedAssetId || null,
         resolution_mode: "current_formal",
-        label: selectedAssetId ? labelFor(selectedAssetId) : "",
+        label: uniqueMentionLabel(
+          allAssets.find((asset) => asset.id === selectedAssetId)?.name ?? "素材",
+          rows.map((row) => row.label),
+        ),
         // Persist the chosen reference order instead of trusting a later
         // browser-only sort. Existing ties retain their stable created_at/id order.
         sort_order: rows.reduce((max, binding) => Math.max(max, binding.sort_order), -1) + 1,
@@ -282,12 +286,6 @@ export function AssetReferencePicker({
     (binding) => resolution.isSuccess && !resolvedBindingIds.has(binding.id),
   );
 
-  function labelFor(assetId: string): string {
-    const asset = allAssets.find((item) => item.id === assetId);
-    if (!asset) return "@已移除素材";
-    return asset.status === "recycled" ? `@${asset.name}（已回收）` : `@${asset.name}`;
-  }
-
   return (
     <div className="df-refs" data-testid="asset-reference-picker" data-shot-id={shotId}>
       <ul className="df-ref-chips" data-testid="binding-list" aria-label="角色与参考">
@@ -375,6 +373,11 @@ export function AssetReferencePicker({
           <Button type="submit" disabled={!selectedAssetId || create.isPending}>
             添加引用
           </Button>
+          {create.isError && (
+            <p className="df-ref-note err" role="alert">
+              添加引用失败：{create.error.message}
+            </p>
+          )}
           {!assetOptions.length && assets.isSuccess && (
             <p className="df-ref-note">素材库还没有可用素材，先在「角色与素材」中添加。</p>
           )}
