@@ -57,7 +57,8 @@ _HALT_REASONS = frozenset({
     "context_invalid", "context_limit", "context_stale", "repeated_tool_call",
     "no_progress", "deadline_exceeded", "insufficient_balance", "quota_exhausted",
     "rate_limited", "invalid_credentials", "model_output_blocked", "model_output_truncated",
-    "model_stop_unsupported", "permission_denied", "unknown_submission", "model_failed",
+    "model_output_empty", "model_stop_unsupported", "permission_denied",
+    "unknown_submission", "model_failed",
     "proposal_target_changed", "research_permission_changed", "VISION_PERMISSION_CHANGED",
 })
 

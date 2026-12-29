@@ -50,6 +50,7 @@ HALT_GUIDANCE = {
     "quota_exhausted": "模型连接配额已用尽。补充配额或切换连接后，可以继续讨论。",
     "invalid_credentials": "请检查所选模型连接的密钥，再继续讨论。",
     "model_output_blocked": "模型拒绝了本次内容。可以调整表达后继续讨论。",
+    "model_output_empty": "模型结束了本轮，但没有返回可读答复。若要继续，请发一条新的具体要求。",
     "model_output_truncated": "模型输出达到长度上限。可以缩小本轮请求后继续。",
     "context_limit": "模型窗口已满。可以缩小本轮请求后继续。",
     "context_stale": "请先核对资料版本和本次用途许可，再重新发起。",
@@ -349,6 +350,8 @@ class DirectorAgentHarness:
             if response.stop_reason not in allowed_reasons:
                 raise AgentHalt("model_stop_unsupported")
             reply = parse_director_reply(response.text)
+            if not reply.answer.strip() and not response.tool_calls:
+                raise AgentHalt("model_output_empty")
             answer = public_answer(reply.answer) or ""
             if not answer and not response.tool_calls:
                 raise AgentHalt("model_output_blocked")

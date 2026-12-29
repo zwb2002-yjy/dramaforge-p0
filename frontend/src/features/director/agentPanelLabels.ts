@@ -92,6 +92,7 @@ const errors: Record<string, string> = {
   research_excerpt_reselect_required: "原文不能沿用上次的发送确认，请重新预览后发送。",
   model_call_limit: "这一轮先到这里，可以把想继续讨论的内容发给导演。",
   tool_call_limit: "导演已整理本轮查到的内容，可以继续核对下一项。",
+  model_output_empty: "模型结束了本轮，但没有返回可读答复。可以发一条新的具体要求。",
   model_output_truncated: "回复没有写完。可以请导演从上一段继续，或分步说明。",
   DIRECTOR_AGENT_TOOLS_UNAVAILABLE:
     "这个模型无法读取项目内容。请在模型设置中选择支持工具对话的连接。",

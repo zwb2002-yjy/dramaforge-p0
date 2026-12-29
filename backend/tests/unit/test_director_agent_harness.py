@@ -777,6 +777,24 @@ async def test_terminal_tool_result_is_preserved_before_stopping_remaining_calls
     assert json.loads(skipped["content"])["execution_status"] == "not_executed"
 
 
+@pytest.mark.parametrize("text", [
+    '{"protocol":"dramaforge_reply_v1","answer":""}',
+    '{"protocol":"dramaforge_reply_v1","answer":"  "}',
+])
+async def test_blank_final_answer_stops_without_claiming_refusal_or_resubmitting(text) -> None:
+    model = FakeModel([AgentModelResponse(text=text, stop_reason="stop")])
+    tools = FakeTools()
+    state = await DirectorAgentHarness(
+        limits=AgentLimits(), model=model, tool=tools, guard=_allow,
+    ).run(messages=_inputs())
+    assert state["stop_reason"] == "model_output_empty"
+    assert state["answer"] == "" and state["pending"] == []
+    assert len(model.inputs) == state["model_calls"] == 1
+    assert not tools.calls
+    assert state["halt_receipt"]["retry_class"] == "none"
+    _paired(state["messages"])
+
+
 @pytest.mark.parametrize(
     "finish_reason,with_tools,expected",
     [
