@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from app.access.models import Project, ProjectCreativeProfile, User, Workspace
+from app.access.work_scopes import list_queued_node_run_scopes
 from app.assets.models import Asset, AssetVersion
 from app.production.asset_commands import submit_asset_execution
 from app.production.asset_plan import (
@@ -384,8 +385,12 @@ def _plan_body() -> AssetImagePlanBody:
     )
 
 
-async def test_asset_command_queues_one_run_and_replays_the_receipt(session, world):
+async def test_asset_command_queues_one_run_and_replays_the_receipt(session, world, monkeypatch):
+    from app.config import get_settings
     from app.execution.models import NodeRun
+
+    source = "a" * 40
+    monkeypatch.setattr(get_settings(), "source_commit", source)
 
     plan = await build_asset_image_plan(
         session, project=world["project"], asset_id=world["asset"].id, body=_plan_body()
@@ -402,6 +407,13 @@ async def test_asset_command_queues_one_run_and_replays_the_receipt(session, wor
         idempotency_key="asset:one",
     )
     assert receipt.status == "queued"
+    visible = await list_queued_node_run_scopes(
+        session, project_id=world["project"].id, source_commit=source, limit=10,
+    )
+    assert [run_id for run_id, _ in visible] == [receipt.node_run_id]
+    assert not await list_queued_node_run_scopes(
+        session, project_id=world["project"].id, source_commit="b" * 40, limit=10,
+    )
     run = await session.get(NodeRun, receipt.node_run_id)
     assert run is not None
     assert run.input_snapshot["asset_id"] == str(world["asset"].id)

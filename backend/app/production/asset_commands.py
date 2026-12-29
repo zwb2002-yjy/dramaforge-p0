@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.models import User
 from app.access.projects import ProjectService
 from app.assets.models import Asset
+from app.config import get_settings
 from app.contracts.production_commands import ExecutionReceipt
 from app.execution.models import Artifact, NodeRun
 from app.production.asset_plan import (
@@ -190,6 +191,7 @@ async def submit_asset_execution(
     attempt_no = (previous_run.attempt_no if previous_run is not None else 0) + 1
     resolution = plan.resolution
     snapshot: dict[str, object] = {
+        "source_commit": get_settings().source_commit.strip() or "development",
         "workbench_request_hash": fingerprint_plan(body.model_dump(mode="json")),
         "plan_fingerprint": plan.plan_fingerprint,
         "egress":plan.egress.model_dump(mode="json"),
@@ -434,6 +436,7 @@ async def submit_asset_voice_execution(
     )
     attempt_no = (previous_run.attempt_no if previous_run is not None else 0) + 1
     snapshot: dict[str, object] = {
+        "source_commit": get_settings().source_commit.strip() or "development",
         "voice_execution": spec.model_dump(mode="json"),
         "workbench_request_hash": fingerprint_plan(body.model_dump(mode="json")),
         "plan_fingerprint": plan.plan_fingerprint,
@@ -585,6 +588,7 @@ async def submit_asset_video_execution(
     attempt_no = (previous_run.attempt_no if previous_run is not None else 0) + 1
     resolution = plan.resolution
     snapshot: dict[str, object] = {
+        "source_commit": get_settings().source_commit.strip() or "development",
         "workbench_request_hash": fingerprint_plan(body.model_dump(mode="json")),
         "plan_fingerprint": plan.plan_fingerprint,
         "egress":plan.egress.model_dump(mode="json"),
@@ -772,6 +776,7 @@ async def submit_asset_voice_batch(
         )
         attempt_no = (previous.attempt_no if previous is not None else 0) + 1
         snapshot: dict[str, object] = {
+            "source_commit": get_settings().source_commit.strip() or "development",
             "voice_execution": spec.model_dump(mode="json"),
             "plan_fingerprint": plan.plan_fingerprint,
         "egress":plan.egress.model_dump(mode="json"),
@@ -811,6 +816,7 @@ async def submit_asset_voice_batch(
         previous_concat.attempt_no if previous_concat is not None else 0
     ) + 1
     concat_snapshot: dict[str, object] = {
+        "source_commit": get_settings().source_commit.strip() or "development",
         "plan_fingerprint": plan.plan_fingerprint,
         "egress":plan.egress.model_dump(mode="json"),
         "stage": "voice",
