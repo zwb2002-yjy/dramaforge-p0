@@ -6,6 +6,7 @@ import hashlib
 from uuid import uuid4
 
 import pytest
+from app.access.egress_admission import EgressAdmission
 from app.access.egress_models import ProjectEgressPolicyHead, ProviderDestinationRevision
 from app.access.models import User, Workspace
 from app.access.project_data_policy import ProjectDataPolicy, policy_hash
@@ -180,6 +181,37 @@ async def test_allowlisted_policy_requires_trusted_covering_destinations(session
         mode="allowlisted", destination_ids=[str(local.id)], purposes=["research_text"],
     )
     assert revision.policy_data["allowed_destination_revision_ids"] == [str(local.id)]
+
+    image = ProviderDestinationRevision(
+        workspace_id=workspace.id, binding_ref=str(uuid4()), revision=1,
+        origin_expected_revision=0, upstream_origin="https://images.example.cn:443",
+        processing_location="external", purposes=["image_generation"],
+        declaration_hash=_declaration_hash(), configuration_hash=_declaration_hash(),
+        route_manifest={}, location_evidence={}, created_by=user.id,
+    )
+    session.add(image)
+    await session.flush()
+    await policy.set_allow_external_cloud(allow_external_cloud=True)
+    destination_ids = [str(local.id), str(image.id)]
+    await policy.put(
+        expected_revision=1, mode="allowlisted",
+        allowed_destination_revision_ids=destination_ids,
+        allowed_purposes=["director_text", "image_generation"],
+    )
+
+    admission = EgressAdmission(session)
+    assert (await admission.decide(
+        project, purpose="director_text", destination_id=local.id,
+    )).allowed
+    assert (await admission.decide(
+        project, purpose="image_generation", destination_id=image.id,
+    )).allowed
+    assert (await admission.decide(
+        project, purpose="director_text", destination_id=image.id,
+    )).reason_code == "EGRESS_DESTINATION_PURPOSE_MISSING"
+    assert (await admission.decide(
+        project, purpose="research_text", destination_id=local.id,
+    )).reason_code == "EGRESS_PURPOSE_NOT_ALLOWED"
 
 
 async def test_destination_declaration_derives_configuration_and_fences_local(session):

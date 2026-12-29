@@ -125,6 +125,45 @@ describe("ShotPreflightDrawer", () => {
     ).toBeInTheDocument();
   });
 
+  it("blocks confirmation if the request compiles but the destination is unapproved", () => {
+    render(
+      <ShotPreflightDrawer
+        open
+        onClose={vi.fn()}
+        stage="video"
+        rawPrompt="Harbor"
+        plan={{
+          ...mockPlan,
+          plan: {
+            ...mockPlan.plan,
+            egress: {
+              mode: "allowlisted",
+              policy_revision: 1,
+              policy_revision_id: "00000000-0000-0000-0000-000000000005",
+              actual_processing_location: "external",
+              destination_revision_id: null,
+              destination_host: "video.example.com",
+              purpose: "video_generation",
+              required_purposes: ["video_generation"],
+              payload_summary: { text_count: 1, reference_count: 0 },
+              source_eligibility: {
+                allowed: true,
+                status: "no_source_inputs",
+                eligibility_fingerprint: "e".repeat(64),
+              },
+              blockers: ["EGRESS_DESTINATION_REQUIRED"],
+            },
+          },
+        }}
+        isLoading={false}
+        onConfirmGenerate={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/EGRESS_DESTINATION_REQUIRED/)).toBeInTheDocument();
+    expect(screen.getByTestId("confirm-generate-button")).toBeDisabled();
+  });
+
   it("explains the missing HTTPS reference entry and prevents submitting a reference video", () => {
     const compiler = mockPlan.compiler_contract_preview!;
     render(

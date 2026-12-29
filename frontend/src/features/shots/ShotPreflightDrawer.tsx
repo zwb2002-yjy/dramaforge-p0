@@ -73,6 +73,7 @@ export function ShotPreflightDrawer({
   const capabilityGaps = p?.capability_gaps ?? [];
   const hasFatalGaps = capabilityGaps.some((g) => g.severity === "fatal");
   const hasWarningGaps = capabilityGaps.some((g) => g.severity === "warning");
+  const hasEgressBlockers = Boolean(p?.egress?.blockers.length);
 
   const hasUnacceptedApproximations =
     (hasWarningGaps || approxRefs.length > 0) && !approximationsAccepted;
@@ -101,6 +102,7 @@ export function ShotPreflightDrawer({
     durationConfirmed &&
     compilerConfirmed &&
     !hasFatalGaps &&
+    !hasEgressBlockers &&
     !hasUnacceptedApproximations;
 
   const actions = (

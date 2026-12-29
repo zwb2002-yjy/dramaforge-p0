@@ -4,8 +4,8 @@ No head means revision 0 in ``current`` mode — the historical behaviour — an
 read never writes. The first write (or the first admission elsewhere) creates the
 requested revision directly instead of initialising ``current`` and failing the
 caller's own CAS. Only ``allowlisted`` carries destination/permission content, and
-every listed destination must belong to the project's workspace and declare every
-allowed purpose.
+the project's allowed purposes must be covered by its trusted destinations.
+Admission checks the exact destination's purposes on each request.
 """
 
 from __future__ import annotations
@@ -229,13 +229,12 @@ class ProjectDataPolicy:
                     "目的地必须来自本工作空间的可信登记",
                     details={"code": "EGRESS_DESTINATION_UNKNOWN"},
                 )
-            for row in rows:
-                declared = {str(value) for value in row.purposes}
-                if not set(purposes) <= declared:
-                    raise ValidationAppError(
-                        "目的地声明未覆盖全部允许用途",
-                        details={"code": "EGRESS_PURPOSE_NOT_DECLARED"},
-                    )
+            declared = {str(value) for row in rows for value in row.purposes}
+            if not set(purposes) <= declared:
+                raise ValidationAppError(
+                    "所选目的地未覆盖全部允许用途",
+                    details={"code": "EGRESS_PURPOSE_NOT_DECLARED"},
+                )
         digest = policy_hash(
             mode=mode, destination_ids=destinations, purposes=purposes,
         )
