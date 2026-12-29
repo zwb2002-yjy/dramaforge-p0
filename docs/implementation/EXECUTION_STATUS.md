@@ -105,6 +105,15 @@ B14 在两个原有隔离卷上采纳了三份虚构提案，保存 10 镜，按
 不上传原件，不覆盖任何真实机构资料。Agnes 两款 Flash 的零元资格已由 Owner 核对，未提交生成；参考入口可达性、
 真实成片与三类局部改稿的人工签收仍未完成。
 
+窗口修复 `b32921481eb0b53a181365ff7feaf7c805c9e04a` 的 [GitHub Full 容器门](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52463491146/job/162298067009)
+通过，含 3,569 项后端单测与 golden、363 项 PostgreSQL、16 项媒体资源、1 项认证网关、45 项 LiteLLM、
+925 项前端单测、216 项 Chromium 及 14 项机构浏览器旅程；迁移、`alembic check`、资源回收通过。
+[独立 Python 审计](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52463491146/job/162298067219)仍只报告 Pillow 13.0.0。
+真实回执在 128,000 字节窗口下保持完整，未重新发送。单集的模型响应正常结束但答复为空，
+`44eb8a658d91d7a49dad7fb8f60d620947410c3d` 将其与明确拒绝区分，不会自动重发。
+该候选已更新至 8091，原项目、镜头和回执不变；`run_quality_in_docker.ps1 -Stage DirectorSmoke` 退出 0，
+231 项后端和 22 项 Chromium 通过。[该候选的完整回归](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52473091975)另行核对。
+
 ## 机构版总候选验收
 
 - A–D 覆盖冷启动镜像、依赖审计、追问与重连、范围记忆、长对话压缩和撤权。
