@@ -68,7 +68,7 @@ async def freeze_repair_artifact_target(
         Artifact.project_id == shot.project_id,
         Artifact.artifact_type == expected_type,
         Artifact.deleted_at.is_(None),
-        Artifact.storage_state.in_(("available", "stored")),
+        Artifact.storage_state == "available",
     ).execution_options(populate_existing=True)
     if lock:
         query = query.with_for_update(read=True)
@@ -99,6 +99,7 @@ async def freeze_repair_artifact_target(
         expected_shot_version=target.expected_shot_version,
         artifact_hash=artifact.content_hash,
     )
+
 
 class FrozenRepairRejection(BaseModel):
     """Existing latest human rejection as issue evidence, not as production authority."""
@@ -140,7 +141,7 @@ async def read_current_repair_rejection(
             Artifact.id == latest.review_artifact_id,
             Artifact.project_id == shot.project_id,
             Artifact.deleted_at.is_(None),
-            Artifact.storage_state.in_(("available", "stored")),
+            Artifact.storage_state == "available",
         )
         .execution_options(populate_existing=True)
     )
