@@ -127,6 +127,9 @@ async def test_ordinary_saved_voice_plan_is_frozen_and_apply_remains_explicit(
             frames.append(frame)
         old_basis = None
         if failure == "fork":
+            await select_access_scope(
+                session, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+            )
             scene = await session.get(Scene, shots[0].scene_id)
             assert scene is not None
             adapter = EditingAdapter(session)
