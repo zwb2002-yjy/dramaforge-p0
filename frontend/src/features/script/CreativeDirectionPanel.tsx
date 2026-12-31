@@ -789,13 +789,23 @@ function ProjectDiscussion({
     observedReceipt.data.acceptance.thread_id === threadId
       ? observedReceipt.data.turn
       : undefined;
+  const [naturalGoalPreview, setNaturalGoalPreview] = useState<{
+    scopeKey: string;
+    id: string;
+  } | null>(null);
   const rawProposalIds = pendingRequest ? undefined : observed?.output_snapshot?.proposal_ids;
   const rawGoalId = pendingRequest
     ? null
     : (observedTurn?.master_run_id ?? observed?.output_snapshot?.master_run_id);
   const visibleGoalId =
     focusedGoal?.goalId ??
-    (selectedGoalId ? goalIdForRead : typeof rawGoalId === "string" ? rawGoalId : null);
+    (selectedGoalId
+      ? goalIdForRead
+      : typeof rawGoalId === "string"
+        ? rawGoalId
+        : naturalGoalPreview?.scopeKey === scopeKey
+          ? naturalGoalPreview.id
+          : null);
   const shotProposalIds = Array.isArray(rawProposalIds)
     ? rawProposalIds.filter((id): id is string => typeof id === "string")
     : [];
@@ -921,6 +931,16 @@ function ProjectDiscussion({
       }
       const accepted = receipt.data?.acceptance;
       if (submitted?.memory_scope) setMemoryChoice(null);
+      if (
+        submitted?.intent === "director" &&
+        ["completed", "awaiting_user"].includes(state) &&
+        receipt.data.turn?.proposal_ids?.length &&
+        receipt.data.turn.master_run_id
+      ) {
+        // A plan remains visible during later dialogue without making it an
+        // explicit composer target or blocking Send when production finishes.
+        setNaturalGoalPreview({ scopeKey, id: receipt.data.turn.master_run_id });
+      }
       const submittedDelivery = submitted?.delivered_film_base;
       if (
         deliveredRevision &&
@@ -956,6 +976,7 @@ function ProjectDiscussion({
     thread.data,
     projectId,
     queryClient,
+    scopeKey,
     setQuestion,
     deliveredRevision,
     setDeliveredRevision,
@@ -1092,7 +1113,12 @@ function ProjectDiscussion({
         );
         return;
       }
-      if (rejected && input.intent === "revise_goal" && cause.status === 409) {
+      if (
+        rejected &&
+        cause.status === 409 &&
+        (input.intent === "revise_goal" ||
+          (input.intent === "director" && agentErrorCode(cause) === "MASTER_RUN_VERSION_CONFLICT"))
+      ) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.director.goals(projectId) });
         composerInput.current?.focus();
       }
@@ -1637,17 +1663,35 @@ function ProjectDiscussion({
       setError("原文选段只用于本轮独立研究，请直接发送问题。");
       return;
     }
+    const naturalDirector =
+      !continuing &&
+      !delivery &&
+      !action &&
+      !excerptPreview &&
+      !knowledge &&
+      !memoryScope &&
+      !deliveredRevision &&
+      !preparedTarget &&
+      !selectedReview &&
+      !selectedPart &&
+      !attached &&
+      !scopedShot;
     const intent =
       (excerptPreview ? "conversation" : action) ??
-      (delivery
-        ? "create_goal"
-        : currentGoalId
-          ? "continue_goal"
-          : continuing && !knowledge
-            ? "create_goal"
-            : "conversation");
+      (naturalDirector
+        ? "director"
+        : delivery
+          ? "create_goal"
+          : currentGoalId
+            ? "continue_goal"
+            : continuing && !knowledge
+              ? "create_goal"
+              : "conversation");
     if (intent === "revise_goal" && !canReviseGoal) return;
-    if (intent === "continue_goal" && (!currentGoal || !currentGoalReady)) {
+    if (
+      (intent === "continue_goal" || (intent === "director" && currentGoalId && !goalFinished)) &&
+      (!currentGoal || !currentGoalReady)
+    ) {
       setError("此目标目前无法继续讨论，请查看目标状态。");
       return;
     }
@@ -1665,6 +1709,12 @@ function ProjectDiscussion({
         currentGoal && {
           master_run_id: currentGoal.id,
           purpose: "discussion" as const,
+        }),
+      ...(intent === "director" &&
+        currentGoalReady &&
+        currentGoal && {
+          master_run_id: currentGoal.id,
+          expected_run_revision: currentGoal.revision,
         }),
       ...(intent === "revise_goal" &&
         currentGoal && {

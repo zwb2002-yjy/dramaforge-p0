@@ -268,11 +268,11 @@ for (const { projectName, workType, episodeCount, instruction, caption } of film
       .fill(
         `${instruction}只用项目中有许可的蓝色静图，每集两秒，字幕为“第几集，灯影映水。”。不生成新素材，交付可播放成片和字幕。`,
       );
-    await panel.getByRole("button", { name: "制定完整制作方案", exact: true }).click();
+    await panel.getByRole("button", { name: "发送给导演", exact: true }).click();
     const acceptance = await requestSent;
     expect(acceptance.status()).toBe(202);
     expect(acceptance.request().postDataJSON()).toMatchObject({
-      intent: "create_goal",
+      intent: "director",
       content: expect.stringContaining(instruction),
     });
     await expect(confirm).toBeVisible({ timeout: 60_000 });

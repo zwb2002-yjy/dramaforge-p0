@@ -94,7 +94,9 @@ async def require_agent_goal_capacity(
             DirectorTurn.project_id == turn.project_id,
             DirectorTurn.master_run_id == run.id,
             func.coalesce(DirectorTurn.intent_snapshot["purpose"].as_string(), "") != "discussion",
-            func.coalesce(DirectorTurn.intent_snapshot["intent"].as_string(), "") != "revise_goal",
+            func.coalesce(DirectorTurn.intent_snapshot["intent"].as_string(), "").not_in((
+                "revise_goal", "director",
+            )),
         )
     ) or 0)
     if used >= configured_limit(plan, f"max_{category}_calls"):

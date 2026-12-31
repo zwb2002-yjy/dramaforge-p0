@@ -72,6 +72,12 @@ from app.director.master_runs import (
     pending_film_basis_matches,
 )
 from app.director.memory_scope import resolve_focus
+from app.director.natural_goal import (
+    NATURAL_GUIDANCE,
+    NATURAL_GUIDANCE_HASH,
+    film_basis,
+    is_natural_turn,
+)
 from app.director.personal_skill import (
     PERSONAL_SKILL_VERSION,
     DirectorPersonalSkillRead,
@@ -224,6 +230,7 @@ class ContextAssembler:
             "intent": request.intent,
             "prompt_version": DIRECTOR_PROMPT_VERSION,
             "prompt": prompt_evidence(),
+            **({"natural_guidance": NATURAL_GUIDANCE_HASH} if context.natural_goal else {}),
             **admission_clock(admitted_at, request.utc_offset_minutes),
             **({PERSONAL_SKILL_VERSION: skill.version}
                if skill and skill.status == "active" else {}),
@@ -293,9 +300,10 @@ class ContextAssembler:
                     if spec.name
                     in {"creative_skill_prepare", "creative_skill_run", "creative_skill_list"}
                     or (
-                        request.intent == "create_goal"
+                        request.intent in {"create_goal", "director"}
                         and spec.name in {"film_materials_list", "project_delivery_plan_propose"}
                     )
+                    or request.intent == "director" and spec.name == "project_film_plan_section_get"
                 ]
             except AppError as exc:
                 exc.details = {**exc.details, "request_accepted": False}
@@ -541,6 +549,15 @@ class ContextAssembler:
             raise AgentHalt("context_stale")
         labels = await memory_labels(session, turn=turn, history=history, selected=memory)
         messages = initial_messages(snapshot, context.model_dump(mode="json"), history.time_range)
+        if context.natural_goal:
+            if snapshot.get("natural_guidance") != NATURAL_GUIDANCE_HASH:
+                raise AgentHalt("context_stale")
+            messages.append(AgentMessage(
+                role="system", content=NATURAL_GUIDANCE + (
+                    " Ask which existing goal to revise; several goals are possible."
+                    if snapshot.get("natural_goal_ambiguous") is True else ""
+                ),
+            ))
         root, root_sources = await self.task_root(
             session, turn=turn, project=project, memory=memory,
         )
@@ -558,9 +575,11 @@ class ContextAssembler:
         }
         if isinstance(goal_state := facts.get("goal_state"), dict):
             facts["goal_state"] = {**goal_state, "confirmed_objective": None}
-        draft, plan_sources = await self._film.inline_draft(
-            session, turn=turn, project=project,
-        )
+        draft, plan_sources = None, AgentSourceBasis()
+        if not context.natural_goal:
+            draft, plan_sources = await self._film.inline_draft(
+                session, turn=turn, project=project,
+            )
         if draft is not None:
             facts["pending_film_draft"] = draft
         if facts:
@@ -730,6 +749,7 @@ class ContextAssembler:
         current_time = await database_time(session)
         if turn.deadline is None or utc(turn.deadline) <= current_time:
             raise AgentHalt("deadline_exceeded")
+        natural = is_natural_turn(turn)
         revising = turn.intent_snapshot.get("intent") == "revise_goal"
         discussing = turn.intent_snapshot.get("purpose") == "discussion"
         if (
@@ -739,7 +759,7 @@ class ContextAssembler:
                 run is None
                 or (
                     not can_revise_film_plan(run)
-                    if revising
+                    if revising or natural
                     else not goal_allows_text(run, discussion=discussing)
                 )
                 or (
@@ -747,12 +767,16 @@ class ContextAssembler:
                     and run.deadline_at is not None
                     and utc(run.deadline_at) <= current_time
                 )
-                or turn.intent_snapshot.get("master_run_basis") != master_run_basis(run)
+                or film_basis(turn, "master_run_basis") != master_run_basis(run)
             )
         ):
             raise AgentHalt("context_stale")
-        if lease.runtime is not None and (revising or "pending_film_basis" in turn.intent_snapshot):
-            if run is None or "pending_film_basis" not in turn.intent_snapshot:
+        if lease.runtime is not None and (
+            revising
+            or natural and turn.master_run_id is not None
+            or not natural and "pending_film_basis" in turn.intent_snapshot
+        ):
+            if run is None or film_basis(turn, "pending_film_basis") is None:
                 raise AgentHalt("context_stale")
             if revising and not isinstance(turn.intent_snapshot.get("film_revision_bases"), list):
                 raise AgentHalt("context_stale")

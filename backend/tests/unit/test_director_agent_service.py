@@ -4084,7 +4084,7 @@ async def test_empty_project_story_cast_confirms_then_delivers_two_speakers_and_
     )
     outcome = await submit(world, thread.id, AgentRequest(
         content="从空项目创作灯会故事，安排两位虚构人物分别说话，穿插无角色旁白。",
-        request_key="empty-story-cast", intent="create_goal",
+        request_key="empty-story-cast", intent="director",
     ), model=model)
     async def counts() -> tuple[int, ...]:
         async with world.factory() as session:
@@ -4097,7 +4097,7 @@ async def test_empty_project_story_cast_confirms_then_delivers_two_speakers_and_
 
     assert await counts() == (0, 0, 0, 0, 0, 0, 0)
     if not typed_project:
-        assert not outcome.proposal_ids
+        assert not outcome.proposal_ids and outcome.master_run_id is None
         async with world.factory() as session:
             assert not await session.scalar(select(DirectorProposal.id).where(
                 DirectorProposal.project_id == project_id,
@@ -4160,9 +4160,9 @@ async def test_empty_project_story_cast_confirms_then_delivers_two_speakers_and_
         assert await session.scalar(select(func.count(EventLog.id)).where(
             EventLog.project_id == project_id, EventLog.event_type == STORY_CAST_EVENT,
         )) == 1
-        revision = (await MasterRunService(
-            session, actor=actor, project=project,
-        ).get(outcome.master_run_id)).revision
+        planner = MasterRunService(session, actor=actor, project=project)
+        run = await planner.get(outcome.master_run_id)
+        assert run.current_plan_id is None
         spec = await seed_local_narrator(session, project, actor)
         assert spec.binding_id is not None
         await select_access_scope(
@@ -4210,8 +4210,7 @@ async def test_empty_project_story_cast_confirms_then_delivers_two_speakers_and_
     monkeypatch.setattr(MasterRunService, "propose_complete_film", diagnose)
     accepted = await submit(world, thread.id, AgentRequest(
         content="现在根据已确认人物和故事，做出两句对白和一段独立旁白的完整制作方案。",
-        request_key="film-after-cast", intent="revise_goal", master_run_id=outcome.master_run_id,
-        expected_run_revision=revision,
+        request_key="film-after-cast", intent="director",
     ), model=FilmAfterCast())
     async with world.factory() as session:
         traces = list(await session.scalars(select(DirectorToolCall).where(
@@ -4222,7 +4221,7 @@ async def test_empty_project_story_cast_confirms_then_delivers_two_speakers_and_
             [(tool.tool_name, tool.status, tool.result.get("error")) for tool in traces],
         )
         approved = await session.get(DirectorMasterRunPlan, accepted.plan_id)
-        assert approved is not None
+        assert approved is not None and approved.master_run_id == outcome.master_run_id
         generations = approved.plan_data["complete_film"]["episodes"][0]["generations"]
         assert [slot["execution"]["mode_id"] for slot in generations] == [
             "speech", "narration", "speech",
@@ -4638,3 +4637,222 @@ async def test_memory_capacity_and_ambiguous_target_do_not_displace_rules(agent_
     [entry] = page["memory"].items
     assert entry.scope_type == "episode" and not entry.personal_skill_eligible
     assert entry.quotes == [content]
+
+@pytest.mark.parametrize("revise_active", [False, True], ids=["pending", "active"])
+async def test_ordinary_director_builds_and_revises_a_pending_film_from_the_same_chat(
+    agent_world: AgentWorld, monkeypatch: pytest.MonkeyPatch, revise_active: bool,
+) -> None:
+    """Real Turn/plan/source/decision persistence; only the text model is scripted."""
+    from hashlib import sha256
+
+    from app.assets.models import ScriptDocument
+    from app.director.agent_contracts import fingerprint
+    from app.director.business_flow_models import DirectorBusinessFlowInstance
+    from app.director.master_run_models import (
+        DirectorMasterRun,
+        DirectorMasterRunControlReceipt,
+        DirectorMasterRunPlan,
+    )
+    from app.director.proposal_service import PartialApplyInput, ProposalDecision, ProposalService
+    from app.production.film_port import FilmProduction
+    from app.storage import minio_store
+    from tests.fixtures.film_narration import STORY, film_proposal, seed_narration_still
+
+    world = agent_world
+    store = minio_store.InMemoryObjectStore()
+    monkeypatch.setattr(minio_store, "_MEMORY_SINGLETON", store)
+    world.service = DirectorAgentService(
+        world.factory, actor_id=world.service.actor_id, workspace_id=world.service.workspace_id,
+        project_id=world.service.project_id, film_production_factory=FilmProduction,
+    )
+    async with world.factory() as session:
+        project = await session.get(Project, world.service.project_id)
+        actor = await session.get(User, world.service.actor_id)
+        assert project and actor
+        project.work_type, project.planned_episode_count = "single_comic", 1
+        asset = await seed_narration_still(session, project, actor, store)
+        session.add(ScriptDocument(
+            project_id=project.id, imported_by=actor.id, filename="lantern.md", raw_text=STORY,
+            content_hash=sha256(STORY.encode()).hexdigest(),
+        ))
+        await session.commit()
+
+    thread = await world.service.open_thread(AgentThreadCreate())
+
+    def ordinary(content: str, key: str) -> AgentRequest:
+        return AgentRequest(content=content, request_key=key, intent="director")
+
+    async def counts(*tables):
+        async with world.factory() as session:
+            return tuple([
+                int(await session.scalar(select(func.count()).select_from(table)) or 0)
+                for table in tables
+            ])
+
+    ask = ScriptedModel(AgentModelResponse(text="可以先讨论字幕和节奏。"))
+    discussion = await submit(
+        world, thread.id, ordinary("你有什么建议？", "natural-chat"), model=ask,
+    )
+    assert discussion.status == "completed" and discussion.master_run_id is None
+    assert not discussion.proposal_ids
+    assert await counts(DirectorMasterRun, DirectorMasterRunPlan) == (0, 0)
+
+    args = film_proposal(asset)
+    proposal_response = AgentModelResponse(tool_calls=[AgentToolCall(
+        call_id="film-draft", name="project_delivery_plan_propose", arguments=args,
+    )])
+    old = await submit(
+        world, thread.id,
+        AgentRequest(content="用现有静图做短片", request_key="old-composer"),
+        model=ScriptedModel(proposal_response, AgentModelResponse(text="没有可用的提案入口。")),
+    )
+    assert not old.proposal_ids and old.plan_id is None
+    async with world.factory() as session:
+        audit = await session.scalar(select(DirectorToolCall).where(
+            DirectorToolCall.turn_id == old.turn_id,
+        ))
+        assert audit and audit.result["error"]["code"] == "ToolNotFound"
+    assert await counts(DirectorMasterRun, DirectorMasterRunPlan) == (0, 0)
+
+    missing_asset = {**asset, "asset_version_reference_id": str(uuid4())}
+    invalid = await submit(
+        world, thread.id, ordinary("先用没有资格的图", "natural-invalid-draft"),
+        model=ScriptedModel(
+            AgentModelResponse(tool_calls=[AgentToolCall(
+                call_id="invalid-film", name="project_delivery_plan_propose",
+                arguments=film_proposal(missing_asset),
+            )]),
+            AgentModelResponse(text="没有符合要求的图。"),
+        ),
+    )
+    assert invalid.plan_id is None and invalid.master_run_id is None
+    assert await counts(DirectorMasterRun, DirectorMasterRunPlan) == (0, 0)
+
+    initial_model = ScriptedModel(proposal_response)
+    initial_request = ordinary("用静图做短片，我看一下完整方案。", "natural-draft")
+    queued = await accept_turn(world, thread.id, initial_request, model=initial_model)
+    assert queued.master_run_id is None
+    assert await counts(DirectorMasterRun, DirectorMasterRunPlan) == (0, 0)
+    first = await execute(world, queued, model=initial_model)
+    assert first.status == "completed" and first.master_run_id and first.plan_id, first
+    assert first.proposal_ids and first.proposal_item_ids
+    assert await counts(DirectorMasterRun, DirectorMasterRunPlan) == (1, 1)
+    assert await counts(DirectorBusinessFlowInstance, NodeRun, ProviderOperation) == (0, 0, 0)
+    replayed = await execute(world, queued, model=initial_model)
+    assert replayed.plan_id == first.plan_id and len(initial_model.calls) == 1
+    replay_acceptance, accepted_again = await world.service.accept(thread.id, initial_request)
+    receipt = await world.service.read_request(thread.id, initial_request.request_key)
+    assert not accepted_again and replay_acceptance == queued == receipt.acceptance
+    assert receipt.turn.master_run_id == first.master_run_id
+    assert receipt.turn.plan_id == first.plan_id
+
+    if revise_active:
+        async with world.factory() as session:
+            from app.access.guard import select_access_scope
+
+            project = await session.get(Project, world.service.project_id)
+            actor = await session.get(User, world.service.actor_id)
+            assert project and actor
+            await select_access_scope(
+                session, user_id=actor.id, workspace_id=project.workspace_id, project_id=project.id,
+            )
+            service = ProposalService(session, actor=actor, film_production=FilmProduction(session))
+            applied = await service.partial_apply(
+                project=project, proposal_id=first.proposal_ids[0],
+                apply_input=PartialApplyInput(decisions=[ProposalDecision(
+                    item_id=first.proposal_item_ids[0], decision="accepted",
+                )]),
+            )
+            assert applied.accepted and not applied.failed
+            await session.commit()
+    before_flows = await counts(DirectorBusinessFlowInstance, NodeRun, ProviderOperation)
+    async with world.factory() as session:
+        run = await session.get(DirectorMasterRun, first.master_run_id)
+        assert run and run.current_plan_id == (first.plan_id if revise_active else None)
+        before = (run.status, run.desired_state, run.revision, run.control_epoch)
+
+    current_discussion = await submit(
+        world, thread.id, ordinary("现在到哪一步了？", "natural-current-status"),
+        model=ScriptedModel(AgentModelResponse(text="先核对目前的目标。")),
+    )
+    assert current_discussion.status == "completed" and current_discussion.master_run_id is None
+    assert await counts(DirectorMasterRunControlReceipt) == (0,)
+
+    class ReviseModel(ScriptedModel):
+        def __init__(self, *, bad: bool = False) -> None:
+            super().__init__()
+            self.bad = bad
+
+        async def generate(self, **kwargs):
+            self.calls.append(kwargs)
+            messages = kwargs["messages"]
+            results = {
+                m.tool_call_id: json.loads(m.content) for m in messages if m.role == "tool"
+            }
+            if "revise-film" in results:
+                assert self.bad and not results["revise-film"]["ok"]
+                return AgentModelResponse(text="没有改变原方案。")
+            if "read-film" not in results:
+                facts = [
+                    json.loads(m.content).get("recorded_facts", {})
+                    for m in messages if m.role == "system" and m.content.startswith("{")
+                ]
+                base = next(base for part in facts for base in part.get("film_revision_bases", []))
+                assert base["plan_id"] == str(first.plan_id)
+                return AgentModelResponse(tool_calls=[AgentToolCall(
+                    call_id="read-film", name="project_film_plan_section_get",
+                    arguments={
+                        "base": base, "section": "clips", "episode_number": 1, "clip_ordinal": 0,
+                    },
+                )])
+            page = results["read-film"]["data"]
+            [row] = page["items"]
+            clip = json.loads(row["fragment"])
+            return AgentModelResponse(tool_calls=[AgentToolCall(
+                call_id="revise-film", name="project_delivery_plan_propose", arguments={
+                    "revision": {"base": page["base"], "changes": [{
+                        "kind": "replace_clip", "episode_number": 1, "clip_ordinal": 0,
+                        "expected_hash": ("b" * 64 if self.bad else row["item_hash"]),
+                        "clip": {**clip, "subtitle": "灯影映在水中。"},
+                    }]},
+                },
+            )])
+
+    refused = await submit(
+        world, thread.id, ordinary("试着改错的版本", "natural-refused-revision"),
+        model=ReviseModel(bad=True),
+    )
+    assert refused.plan_id is None and refused.master_run_id is None
+    async with world.factory() as session:
+        same = await session.get(DirectorMasterRun, first.master_run_id)
+        assert same is not None
+        assert (same.status, same.desired_state, same.revision, same.control_epoch) == before
+    assert await counts(DirectorMasterRunControlReceipt) == (0,)
+
+    revised = await submit(
+        world, thread.id, ordinary("只把字幕改为灯影映在水中。", "natural-revise"),
+        model=ReviseModel(),
+    )
+    assert revised.status == "completed" and revised.master_run_id == first.master_run_id, revised
+    assert revised.plan_id and revised.plan_id != first.plan_id
+    async with world.factory() as session:
+        run = await session.get(DirectorMasterRun, first.master_run_id)
+        original = await session.get(DirectorMasterRunPlan, first.plan_id)
+        changed = await session.get(DirectorMasterRunPlan, revised.plan_id)
+        turn = await session.get(DirectorTurn, revised.turn_id)
+        assert run and original and changed and turn
+        assert turn.context_hash == fingerprint(turn.intent_snapshot)
+        assert run.current_plan_id == (first.plan_id if revise_active else None)
+        assert run.status == ("paused" if revise_active else "planning")
+        assert run.control_epoch == before[3] + int(revise_active)
+        current_item = await session.get(DirectorProposalItem, changed.decision_ref)
+        original_item = await session.get(DirectorProposalItem, original.decision_ref)
+        assert current_item and current_item.status == "pending"
+        assert original_item and original_item.status == ("accepted" if revise_active else "stale")
+        [old_clip] = original.plan_data["complete_film"]["episodes"][0]["clips"]
+        assert changed.plan_data["complete_film"]["episodes"][0]["clips"] == [
+            {**old_clip, "subtitle": "灯影映在水中。"}
+        ]
+    assert await counts(DirectorMasterRun) == (1,)
+    assert await counts(DirectorMasterRunControlReceipt) == (int(revise_active),)
+    assert await counts(DirectorBusinessFlowInstance, NodeRun, ProviderOperation) == before_flows

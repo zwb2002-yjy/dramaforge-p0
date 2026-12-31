@@ -289,7 +289,9 @@ class AgentModelCalls:
                 turn.intent_snapshot.get("purpose") == "discussion"
                 or (
                     turn.master_run_id is None
-                    and turn.intent_snapshot.get("intent") in {"conversation", "supplement"}
+                    and turn.intent_snapshot.get("intent") in {
+                        "conversation", "supplement", "director",
+                    }
                 )
             )
             input_limit = frozen_input_limit(turn.intent_snapshot)
@@ -299,7 +301,7 @@ class AgentModelCalls:
             if (
                 lease.runtime is not None
                 and turn.master_run_id is not None
-                and turn.intent_snapshot.get("intent") != "revise_goal"
+                and turn.intent_snapshot.get("intent") not in {"revise_goal", "director"}
                 and turn.intent_snapshot.get("purpose") != "discussion"
             ):
                 from app.director.goal_limits import require_agent_goal_capacity

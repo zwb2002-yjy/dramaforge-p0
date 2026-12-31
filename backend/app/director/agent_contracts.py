@@ -119,9 +119,9 @@ class AgentRequest(BaseModel):
 
     content: str = Field(min_length=1, max_length=16000)
     request_key: str = Field(min_length=1, max_length=160)
-    intent: Literal["conversation", "create_goal", "continue_goal", "supplement", "revise_goal"] = (
-        "conversation"
-    )
+    intent: Literal[
+        "conversation", "create_goal", "continue_goal", "supplement", "revise_goal", "director",
+    ] = "conversation"
     master_run_id: UUID | None = None
     delivered_film_base: DeliveredFilmBase | None = None
     predecessor_turn_id: UUID | None = None
@@ -253,14 +253,19 @@ class AgentRequest(BaseModel):
         if self.knowledge_ref and (self.intent != "conversation" or self.media_parts):
             raise ValueError("Knowledge discussion requires a standalone conversation input")
         if self.research_ref and (
-            self.intent not in {"conversation", "create_goal"} or self.media_parts
+            self.intent not in {"conversation", "create_goal", "director"} or self.media_parts
         ):
             raise ValueError("Research requires a conversation or an explicit new story goal")
         if self.has_original_excerpts and (
             self.intent != "conversation" or self.memory_scope is not None or self.skill_ids
         ):
             raise ValueError("Exact research excerpts require a standalone research discussion")
-        if (self.intent in {"continue_goal", "revise_goal"}) != (self.master_run_id is not None):
+        if self.intent == "director":
+            if self.media_parts or self.frame_review:
+                raise ValueError("Natural film planning requires a project text message")
+            if (self.master_run_id is None) != (self.expected_run_revision is None):
+                raise ValueError("A selected production goal requires its exact version")
+        elif (self.intent in {"continue_goal", "revise_goal"}) != (self.master_run_id is not None):
             raise ValueError("Existing goals must be bound explicitly")
         if self.delivered_film_base is not None and self.intent != "create_goal":
             raise ValueError("An existing delivery requires a new goal")
@@ -270,7 +275,7 @@ class AgentRequest(BaseModel):
             raise ValueError("Goal revision requires an expected run revision")
         if (
             self.expected_run_revision is not None
-            and self.intent != "revise_goal"
+            and self.intent not in {"revise_goal", "director"}
             and self.purpose != "discussion"
         ):
             raise ValueError("Only explicit revision or discussion may name a goal version")

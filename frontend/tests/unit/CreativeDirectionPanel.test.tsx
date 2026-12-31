@@ -599,7 +599,7 @@ describe("CreativeDirectionPanel", () => {
       expect(messages).toHaveLength(1);
       expect(messages[0]).toMatchObject({
         content: "保留古桥的完整历史依据",
-        intent: "conversation",
+        intent: "director",
       });
       expect(writes).toEqual([
         `/api/v1/projects/${PROJECT}/director/threads`,
@@ -827,7 +827,7 @@ describe("CreativeDirectionPanel", () => {
       expect(writes).toHaveLength(3);
       expect(writes[0]).toMatchObject({
         target: "new-turn",
-        body: { content: "先制定灯会故事", intent: "conversation" },
+        body: { content: "先制定灯会故事", intent: "director" },
       });
       expect(writes[1]).toMatchObject({
         target: "turn-1",
@@ -1035,7 +1035,7 @@ describe("CreativeDirectionPanel", () => {
         if (url.pathname.endsWith("/messages")) {
           expect(JSON.parse(String(init?.body))).toMatchObject({
             content: "请解释画面",
-            intent: "conversation",
+            intent: "director",
           });
           await new Promise<void>((r) => {
             finish = r;

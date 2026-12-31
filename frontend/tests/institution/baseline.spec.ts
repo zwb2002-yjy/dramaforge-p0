@@ -234,7 +234,7 @@ test("空项目配置导演模型后保留一句创意，显式重发一次并�
   expect(new URL(submitted.url()).pathname).toBe(`${threadPath}/messages`);
   expect(submitted.request().postDataJSON()).toMatchObject({
     content: idea,
-    intent: "conversation",
+    intent: "director",
     request_key: accepted.request_key,
   });
   expect(accepted).toMatchObject({ status: "queued", master_run_id: null });

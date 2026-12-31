@@ -111,6 +111,7 @@ from app.director.master_run_state import (
     lock_master_run,
     state_conflict,
 )
+from app.director.natural_goal import under_natural_draft_binding
 from app.director.plan_retirement import (
     is_retired_film_plan,
     retired_film_plan,
@@ -211,7 +212,10 @@ class MasterRunFilmCandidate:
         initial = await self._initial_plan_turn(run, turn)
         current_revision = current.revision if current else None
         revision_turn = (
-            turn.intent_snapshot.get("intent") == "revise_goal"
+            (
+                turn.intent_snapshot.get("intent") == "revise_goal"
+                or under_natural_draft_binding(turn)
+            )
             and can_revise_film_plan(run)
             and (current is None or turn.plan_revision == current_revision)
         )

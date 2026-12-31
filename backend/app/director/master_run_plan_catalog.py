@@ -98,6 +98,7 @@ from app.director.master_run_state import (
     lock_master_run,
     state_conflict,
 )
+from app.director.natural_goal import film_basis, is_natural_turn, target_run_id
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.turn_models import DirectorTurn
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
@@ -172,7 +173,7 @@ def pending_film_basis_matches(
         plan_hash(candidate.schema_version, candidate.plan_data) != candidate.plan_hash
     ):
         return False
-    expected = turn.intent_snapshot.get("pending_film_basis")
+    expected = film_basis(turn, "pending_film_basis")
     if expected == pending_film_basis(run, candidate):
         return True
     # A later step of this same Turn may observe the candidate it wrote.
@@ -463,17 +464,20 @@ class MasterRunPlanCatalog:
             return state_conflict("MASTER_RUN_PLAN_STALE", "修订所依据的方案已变化，请重新读取。")
 
         frozen = turn.intent_snapshot.get("film_revision_bases")
+        natural = is_natural_turn(turn)
+        run_id = target_run_id(turn) if natural else turn.master_run_id
         if (
-            turn.master_run_id is None or turn.scope_type != "project"
+            run_id is None or turn.scope_type != "project"
             or turn.scope_entity_id != self._project.id
-            or turn.intent_snapshot.get("intent") not in {"revise_goal", "create_goal"}
+            or (natural and turn.master_run_id not in (None, run_id))
+            or turn.intent_snapshot.get("intent") not in {"revise_goal", "create_goal", "director"}
             or not isinstance(frozen, list) or base.model_dump(mode="json") not in frozen
         ):
             raise stale()
         run = (
             await lock_master_run(
-                self._session, project_id=self._project.id, run_id=turn.master_run_id,
-            ) if lock else await get_master_run(self._session, self._project.id, turn.master_run_id)
+                self._session, project_id=self._project.id, run_id=run_id,
+            ) if lock else await get_master_run(self._session, self._project.id, run_id)
         )
         if (
             turn.project_id != run.project_id or turn.actor_id != run.actor_id
@@ -483,7 +487,7 @@ class MasterRunPlanCatalog:
         ):
             raise stale()
         pending = await latest_pending_film_plan(self._session, run)
-        if turn.intent_snapshot.get("pending_film_basis") != pending_film_basis(run, pending):
+        if film_basis(turn, "pending_film_basis") != pending_film_basis(run, pending):
             raise stale()
         if base.kind == "delivered":
             delivered = await self.delivered_origin(run)
@@ -495,15 +499,28 @@ class MasterRunPlanCatalog:
             if film_revision_ref(original, plan, "delivered") != base:
                 raise stale()
             return plan
-        if (
+        if natural:
+            # An ordinary message can inspect an active plan. Only acceptance of an
+            # actual draft uses the existing pause control, within its savepoint.
+            if run.archived_at is not None or not (
+                can_revise_film_plan(run) or (
+                    run.current_plan_id is not None and run.desired_state == "run"
+                    and run.status in {"waiting", "running"}
+                )
+            ):
+                raise stale()
+        elif (
             turn.intent_snapshot.get("intent") != "revise_goal"
             or not can_revise_film_plan(run) or run.revision != base.run_revision
         ):
             raise stale()
         current_plan = pending if base.kind == "pending" else await self.current_plan(run)
+        # The immutable base was selected before a possible pause advanced only
+        # the run revision. The separate live basis check above still fences it.
+        expected = base.model_copy(update={"run_revision": run.revision}) if natural else base
         if (
             current_plan is None or current_plan.schema_version != COMPLETE_FILM_SCHEMA
-            or film_revision_ref(run, current_plan, base.kind) != base
+            or film_revision_ref(run, current_plan, base.kind) != expected
             or plan_hash(current_plan.schema_version, current_plan.plan_data)
             != current_plan.plan_hash
             or (base.kind == "accepted" and not await self.plan_confirmed(current_plan, lock=lock))

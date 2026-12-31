@@ -475,7 +475,7 @@ async function installFilmConversation(
         const receivedRun = message.delivered_film_base ? state.successor!.run : run;
         const receivedPlan = message.delivered_film_base ? state.successor!.plan : state.plan;
         const changesPlan = message.intent === "create_goal" || message.intent === "revise_goal";
-        const belongsToGoal = message.intent !== "conversation";
+        const belongsToGoal = !["conversation", "director"].includes(message.intent);
         const acceptance: Schema["AgentAcceptance"] = {
           thread_id: thread.id,
           turn_id: turnId,
@@ -904,9 +904,9 @@ test("宣传片从一句要求到播放和下载，查看原因、恢复、审�
   await panel.getByTestId("director-agent-send").click();
   await expect(draft).toHaveValue("");
   expect(state.messages.at(-1)).toMatchObject({
-    intent: "continue_goal",
-    purpose: "discussion",
+    intent: "director",
     master_run_id: state.run.id,
+    expected_run_revision: state.run.revision,
   });
   expect(recoveries).toBe(0);
   await conversation.getByRole("button", { name: "重新下载原素材" }).click();
@@ -1155,9 +1155,9 @@ for (const continueAfterApply of [false, true]) {
     await expect(draft).toHaveValue("");
     expect(state.messages[0]).toMatchObject({
       content: "核对第二集字幕的文化用语",
-      intent: "continue_goal",
+      intent: "director",
       master_run_id: state.run.id,
-      purpose: "discussion",
+      expected_run_revision: state.run.revision,
     });
     await expect(goals.getByText("已暂停", { exact: true })).toBeVisible();
 
@@ -1226,7 +1226,7 @@ for (const continueAfterApply of [false, true]) {
     await expect(cancel).toBeHidden();
     expect(state.writes).toEqual([
       "pause",
-      "continue_goal",
+      "director",
       "revise_goal",
       "revise_goal",
       "accepted",
@@ -1246,7 +1246,7 @@ for (const continueAfterApply of [false, true]) {
     await draft.fill("另讨论展览导语");
     await panel.getByTestId("director-agent-send").click();
     await expect.poll(() => state.messages.length).toBe(4);
-    expect(state.messages[3]).toMatchObject({ intent: "conversation", content: "另讨论展览导语" });
+    expect(state.messages[3]).toMatchObject({ intent: "director", content: "另讨论展览导语" });
     expect(state.messages[3]).not.toHaveProperty("master_run_id");
     expect(state.productionWrites).toEqual([]);
   });

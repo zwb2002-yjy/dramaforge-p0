@@ -1226,9 +1226,13 @@ cancel对远端任务的核对；这些不得据本节设计宣称完成。
 
 `POST /projects/{p}/director/threads/{t}/messages` 使用 `AgentRequest`。`content` 长度为 1 至 16000，`request_key` 长度为 1 至 160。
 `expected_versions` 最多 100 项，`skill_ids` 最多 20 项且须为当前可用子集，`limits` 可收紧服务上限。
-`intent` 默认为 `conversation`，支持 `create_goal`、`continue_goal`、`supplement` 和 `revise_goal`。
+`intent` 默认为 `conversation`，支持 `create_goal`、`continue_goal`、`supplement`、`revise_goal` 和 `director`。
 `continue_goal` 与 `revise_goal` 需绑定同项目、同线程的 `master_run_id`。`revise_goal` 还需当前 `expected_run_revision`，替换已生效计划前须暂停目标。
 `continue_goal` 可带 `purpose=discussion` 继续讨论暂停目标。`supplement` 需原 `predecessor_turn_id`。普通对话不创建 Run。
+`director` 用于项目主对话的普通文本发送，可选带同项目、同线程的 `master_run_id` 与 `expected_run_revision` 作为讨论对象。
+没有选定对象时仅冻结明确唯一的现有制作方案。普通问题、讨论和进度查询不建立或暂停 Run；
+只有在校验通过的结构化提案与其回执写入时，才原子地建立新目标或提交同目标的待确认修订。
+运行中改稿复用既有暂停回执；若提案失败，暂停也回滚。方案确认、来源与外发权限保持原有硬门。
 （intent 与 create_goal 已实施。项目工作台已支持 ui_context 的 shot、scene、asset、artifact 引用、同项目分集校验以及历史消息的 context 回读；工作台已接入项目私有 Artifact 的图片及 MP4 抽帧；文件修订的视觉片段与项目固定引用的公共画面已接入。）
 `ui_context={episode_id?:UUID,selected_refs:ContextRef[]}`，最多20；ContextRef判别类型为
 `file_revision|source_fragment|research_revision|knowledge_reference|asset|asset_version|public_asset_link|scene|shot|artifact|proposal`，每项仅`kind,id`，

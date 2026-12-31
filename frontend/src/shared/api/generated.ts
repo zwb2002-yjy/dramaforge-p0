@@ -4476,7 +4476,7 @@ export interface components {
              * @default conversation
              * @enum {string}
              */
-            intent: "conversation" | "create_goal" | "continue_goal" | "supplement" | "revise_goal";
+            intent: "conversation" | "create_goal" | "continue_goal" | "supplement" | "revise_goal" | "director";
             /** Master Run Id */
             master_run_id?: string | null;
             delivered_film_base?: components["schemas"]["DeliveredFilmBase"] | null;

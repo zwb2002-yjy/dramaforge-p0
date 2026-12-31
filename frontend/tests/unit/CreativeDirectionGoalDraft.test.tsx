@@ -159,10 +159,10 @@ it("restores the exact goal discussion and draft on remount, never submitting un
   expect(writes[0]).toMatchObject({
     body: {
       content: DRAFT,
-      intent: "continue_goal",
-      purpose: "discussion",
+      intent: "director",
       resume_policy: "manual",
       master_run_id: GOAL,
+      expected_run_revision: 4,
     },
   });
 });
@@ -202,7 +202,7 @@ it.each(["cancelled", "failed", "succeeded", "missing", "foreign-project", "fore
     expect(screen.queryByRole("button", { name: "退出目标讨论" })).not.toBeInTheDocument();
     fireEvent.click(send());
     await waitFor(() => expect(writes).toHaveLength(1));
-    expect(writes[0].body).toMatchObject({ intent: "conversation", content: DRAFT });
+    expect(writes[0].body).toMatchObject({ intent: "director", content: DRAFT });
     expect(writes[0].body).not.toHaveProperty("master_run_id");
   },
 );

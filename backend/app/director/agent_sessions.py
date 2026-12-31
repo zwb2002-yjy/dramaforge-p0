@@ -114,7 +114,11 @@ class AgentSessions:
             thread_id=turn.thread_id,
             turn_id=turn.id,
             user_message_id=message.id,
-            master_run_id=turn.master_run_id,
+            # Ordinary dialogue can bind a draft later; replay the admission,
+            # not the current Turn binding returned alongside this receipt.
+            master_run_id=(
+                None if turn.intent_snapshot.get("intent") == "director" else turn.master_run_id
+            ),
             predecessor_turn_id=UUID(predecessor) if isinstance(predecessor, str) else None,
             queued_reason=queued_reason if isinstance(queued_reason, str) else None,
             retry_of_turn_id=UUID(retry_of) if isinstance(retry_of, str) else None,

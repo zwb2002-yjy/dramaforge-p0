@@ -23,6 +23,7 @@ from app.director.dialogue_casting import (
     plan_speaker_change,
 )
 from app.director.film_revision import FilmRevisionInput
+from app.director.natural_goal import under_natural_draft_binding
 from app.director.proposal_creation import ProposalItemDraft, create_proposal
 from app.director.saved_film_plan import SavedFilmPlanInput
 from app.director.story_cast_setup import NewStoryRole, StoryCastProposalInput
@@ -182,7 +183,11 @@ async def create_agent_story_cast_proposal(
         context.scope_type != "project" or context.scope_entity_id != context.project_id
         or turn.id != context.turn_id or turn.thread_id != context.thread_id
         or turn.actor_id != context.actor_id or turn.project_id != context.project_id
-        or turn.master_run_id is None or turn.intent_snapshot.get("intent") != "create_goal"
+        or turn.master_run_id is None
+        or (
+            turn.intent_snapshot.get("intent") != "create_goal"
+            and not under_natural_draft_binding(turn)
+        )
     ):
         raise ValidationAppError("人物和故事须由当前项目的普通导演目标提出。")
     payload = StoryCastProposalInput.model_validate(arguments)

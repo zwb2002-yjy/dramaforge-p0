@@ -27,7 +27,8 @@ def prepare_tool_context(
         "scope_type": thread.scope_type,
         "scope_entity_id": thread.scope_entity_id,
         "expected_versions": request.expected_versions,
-        "goal_planning": request.intent in {"create_goal", "revise_goal"},
+        "goal_planning": request.intent in {"create_goal", "revise_goal", "director"},
+        "natural_goal": request.intent == "director",
         "goal_revision": request.intent == "revise_goal" or request.delivered_film_base is not None,
         "typed_result_limits": True,
         "dialogue_casting": not discussion and thread.scope_type in {"project", "scene", "shot"}
@@ -51,6 +52,7 @@ def restore_tool_context(sessions: AgentSessions, turn: DirectorTurn) -> ToolCon
         "expected_versions": dict(turn.input_versions),
         "goal_planning": frozen_scope.get("goal_planning") is True,
         "goal_revision": frozen_scope.get("goal_revision") is True,
+        "natural_goal": frozen_scope.get("natural_goal") is True,
         "typed_result_limits": frozen_scope.get("typed_result_limits") is True,
         "dialogue_casting": frozen_scope.get("dialogue_casting") is True,
         "deadline": utc(turn.deadline) if turn.deadline is not None else None,

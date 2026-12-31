@@ -51,6 +51,7 @@ from app.director.master_runs import (
     pending_film_basis,
     pending_film_basis_matches,
 )
+from app.director.natural_goal import discover_natural_film_targets
 from app.director.personal_skill import PERSONAL_SKILL_VERSION
 from app.director.read_continuation import READ_CONTINUATION
 from app.director.runtime.control import DirectorRuntimeControlService
@@ -196,6 +197,13 @@ class AgentAdmission:
                     active = await session.scalar(
                         tail_query.where(DirectorTurn.status.in_(("queued", "thinking")))
                     )
+            if request.intent == "director" and (
+                thread.scope_type != "project" or thread.scope_entity_id != project.id
+            ):
+                raise ValidationAppError(
+                    "请在当前项目的导演对话中提出完整制作需求。",
+                    details={"request_accepted": False},
+                )
             predecessor = None
             if request.predecessor_turn_id is not None:
                 predecessor = active or await session.scalar(tail_query)
@@ -316,11 +324,20 @@ class AgentAdmission:
                         grant for grant in current_grants if grant in prior_grants
                     ]
                     snapshot[READ_CONTINUATION] = receipt_hash
+            if request.intent == "director":
+                try:
+                    snapshot.update(await self._natural_film_context(
+                        session, project=project, thread_id=thread.id, request=request,
+                        retry_source=retry_source,
+                    ))
+                except AppError as exc:
+                    exc.details = {**exc.details, "request_accepted": False}
+                    raise
             limits = request.limits.model_dump()
             limits["context_bytes"] = planned_context_bytes(
                 request.limits.context_bytes, frozen_input_limit(snapshot),
                 frozen_tokens_per_byte(snapshot),
-                goal_planning=request.intent in {"create_goal", "revise_goal"},
+                goal_planning=request.intent in {"create_goal", "revise_goal", "director"},
             )
             turn = DirectorTurn(
                 id=turn_id,
@@ -690,6 +707,58 @@ class AgentAdmission:
             )
         return row
 
+    async def _natural_film_context(
+        self, session: AsyncSession, *, project: Project, thread_id: UUID, request: AgentRequest,
+        retry_source: DirectorTurn | None,
+    ) -> dict[str, object]:
+        """Capture a read target; accepting ordinary dialogue never binds or pauses a run."""
+        actor_id = self._sessions.actor_id
+        run_id = request.master_run_id
+        if run_id is None:
+            goals = await discover_natural_film_targets(
+                session, project_id=project.id, workspace_id=project.workspace_id,
+                actor_id=actor_id, thread_id=thread_id,
+            )
+            if len(goals) != 1:
+                found: dict[str, object] = {"natural_goal_ambiguous": len(goals) > 1}
+                if retry_source is not None and (
+                    retry_source.intent_snapshot.get("natural_goal_ambiguous") != (len(goals) > 1)
+                    or "master_run_basis" in retry_source.intent_snapshot
+                ):
+                    raise ConflictError("原对话中的制作目标已变化，请重新发起。")
+                return found
+            run_id = goals[0]
+        planner = await self._film.planner(session, project)
+        run = await planner._locked(run_id)
+        if (
+            run.source_thread_id != thread_id or run.actor_id != actor_id
+            or run.workspace_id != project.workspace_id or run.archived_at is not None
+        ):
+            raise NotFoundError("Director goal scope not found")
+        if (
+            request.expected_run_revision is not None
+            and run.revision != request.expected_run_revision
+        ):
+            raise ConflictError(
+                "目标版本已变化", details={"code": "MASTER_RUN_VERSION_CONFLICT"},
+            )
+        facts: dict[str, object] = {
+            "master_run_basis": master_run_basis(run),
+            "pending_film_basis": pending_film_basis(
+                run, await latest_pending_film_plan(session, run),
+            ),
+            "goal_state": goal_state_fact(run).model_dump(mode="json"),
+            "film_revision_bases": [
+                base.model_dump(mode="json") for base in await planner.film_revision_bases(run)
+            ],
+        }
+        if retry_source is not None and any(
+            retry_source.intent_snapshot.get(key) != facts[key]
+            for key in ("master_run_basis", "pending_film_basis", "film_revision_bases")
+        ):
+            raise ConflictError("原对话所依据的制作方案已变化，请重新发起。")
+        return facts
+
     async def _revision_target(
         self,
         session: AsyncSession,
@@ -732,6 +801,8 @@ class AgentAdmission:
         discussion: bool = False,
         revision_target: tuple[DirectorMasterRun, DirectorMasterRunPlan | None] | None = None,
     ) -> DirectorMasterRun | None:
+        if request.intent == "director":
+            return None
         inherited = (
             predecessor.master_run_id if request.intent == "supplement" and predecessor else None
         )

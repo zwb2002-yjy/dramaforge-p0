@@ -186,6 +186,7 @@ class ToolContext(_Strict):
     deadline: AwareDatetime | None = None
     goal_planning: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     goal_revision: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+    natural_goal: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     typed_result_limits: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     external_materials: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     dialogue_casting: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
@@ -773,6 +774,11 @@ class ToolRegistry:
                 *(item for item in self._definitions if item.name == "shot_get"),
                 _SPEAKER_PROPOSAL,
             )
+        if context is not None and context.natural_goal:
+            return (
+                *self._definitions, _EPISODE_BY_NUMBER, _FILM_MATERIALS,
+                _FILM_PLAN_SECTION, _DELIVERY_PLAN, _STORY_CAST,
+            )
         if context is not None and context.goal_planning:
             revision = (_FILM_PLAN_SECTION, _EPISODE_GET) if context.goal_revision else ()
             batch = () if context.goal_revision else (_SHOT_BATCH, _STORY_CAST)
@@ -1129,6 +1135,7 @@ class ToolExecutor:
                         "turn_id",
                         "goal_planning",
                         "goal_revision",
+                        "natural_goal",
                         "typed_result_limits",
                         "external_materials",
                         "thread_id",

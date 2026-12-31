@@ -26,7 +26,7 @@ from app.contracts.production_facts import (
     ExecutionDiagnosticsRead,
 )
 from app.director.agent_audit import AgentToolAudit, result_fingerprint
-from app.director.agent_facts import GoalExecutionRead
+from app.director.agent_facts import GoalExecutionRead, master_run_basis
 from app.director.agent_harness import (
     AgentHalt,
     AgentLimits,
@@ -69,6 +69,7 @@ from app.director.film_plan_bridge import FilmPlanBridge
 from app.director.film_revision import (
     FilmPlanSectionInput,
     FilmPlanSectionRead,
+    FilmRevisionBase,
     read_film_plan_section,
 )
 from app.director.invocation_models import DirectorInvocation
@@ -82,6 +83,14 @@ from app.director.library_tools import (
     SearchWindow,
     read_library,
 )
+from app.director.master_run_state import state_conflict
+from app.director.master_runs import (
+    MasterRunService,
+    is_unconfirmed_film_planning,
+    latest_pending_film_plan,
+    pending_film_basis,
+)
+from app.director.natural_goal import NATURAL_BINDING, is_natural_turn, target_run_id
 from app.director.story_cast_setup import STORY_CAST_TOOL
 from app.director.text_admission import director_egress_decision
 from app.director.tool_input_diagnostics import validation_locations
@@ -123,6 +132,58 @@ class ProposalBridge:
             yield session, audit
         if audit.new_denial_risk is not None:
             observe_director_tool_denial(audit.new_denial_risk)
+
+    async def _bind_natural_plan(
+        self, session: AsyncSession, *, turn: DirectorTurn, planner: MasterRunService,
+        revision_base: FilmRevisionBase | None,
+    ) -> None:
+        """Called only inside the proposal savepoint, after typed syntax/source checks."""
+        if turn.master_run_id is not None or NATURAL_BINDING in turn.response_summary:
+            raise ValidationAppError("本轮已有待确认方案，请基于该方案继续对话。")
+        run_id = target_run_id(turn)
+        run = None
+        if revision_base is not None:
+            verified = await planner.revision_film_base(turn, revision_base)
+            run = await planner._locked(verified.master_run_id)
+        elif run_id is not None and not turn.intent_snapshot.get("film_revision_bases"):
+            # A preceding story/cast decision or an explicitly selected unfinished
+            # goal can now propose its first film plan without spawning another run.
+            run = await planner._locked(run_id)
+            pending = await latest_pending_film_plan(session, run)
+            if (
+                not is_unconfirmed_film_planning(run) or pending is not None
+                or run.archived_at is not None or run.actor_id != turn.actor_id
+                or run.source_thread_id != turn.thread_id or run.workspace_id != turn.workspace_id
+                or turn.intent_snapshot.get("master_run_basis") != master_run_basis(run)
+                or turn.intent_snapshot.get("pending_film_basis")
+                != pending_film_basis(run, pending)
+            ):
+                raise state_conflict("MASTER_RUN_PLAN_STALE", "目标已变化，请重新读取方案。")
+        if run is None:
+            message = await self._sessions.user_message(session, turn)
+            run = await planner.create_for_origin_turn(turn_id=turn.id, goal=message.content)
+        else:
+            current = await planner.current_plan(run)
+            if current is not None:
+                await planner.require_revisable_film_plan(current)
+                if run.desired_state != "pause":
+                    # Same control receipt/epoch fence used by explicit revise_goal.
+                    # If creating the pending proposal fails, the pause also rolls back.
+                    await planner.control(
+                        operation="pause", run_id=run.id, expected_revision=run.revision,
+                        reason=f"Director revision draft from turn {turn.id}.",
+                    )
+                turn.plan_revision = current.revision
+        turn.master_run_id = run.id
+        turn.response_summary = {
+            **turn.response_summary,
+            NATURAL_BINDING: {
+                "master_run_basis": master_run_basis(run),
+                "pending_film_basis": pending_film_basis(
+                    run, await latest_pending_film_plan(session, run),
+                ),
+            },
+        }
 
     async def _shot_prompt_read_evidence(
         self, session: AsyncSession, *, turn: DirectorTurn, inputs: ShotPromptProposalInput,
@@ -237,7 +298,7 @@ class ProposalBridge:
             if (
                 lease.runtime is not None
                 and turn.master_run_id is not None
-                and turn.intent_snapshot.get("intent") != "revise_goal"
+                and turn.intent_snapshot.get("intent") not in {"revise_goal", "director"}
                 and turn.intent_snapshot.get("purpose") != "discussion"
             ):
                 from app.director.goal_limits import require_agent_goal_capacity
@@ -322,6 +383,7 @@ class ProposalBridge:
                     create_agent_story_cast_proposal,
                 )
 
+                natural = is_natural_turn(turn)
                 try:
                     proposal: (
                         AgentProposalRead | ShotPromptProposalRead
@@ -338,29 +400,39 @@ class ProposalBridge:
                         await self._sources.check_timing_before_proposal(
                             session, project=project, turn=turn,
                         )
-                        if turn.master_run_id is None:
-                            raise ValidationAppError("当前轮次没有已绑定的成片目标")
                         planner = await self._film.planner(session, project)
-                        run = await planner.get(turn.master_run_id)
-                        current = await planner.current_plan(run)
-                        base = (
-                            await planner.revision_film_base(turn, plan_input.revision.base)
-                            if plan_input.revision is not None else None
-                        )
-                        inherited = {plan.id: plan for plan in (current, base) if plan is not None}
-                        for plan in inherited.values():
-                            sources = merge_source_bases(
-                                sources,
-                                await self._film.plan_sources(
-                                    session, turn=turn, project=project, plan=plan,
-                                ),
-                            )
-                        inherit_cap = (
-                            base is not None
-                            and "max_provider_calls" not in plan_input.model_fields_set
-                        )
-                        max_calls = None if inherit_cap else plan_input.max_provider_calls
                         async with session.begin_nested():
+                            if natural:
+                                await self._bind_natural_plan(
+                                    session, turn=turn, planner=planner,
+                                    revision_base=(
+                                        plan_input.revision.base
+                                        if plan_input.revision is not None else None
+                                    ),
+                                )
+                            if turn.master_run_id is None:
+                                raise ValidationAppError("当前轮次没有已绑定的成片目标")
+                            run = await planner.get(turn.master_run_id)
+                            current = await planner.current_plan(run)
+                            base = (
+                                await planner.revision_film_base(turn, plan_input.revision.base)
+                                if plan_input.revision is not None else None
+                            )
+                            inherited = {
+                                plan.id: plan for plan in (current, base) if plan is not None
+                            }
+                            for prior in inherited.values():
+                                sources = merge_source_bases(
+                                    sources,
+                                    await self._film.plan_sources(
+                                        session, turn=turn, project=project, plan=prior,
+                                    ),
+                                )
+                            inherit_cap = (
+                                base is not None
+                                and "max_provider_calls" not in plan_input.model_fields_set
+                            )
+                            max_calls = None if inherit_cap else plan_input.max_provider_calls
                             film = plan_input.complete_film
                             if plan_input.saved_film is not None:
                                 from app.director.saved_film_plan import compile_saved_film
@@ -403,6 +475,11 @@ class ProposalBridge:
                         )
                     elif call.name == STORY_CAST_TOOL:
                         async with session.begin_nested():
+                            if natural:
+                                planner = await self._film.planner(session, project)
+                                await self._bind_natural_plan(
+                                    session, turn=turn, planner=planner, revision_base=None,
+                                )
                             proposal = await create_agent_story_cast_proposal(
                                 session, turn=turn, context=context, arguments=dict(call.arguments),
                                 call_id=call.call_id, sources=sources,
@@ -435,6 +512,9 @@ class ProposalBridge:
                         observed_versions=proposal.observed_versions,
                     ).model_dump(mode="json")
                 except (ValidationError, ValidationAppError, ConflictError, NotFoundError) as exc:
+                    if natural:
+                        # SQLAlchemy expires any Turn fields modified by the rolled-back draft.
+                        await session.refresh(turn)
                     detail = exc.details.get("code") if isinstance(exc, AppError) else None
                     diagnostics: list[dict[str, object]] = []
                     if detail == "PROPOSAL_TARGET_CHANGED":
