@@ -1,14 +1,16 @@
-"""One Range-capable byte response for private media downloads.
+"""One Range-capable streaming byte response for private media downloads.
 
 Public asset content and per-episode delivery both stream a private object with
 the same semantics: full 200, a single repaired ``bytes=`` range as 206, and 416
-for an unsatisfiable range. Keeping that in one place means the delivery path
-cannot drift from the already-verified public path.
+for an unsatisfiable range. Bytes are read in bounded chunks from object storage
+instead of materializing the file or requested range in process memory. Keeping
+that in one place means delivery paths cannot drift from each other.
 """
 
 from __future__ import annotations
 
 from fastapi import Request, Response
+from fastapi.responses import StreamingResponse
 
 
 def parse_range(header: str, size: int) -> tuple[int, int] | None:
@@ -62,22 +64,21 @@ async def content_response(
                 headers={**headers, "Content-Range": f"bytes */{byte_size}"},
             )
         start, end = parsed
-        data = await store.get_range(object_key=object_key, offset=start, length=end - start + 1)
-        return Response(
-            content=data,
+        length = end - start + 1
+        return StreamingResponse(
+            store.iter_bytes(object_key=object_key, offset=start, length=length),
             status_code=206,
             media_type=mime_type,
             headers={
                 **headers,
                 "Content-Range": f"bytes {start}-{end}/{byte_size}",
-                "Content-Length": str(len(data)),
+                "Content-Length": str(length),
             },
         )
-    data = await store.get_bytes(object_key=object_key)
-    return Response(
-        content=data,
+    return StreamingResponse(
+        store.iter_bytes(object_key=object_key, length=byte_size),
         media_type=mime_type,
-        headers={**headers, "Content-Length": str(len(data))},
+        headers={**headers, "Content-Length": str(byte_size)},
     )
 
 

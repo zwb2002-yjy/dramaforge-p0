@@ -15,6 +15,10 @@ from starlette.requests import Request
 from tests.unit.test_editing_timeline_schema import _clip, _shot
 
 
+async def _streamed_body(response) -> bytes:
+    return b"".join([chunk async for chunk in response.body_iterator])
+
+
 def _request(range_header: str | None = None) -> Request:
     headers = [(b"range", range_header.encode())] if range_header else []
     return Request({"type": "http", "method": "GET", "path": "/", "headers": headers})
@@ -231,9 +235,10 @@ async def test_delivery_download_serves_only_rendered_exports(session: AsyncSess
         user=user,
         session=session,
     )
+    rendered = b"\x00\x00\x00\x18ftypmp42rendered-film"
     assert response.media_type == "video/mp4"
-    assert response.body == b"\x00\x00\x00\x18ftypmp42rendered-film"
-    assert response.headers["content-length"] == str(len(response.body))
+    assert await _streamed_body(response) == rendered
+    assert response.headers["content-length"] == str(len(rendered))
     assert response.headers["cache-control"] == "private, no-store"
     assert response.headers["x-content-type-options"] == "nosniff"
     assert "attachment" in response.headers["content-disposition"]
@@ -247,8 +252,8 @@ async def test_delivery_download_serves_only_rendered_exports(session: AsyncSess
         session=session,
     )
     assert partial.status_code == 206
-    assert partial.body == response.body[:4]
-    assert partial.headers["content-range"] == f"bytes 0-3/{len(response.body)}"
+    assert await _streamed_body(partial) == rendered[:4]
+    assert partial.headers["content-range"] == f"bytes 0-3/{len(rendered)}"
 
     # An unsatisfiable range is 416, never a silent full body.
     unsatisfiable = await download_export_content(
@@ -259,7 +264,7 @@ async def test_delivery_download_serves_only_rendered_exports(session: AsyncSess
         session=session,
     )
     assert unsatisfiable.status_code == 416
-    assert unsatisfiable.headers["content-range"] == f"bytes */{len(response.body)}"
+    assert unsatisfiable.headers["content-range"] == f"bytes */{len(rendered)}"
 
 
 @pytest.mark.asyncio

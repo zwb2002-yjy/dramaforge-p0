@@ -9,12 +9,14 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from app.api.content_streaming import content_response
 from app.config import Settings
 from app.director.runtime.capabilities import DIRECTOR_BLOCKER_CHECKPOINT_NOT_CONFIGURED
 from app.director.runtime.start import DirectorRuntimeStartService
 from app.production.application import batch_production as batch
 from app.shared.errors import ConflictError
-from app.storage.minio_store import MinioObjectStore
+from app.storage.minio_store import InMemoryObjectStore, MinioObjectStore
+from starlette.requests import Request
 
 
 class _Response:
@@ -239,3 +241,41 @@ async def test_batch_authorization_replay_is_safe(
         prepare.assert_not_awaited()
     profile_lock.assert_awaited_once()
     session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_content_response_streams_full_and_range_reads(monkeypatch) -> None:
+    store = InMemoryObjectStore()
+    payload = b"0123456789" * 10_000
+    await store.put_bytes(object_key="media.bin", data=payload, mime_type="video/mp4")
+
+    async def forbidden(**_kwargs):
+        raise AssertionError("content delivery must stream through iter_bytes")
+
+    monkeypatch.setattr(store, "get_bytes", forbidden)
+    monkeypatch.setattr(store, "get_range", forbidden)
+    monkeypatch.setattr(
+        "app.storage.minio_store.get_object_store", lambda settings=None: store
+    )
+
+    def request(range_header: str | None = None) -> Request:
+        headers = [(b"range", range_header.encode())] if range_header else []
+        return Request({"type": "http", "method": "GET", "path": "/", "headers": headers})
+
+    full = await content_response(
+        request(), object_key="media.bin", mime_type="video/mp4", byte_size=len(payload)
+    )
+    assert full.status_code == 200
+    assert full.headers["content-length"] == str(len(payload))
+    assert b"".join([chunk async for chunk in full.body_iterator]) == payload
+
+    partial = await content_response(
+        request("bytes=100-199"),
+        object_key="media.bin",
+        mime_type="video/mp4",
+        byte_size=len(payload),
+    )
+    assert partial.status_code == 206
+    assert partial.headers["content-range"] == f"bytes 100-199/{len(payload)}"
+    assert partial.headers["content-length"] == "100"
+    assert b"".join([chunk async for chunk in partial.body_iterator]) == payload[100:200]

@@ -77,6 +77,13 @@ async def test_public_content_rechecks_before_storage(http_agent, monkeypatch, c
 
     for method in ("get_bytes", "get_size", "get_range"):
         monkeypatch.setattr(store, method, counted(method))
+    original_iter = store.iter_bytes
+
+    def observed_iter(**kwargs):
+        accesses.append("iter_bytes")
+        return original_iter(**kwargs)
+
+    monkeypatch.setattr(store, "iter_bytes", observed_iter)
 
     try:
         async with factory() as db:
@@ -191,7 +198,7 @@ async def test_public_content_rechecks_before_storage(http_agent, monkeypatch, c
             assert (await agent.client.get(url, headers=headers)).content == payload
             partial = await agent.client.get(url, headers={**headers, "Range": "bytes=1-3"})
             assert partial.status_code == 206 and partial.content == payload[1:4]
-        assert accesses == ["get_bytes", "get_range"] * 2
+        assert accesses == ["iter_bytes", "iter_bytes"] * 2
         await denied(paths[0].replace(str(item), str(uuid4())))
         await denied(paths[1].replace(link_id, str(uuid4())))
         if change == "direct_revocation":
