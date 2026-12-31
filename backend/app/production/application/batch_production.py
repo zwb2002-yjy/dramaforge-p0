@@ -303,6 +303,16 @@ async def prepare_batch(
                     )},
                 )
             compiler = await service.preview_compiler_contract(project=project, plan=plan)
+            # Preserve this deployment blocker only when it is the sole compiler error.
+            # Permission, stale versions and unrelated compiler failures still fail closed.
+            if (
+                compiler is not None and compiler.readiness == "blocked"
+                and compiler.errors == ["REFERENCE_DELIVERY_NOT_CONFIGURED"]
+            ):
+                raise ValidationAppError(
+                    "Reference delivery requires administrator configuration",
+                    details={"code": "REFERENCE_DELIVERY_NOT_CONFIGURED"},
+                )
             if (
                 compiler is None
                 or compiler.readiness != "contract_validated"

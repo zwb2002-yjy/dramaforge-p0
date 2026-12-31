@@ -75,6 +75,10 @@ _ERRORS: dict[str, tuple[str, bool, str]] = {
     "PROPOSAL_INPUT_INVALID": (
         "Correct the proposal fields listed in details.", True, "correct_input",
     ),
+    "REFERENCE_DELIVERY_NOT_CONFIGURED": (
+        "参考素材交付入口尚未配置。请管理员配置供应商可访问的 HTTPS 入口后再制作。",
+        False, "none",
+    ),
     "PROPOSAL_PRECONDITION_FAILED": (
         "Current project facts do not permit this proposal.", False, "none",
     ),

@@ -20,6 +20,7 @@ from app.contracts.agent import (
     AgentToolCall,
     parse_director_reply,
 )
+from app.contracts.director_shot_batch import SHOT_BATCH_TOOL
 from app.director.agent_audit import displayable_skill_conflict
 from app.director.agent_budget import (
     DEFAULT_CONTEXT_BYTES,
@@ -457,6 +458,7 @@ class DirectorAgentHarness:
         attempted: set[str] = set()
         answer = state["answer"]
         skill_options: list[str] = []
+        reference_blocked = False
         pending = [AgentToolCall.model_validate(raw) for raw in state["pending"]]
         batch_size = self._batch_size(pending)
         index = 0
@@ -500,6 +502,20 @@ class DirectorAgentHarness:
                     error = result.get("error")
                     if isinstance(error, dict):
                         if (
+                            not ok and error.get("code") == "REFERENCE_DELIVERY_NOT_CONFIGURED"
+                            and call.name in {"project_delivery_plan_propose", SHOT_BATCH_TOOL}
+                        ):
+                            # End as an honest conversational answer, not a successful plan.
+                            # The model must not retry by dropping an approved reference.
+                            reference_blocked = True
+                            answer = (
+                                "当前制作方案需要参考素材，但部署尚未配置供应商可访问的 "
+                                "HTTPS 入口。"
+                                "请管理员配置后再继续；本轮未提交制作任务，不会自动丢弃参考素材或改成纯文生视频。"
+                            )
+                            reason = "completed"
+                            break
+                        if (
                             not ok and call.name == "creative_skill_run"
                             and error.get("code") == SKILL_OUTPUT_CONFLICT
                             and (conflict := displayable_skill_conflict(error.get("details")))
@@ -535,6 +551,7 @@ class DirectorAgentHarness:
                         "code": "AgentTurnStopped",
                         "reason": (
                             "skill_choice_pending" if skill_options else
+                            "reference_delivery_not_configured" if reference_blocked else
                             "proposal_pending" if reason == "completed" else reason
                         ),
                         "message": (
@@ -560,7 +577,7 @@ class DirectorAgentHarness:
                     finished=finished, not_executed=len(unresolved) - not_completed,
                     not_completed=not_completed,
                 ).model_dump(mode="json")
-        if skill_options:
+        if skill_options or reference_blocked:
             state = {
                 **state,
                 "question_options": skill_options,

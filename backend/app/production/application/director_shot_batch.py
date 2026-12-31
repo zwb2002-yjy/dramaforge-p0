@@ -27,6 +27,22 @@ async def compile_director_shot_batch(
         scene_id=None, shot_choices=choices,
     )
     if set(choices) != prepared.keys():
+        # Only disclose this fixed deployment reason once every requested shot
+        # is found in scope and no other blocker (including a stale version) exists.
+        not_ready = [item for item in preview.items if item.disposition != "ready"]
+        if (
+            {item.shot_id for item in preview.items} == set(choices)
+            and not_ready
+            and all(
+                item.disposition == "blocked"
+                and item.reason == "REFERENCE_DELIVERY_NOT_CONFIGURED"
+                for item in not_ready
+            )
+        ):
+            raise ValidationAppError(
+                "Reference delivery requires administrator configuration",
+                details={"code": "REFERENCE_DELIVERY_NOT_CONFIGURED"},
+            )
         raise ConflictError(
             "镜头无法按该范围制作，请重新核对保存后的镜头和模型。",
             details={

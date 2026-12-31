@@ -378,7 +378,13 @@ class ProposalBridge:
                         await session.refresh(turn)
                     detail = exc.details.get("code") if isinstance(exc, AppError) else None
                     diagnostics: list[dict[str, object]] = []
-                    if detail == "PROPOSAL_TARGET_CHANGED":
+                    if (
+                        isinstance(exc, ValidationAppError)
+                        and detail == "REFERENCE_DELIVERY_NOT_CONFIGURED"
+                        and call.name in {"project_delivery_plan_propose", SHOT_BATCH_TOOL}
+                    ):
+                        code = "REFERENCE_DELIVERY_NOT_CONFIGURED"
+                    elif detail == "PROPOSAL_TARGET_CHANGED":
                         code = "ProposalTargetChanged"
                     elif isinstance(exc, ConflictError) or detail in (
                         "CONTEXT_STALE", "ContextStale", "SOURCE_USE_CONTEXT_CHANGED",
