@@ -4,14 +4,21 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.models import Project
 from app.assets.from_artifact_service import MediaSource
 from app.assets.source_use_models import ArtifactSourceUse
-from app.editing.timeline_schema import PrivateRenderInput, resolve_private_render_input
+from app.contracts.production_film import FORMAL_FILM_REUSE, FilmFormalSelection
+from app.editing.timeline_schema import (
+    PrivateRenderInput,
+    formal_render_input,
+    resolve_private_render_input,
+)
 from app.execution.models import Artifact, NodeRun
+from app.production.film_formal_reuse import observe_formal_film_source
 from app.shared.errors import ValidationAppError
 
 
@@ -20,6 +27,9 @@ class PrivateRenderGrant(BaseModel):
 
     selection: PrivateRenderInput
     source_revisions: dict[UUID, UUID]
+    formal_shot: FilmFormalSelection | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @property
     def input_role(self) -> str:
@@ -55,15 +65,83 @@ def private_grants(value: object) -> list[PrivateRenderGrant]:
     return grants
 
 
+def approved_formal_reuse_grants(
+    timeline: dict[str, object],
+) -> tuple[PrivateRenderGrant, ...]:
+    """Extract only the official clip observations recorded in the approved plan."""
+    clips = timeline.get("clips")
+    if not isinstance(clips, list):
+        raise _denied()
+    grants = []
+    for index, clip in enumerate(clips):
+        if not isinstance(clip, dict) or not isinstance(
+            saved := clip.get("selection_snapshot"), dict,
+        ):
+            continue
+        if FORMAL_FILM_REUSE not in saved:
+            continue
+        try:
+            grant = PrivateRenderGrant.model_validate({
+                "selection": formal_render_input(clip, index),
+                "formal_shot": saved[FORMAL_FILM_REUSE],
+                "source_revisions": saved["source_revisions"],
+            })
+        except (KeyError, ValidationError) as exc:
+            raise _denied() from exc
+        if grant.formal_shot is None:
+            raise _denied()
+        grants.append(grant)
+    return tuple(grants)
+
+
+def require_saved_formal_reuse(
+    document: dict[str, object], episode_id: UUID | None,
+    grants: list[PrivateRenderGrant],
+) -> None:
+    """Match frozen grants against the actual Save, not client-supplied metadata."""
+    clips = document.get("clips")
+    if not isinstance(clips, list):
+        raise _denied()
+    for grant in grants:
+        proof = grant.formal_shot
+        index = grant.selection.clip_index
+        if (
+            proof is None or proof.episode_id != episode_id or index >= len(clips)
+            or not isinstance(clip := clips[index], dict)
+            or formal_render_input(clip, index) != grant.selection
+        ):
+            raise _denied()
+
+
 async def check_private_render_grants(
     session: AsyncSession, project_id: UUID, grants: list[PrivateRenderGrant],
 ) -> dict[UUID, MediaSource]:
     media: dict[UUID, MediaSource] = {}
+    # Source-use and human-review mutations take the same project's write lock.
+    # Protect the recheck and delivery commit; do not hold it while rendering.
+    if any(grant.formal_shot is not None for grant in grants) and await session.scalar(
+        select(Project.id).where(Project.id == project_id).with_for_update(read=True),
+    ) is None:
+        raise _denied()
     for grant in grants:
-        checked = await resolve_private_render_input(session, project_id, grant.selection)
-        if checked.revisions != grant.source_revisions:
-            raise _denied()
-        media[checked.artifact.id] = checked.artifact
+        item = grant.selection
+        if proof := grant.formal_shot:
+            current, artifact = await observe_formal_film_source(
+                session, project_id=project_id, episode_id=proof.episode_id,
+                source=item.source, lock=True,
+            )
+            if (
+                current.selection != proof or current.artifact_hash != item.artifact_hash
+                or artifact.id != item.artifact_id or artifact.artifact_type != item.media_kind
+                or current.source_revisions != grant.source_revisions
+            ):
+                raise _denied()
+        else:
+            checked = await resolve_private_render_input(session, project_id, item)
+            if checked.revisions != grant.source_revisions:
+                raise _denied()
+            artifact = checked.artifact
+        media[artifact.id] = artifact
     return media
 
 

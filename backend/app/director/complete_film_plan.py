@@ -52,6 +52,7 @@ from app.contracts.film_story_updates import (
 from app.contracts.planned_execution import PlannedExecution
 from app.contracts.production_commands import ExecutionBody
 from app.contracts.production_film import (
+    FORMAL_FILM_REUSE,
     CompleteFilmDraftExecution,
     CompleteFilmDraftGeneration,
     CompleteFilmDraftVoiceExecution,
@@ -68,6 +69,7 @@ from app.contracts.production_film import (
 from app.director.complete_film_inputs import CompleteFilmInputChange
 from app.director.film_expression_views import FilmExpressionView
 from app.editing.timeline_schema import (
+    FORMAL_SHOT_SOURCES,
     ClipSource,
     normalize_timeline_for_save,
     observe_clip_audio_source,
@@ -121,18 +123,16 @@ class CompleteFilmClip(BaseModel):
 
     @model_validator(mode="after")
     def validate_source_and_range(self) -> Self:
-        for source in (self.source, self.audio_source):
+        for source, audio in ((self.source, False), (self.audio_source, True)):
             if isinstance(source, ClipSource) and not (
-                source.kind == "public_material"
-                and source.publication_id
-                and source.publication_item_id
-                and source.public_asset_link_id
-                or source.kind == "asset_version"
-                and source.asset_id
-                and source.asset_version_id
-                and source.asset_version_reference_id
+                (not audio and source.kind in FORMAL_SHOT_SOURCES
+                 and source.shot_id and source.artifact_id)
+                or (source.kind == "public_material" and source.publication_id
+                    and source.publication_item_id and source.public_asset_link_id)
+                or (source.kind == "asset_version" and source.asset_id
+                    and source.asset_version_id and source.asset_version_reference_id)
             ):
-                raise ValueError("Use an exact, already licensed public or project material.")
+                raise ValueError("请选用确切且已许可的公开素材、项目素材或同集正式画面。")
         if self.source_out_seconds is not None and (
             self.source_out_seconds - self.source_in_seconds < self.duration_seconds - 0.001
         ):
@@ -563,8 +563,17 @@ async def freeze_timeline(
         ],
         "metadata": {},
     }
+    episode_id = None
+    if any(isinstance(clip.source, ClipSource) and clip.source.kind in FORMAL_SHOT_SOURCES
+           for _, clip in fixed):
+        episode_id = await session.scalar(select(Episode.id).where(
+            Episode.project_id == project_id, Episode.episode_number == film.episode_number,
+        ))
+        if episode_id is None:
+            raise ValidationAppError("正式画面必须与已保存的同一集绑定。")
     timeline = await normalize_timeline_for_save(
-        session, project_id=project_id, timeline=draft, previous_timeline=previous_timeline,
+        session, project_id=project_id, episode_id=episode_id, timeline=draft,
+        previous_timeline=previous_timeline,
     )
     frozen = cast(list[dict[str, object]], timeline["clips"])
     for frozen_clip in frozen:
@@ -601,6 +610,36 @@ async def freeze_timeline(
             observed.pop("confirmed_at", None)
             continue
         assert isinstance(source, ClipSource)
+        if source.kind in FORMAL_SHOT_SOURCES:
+            assert episode_id is not None and source.shot_id and source.artifact_id
+            is_keyframe = source.kind == "shot_formal_keyframe"
+            reused = await require_film_production(production).observe_formal_source(
+                project_id=project_id, episode_id=episode_id,
+                shot_id=source.shot_id, artifact_id=source.artifact_id, keyframe=is_keyframe,
+            )
+            if (observed["artifact_id"], observed["artifact_hash"]) != (
+                str(source.artifact_id), reused.artifact_hash,
+            ):
+                raise ConflictError(
+                    "所选正式画面已变更。", details={"code": "COMPLETE_FILM_PLAN_STALE"},
+                )
+            if not is_keyframe and (
+                reused.duration_seconds is None or max(
+                    intent.source_out_seconds or 0,
+                    intent.source_in_seconds + intent.duration_seconds,
+                ) > reused.duration_seconds + 0.001
+            ):
+                raise ValidationAppError("方案片段超出正式视频的可用范围。")
+            observed.update({
+                FORMAL_FILM_REUSE: reused.selection.model_dump(mode="json"),
+                "display_name": "已定版画面" if is_keyframe else "已定版视频",
+                "source_revisions": {
+                    str(subject): str(revision)
+                    for subject, revision in reused.source_revisions.items()
+                },
+            })
+            observed.pop("confirmed_at", None)
+            continue
         if source.kind == "public_material":
             assert (
                 source.public_asset_link_id and source.publication_id and source.publication_item_id

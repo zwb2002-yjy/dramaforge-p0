@@ -39,6 +39,11 @@ from app.director.shot_batch_plan import match_frozen_batch_shot
 from app.execution.models import NodeRun
 from app.production.film_port import require_delivered_first_frame, require_film_first_frame
 from app.production.planned_selection import PlannedTechnicalSelection, matches_planned_first_frame
+from app.production.private_edit_provenance import (
+    approved_formal_reuse_grants,
+    check_private_render_grants,
+    private_grants,
+)
 from app.production.series_delivery import (
     read_original_film_delivery,
     require_delivered_render_media,
@@ -349,6 +354,18 @@ async def require_planned_node_run(
         episode_number = story.get("episode_number")
         if type(episode_number) is not int:
             raise planned_execution_expired()
+        timelines = plan.plan_data.get("timelines")
+        approved = timelines.get(str(episode_number)) if isinstance(timelines, dict) else None
+        if not isinstance(approved, dict):
+            raise planned_execution_expired()
+        formal = tuple(
+            grant for grant in private_grants(snapshot.get("private_source_grants", []))
+            if grant.formal_shot is not None
+        )
+        if formal != approved_formal_reuse_grants(approved):
+            raise planned_execution_expired()
+        if formal:
+            await check_private_render_grants(session, scope.project_id, list(formal))
         original_media = delivered_render_media(plan.plan_data, episode_number)
         if original_media is not None:
             # Distinct name: the adopt_media branch below binds ``proofs`` to a

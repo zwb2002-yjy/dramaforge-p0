@@ -361,6 +361,26 @@ class FilmMediaDisplay:
     height: int | None
 
 
+FORMAL_FILM_REUSE = "formal_film_reuse"
+
+
+class FilmFormalSelection(BaseModel):
+    """The exact, independently adopted source approved for direct film reuse."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    episode_id: UUID
+    shot_version: int = Field(ge=1)
+    review_decision_id: UUID
+
+
+@dataclass(frozen=True)
+class FilmFormalMedia:
+    selection: FilmFormalSelection
+    artifact_hash: str
+    duration_seconds: float | None
+    source_revisions: dict[UUID, UUID]
+
+
 class ProductionFilmPort(Protocol):
     """Production reads and compile checks in the caller's existing transaction."""
 
@@ -421,6 +441,11 @@ class ProductionFilmPort(Protocol):
         self, *, project_id: UUID, run_id: UUID, actor_id: UUID, shot_id: UUID,
         receipt: dict[str, object],
     ) -> None: ...
+
+    async def observe_formal_source(
+        self, *, project_id: UUID, episode_id: UUID, shot_id: UUID,
+        artifact_id: UUID, keyframe: bool,
+    ) -> FilmFormalMedia: ...
 
     async def describe_private_source(
         self,

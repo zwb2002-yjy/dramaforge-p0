@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, Self
@@ -46,7 +47,11 @@ from app.contracts.production_facts import (
     ExecutionDiagnosticsRead,
     ProductionRunPort,
 )
-from app.contracts.production_film import CompleteFilmDialogueSpeaker, CompleteFilmSavedLastFrame
+from app.contracts.production_film import (
+    CompleteFilmDialogueSpeaker,
+    CompleteFilmSavedLastFrame,
+    ProductionFilmPort,
+)
 from app.director.agent_facts import (
     DirectorLedgerRead,
     GoalExecutionRead,
@@ -99,7 +104,8 @@ from app.director.library_tools import (
 )
 from app.director.story_cast_setup import STORY_CAST_TOOL, StoryCastProposalInput
 from app.director.tool_input_diagnostics import input_issues, validation_locations
-from app.shared.errors import AppError
+from app.editing.timeline_schema import ClipSource
+from app.shared.errors import AppError, ValidationAppError
 from app.shared.story_provenance import StoryEntityVersion, StorySourceReadRef
 
 
@@ -366,7 +372,15 @@ class SceneRead(_Strict):
     formal_story_member: FilmStoryMember
 
 
+class FormalFilmReuseRead(_Strict):
+    source: ClipSource
+    duration_seconds: float | None
+
+
 class ShotRead(_Strict):
+    film_reuse: tuple[FormalFilmReuseRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value,
+    )
     execution: ExecutionDiagnosticsRead | None = Field(
         default=None, exclude_if=lambda value: value is None,
         description="Recent production receipts. Page shot_execution_diagnostics with the cursor.",
@@ -501,8 +515,8 @@ _DEFINITIONS = (
     ),
     _Definition(
         "shot_get",
-        "Read a shot, its speaker, video tail and recent production receipts. "
-        "Draft shots may have media; page via execution.next_before_run_id.",
+        "Read shot, speaker and production receipts. Copy film_reuse.source to reuse a "
+        "current formal visual in this episode's film without remaking it.",
         ShotInput,
         ShotRead,
     ),
@@ -890,6 +904,7 @@ def _shot_read(row: Shot, episode_id: UUID) -> ShotRead:
             key: getattr(row, key) for key in ShotRead.model_fields
             if key not in {
                 "formal_story_member", "saved_last_frame", "saved_dialogue_speaker", "execution",
+                "film_reuse",
             }
         },
         "formal_story_member": FilmStoryMember(
@@ -911,6 +926,7 @@ class ToolExecutor:
         *,
         model_tools: ModelToolsPort | None = None,
         run_production_factory: Callable[[AsyncSession], ProductionRunPort] | None = None,
+        film_production_factory: Callable[[AsyncSession], ProductionFilmPort] | None = None,
         skill_snapshot: object = None,
         allowed_tools: frozenset[str] = frozenset(),
         film_plan_reader: FilmPlanReader | None = None,
@@ -926,6 +942,7 @@ class ToolExecutor:
         self._factory = factory
         self._model_tools = model_tools
         self._run_production_factory = run_production_factory
+        self._film_production_factory = film_production_factory
         self.registry = registry or ToolRegistry(include_model_tools=model_tools is not None)
         self._skill_snapshot = skill_snapshot
         self._allowed_tools = allowed_tools
@@ -1393,6 +1410,28 @@ class ToolExecutor:
                 containing_scene = await reader.scene(shot.scene_id)
                 observe("scene", containing_scene.id, containing_scene.version)
                 result = _shot_read(shot, containing_scene.episode_id)
+                if self._film_production_factory is not None and context.scope_type == "project":
+                    film = self._film_production_factory(session)
+                    reuse = []
+                    for keyframe, artifact_id in (
+                        (False, shot.formal_video_artifact_id),
+                        (True, shot.formal_keyframe_artifact_id),
+                    ):
+                        if artifact_id is None:
+                            continue
+                        with suppress(ValidationAppError):
+                            item = await film.observe_formal_source(
+                                project_id=project.id, episode_id=containing_scene.episode_id,
+                                shot_id=shot.id, artifact_id=artifact_id, keyframe=keyframe,
+                            )
+                            reuse.append(FormalFilmReuseRead(
+                                source=ClipSource(
+                                    kind="shot_formal_keyframe" if keyframe else "shot_formal",
+                                    shot_id=shot.id, artifact_id=artifact_id,
+                                ),
+                                duration_seconds=item.duration_seconds,
+                            ))
+                    result = result.model_copy(update={"film_reuse": tuple(reuse)})
                 if self._run_production_factory is not None:
                     production = self._run_production_factory(session)
                     saved = await production.saved_video_last_frame(

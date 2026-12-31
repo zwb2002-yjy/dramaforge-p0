@@ -57,7 +57,7 @@ from app.director.master_run_state import (
     state_conflict,
 )
 from app.editing.models import EditSession
-from app.editing.timeline_schema import timeline_hash
+from app.editing.timeline_schema import FORMAL_SHOT_SOURCES, ClipSource, timeline_hash
 from app.shared.errors import ValidationAppError
 from app.shared.production_source_evidence import (
     MEDIA_PLAN_CONTEXT_SOURCES,
@@ -148,6 +148,12 @@ class MasterRunFilmScope:
             slots = cast(dict[str, str], observed.get("shot_slots", {}))
             edited_shots = {str(change.before.shot_id) for change in film.story_updates
                             if change.before.shot_id is not None}
+            reused_shots = {
+                str(clip.source.shot_id) for clip in episode.clips
+                if isinstance(clip.source, ClipSource) and clip.source.kind in FORMAL_SHOT_SOURCES
+            }
+            if reused_shots & edited_shots:
+                raise ValidationAppError("复用的正式镜头不能在同一计划修改其故事内容。")
             identities = {}
             for generation in episode.generations:
                 if isinstance(generation, CompleteFilmNarrationGeneration):
@@ -177,6 +183,8 @@ class MasterRunFilmScope:
                     else str(generation.shot_id)
                 )
                 stage_key = (identity, generation.execution.stage)
+                if identity in reused_shots and generation.execution.stage != "voice":
+                    raise ValidationAppError("同一个镜头不能同时复用正式画面和重新制作画面。")
                 is_edited = identity in edited_shots
                 if is_edited and not isinstance(generation, CompleteFilmDraftGeneration):
                     raise ValidationAppError("改稿后生成须绑定逻辑镜头及实际采用的版本。")

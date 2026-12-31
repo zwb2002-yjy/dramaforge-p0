@@ -55,7 +55,10 @@ from app.production.planned_selection import (
     matches_planned_first_frame,
     require_planned_selection,
 )
-from app.production.private_edit_provenance import complete_private_render_grants
+from app.production.private_edit_provenance import (
+    PrivateRenderGrant,
+    complete_private_render_grants,
+)
 from app.production.public_render_provenance import (
     complete_public_render_grants,
     freeze_public_render_grants,
@@ -1794,6 +1797,7 @@ async def queue_final_film_render(
     delivered_media: DeliveredRenderMedia | None = None,
     render_context: RenderContextSourceEvidence | None = None,
     resolve_context: ManualRenderContextResolver | None = None,
+    formal_reuse: tuple[PrivateRenderGrant, ...] = (),
 ) -> FinalFilmJobRead:
     await _project_or_404(session, project_id)
     if planned_execution is not None and (
@@ -1870,6 +1874,8 @@ async def queue_final_film_render(
             details={"code": "RENDER_CONTEXT_SOURCE_CHANGED"},
         )
     typed = edit_session.timeline.get("schema_version") == 2
+    if formal_reuse and (not typed or planned_execution is None):
+        raise ValidationAppError("正式画面复用缺少已确认的制作方案")
     if not edit_session.timeline.get("clips"):
         raise ValidationAppError("no timeline clips", details={"code": "EMPTY_TIMELINE"})
     shots = {
@@ -2034,7 +2040,7 @@ async def queue_final_film_render(
 
         inputs = await public_render_inputs(session, project_id, timeline)
         source_hashes, private_sources = await freeze_typed_film_inputs(
-            session, edit_session, public=inputs,
+            session, edit_session, public=inputs, formal_reuse=formal_reuse,
         )
         typed_provenance = {
             "source_hashes": source_hashes,

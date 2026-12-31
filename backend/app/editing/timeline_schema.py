@@ -419,6 +419,23 @@ def private_render_inputs(
     return selected
 
 
+def formal_render_input(clip: dict[str, Any], index: int) -> PrivateRenderInput:
+    """Bind an already verified plan grant to one saved timeline member."""
+    try:
+        source = ClipSource.model_validate(clip.get("source"))
+    except ValidationError as exc:
+        raise _invalid("缺少可核对的正式画面", clip_index=index) from exc
+    _require_kind_fields(source, index=index)
+    prior = _observed_artifact(source, clip.get("selection_snapshot"))
+    if source.kind not in FORMAL_SHOT_SOURCES or prior is None or prior[0] != source.artifact_id:
+        raise _invalid("缺少可核对的正式画面", clip_index=index)
+    return PrivateRenderInput(
+        source=source, clip_index=index,
+        media_kind="image" if source.kind == "shot_formal_keyframe" else "video",
+        artifact_id=prior[0], artifact_hash=prior[1],
+    )
+
+
 async def resolve_private_render_input(
     session: AsyncSession, project_id: UUID, item: PrivateRenderInput,
 ) -> PrivateEditMedia:
@@ -508,7 +525,7 @@ async def _verify_source(
             raise _invalid(
                 "a formal shot source cannot be used as an audio asset", clip_index=index,
             )
-        await _verify_shot_formal(
+        _shot, artifact = await _verify_shot_formal(
             session,
             project_id=project_id,
             source=source,
@@ -516,8 +533,7 @@ async def _verify_source(
             episode_id=episode_id,
             previous=previous,
         )
-        assert source.artifact_id is not None
-        return await read_media_source(session, artifact_id=source.artifact_id)
+        return artifact
     if source.kind == "asset_version":
         resolved = await private_clip_media(
             session, project_id=project_id, source=source, index=index,
@@ -538,25 +554,26 @@ async def _verify_shot_formal(
     index: int,
     episode_id: UUID | None = None,
     previous: object = None,
-) -> None:
+    lock: bool = False,
+) -> tuple[Shot, MediaSource]:
     assert source.shot_id is not None and source.artifact_id is not None
-    shot = await session.scalar(
-        select(Shot).where(Shot.id == source.shot_id, Shot.project_id == project_id)
-    )
+    query = select(Shot).where(Shot.id == source.shot_id, Shot.project_id == project_id)
+    if lock:
+        query = query.with_for_update(read=True)
+    shot = await session.scalar(query.execution_options(populate_existing=True))
     if shot is None:
         raise _invalid("clip shot is not in this project", clip_index=index)
     if episode_id is not None:
-        belongs = await session.scalar(
-            select(Scene.id)
-            .join(Shot, Shot.scene_id == Scene.id)
-            .where(Shot.id == shot.id, Scene.episode_id == episode_id)
-        )
+        scope = select(Scene.id).where(Scene.id == shot.scene_id, Scene.episode_id == episode_id)
+        if lock:
+            scope = scope.with_for_update(read=True)
+        belongs = await session.scalar(scope)
         if belongs is None:
             raise ValidationAppError(
                 "episode-scoped session cannot hold a clip from another episode",
                 details={"code": "EDIT_CLIP_OUT_OF_EPISODE", "clip_index": index},
             )
-    artifact = await read_media_source(session, artifact_id=source.artifact_id)
+    artifact = await read_media_source(session, artifact_id=source.artifact_id, lock=lock)
     is_keyframe = source.kind == "shot_formal_keyframe"
     if (
         artifact is None
@@ -581,6 +598,22 @@ async def _verify_shot_formal(
             "clip source does not match the shot's current formal selection",
             details={"code": "EDIT_SOURCE_NOT_FORMAL", "clip_index": index},
         )
+
+    return shot, artifact
+
+
+async def read_current_formal_clip(
+    session: AsyncSession, *, project_id: UUID, episode_id: UUID, source: ClipSource,
+    lock: bool = False,
+) -> tuple[Shot, MediaSource]:
+    """A new direct reuse needs the current selection, never a prior timeline snapshot."""
+    _require_kind_fields(source, index=0)
+    if source.kind not in FORMAL_SHOT_SOURCES:
+        raise _invalid("缺少正式画面来源")
+    return await _verify_shot_formal(
+        session, project_id=project_id, episode_id=episode_id,
+        source=source, index=0, lock=lock,
+    )
 
 
 async def _observe_source(

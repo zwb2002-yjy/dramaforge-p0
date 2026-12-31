@@ -134,14 +134,16 @@ async def read_private_edit_media(
 
 async def private_source_revisions(
     session: AsyncSession, project_id: UUID, artifact_id: UUID, *, purpose: EditUsePurpose,
+    require_creation: bool = False, require_native_source_basis: bool = False,
 ) -> dict[UUID, UUID]:
-    """Recheck an adopted asset and return only consumer-project declarations."""
+    """Recheck the local origin and return only consumer-project declarations."""
     def denied() -> ValidationAppError:
         return ValidationAppError(
             "素材的当前来源用途或引用范围不允许本次剪辑",
             details={"code": "SOURCE_USE_BLOCKED"},
         )
 
+    required_uses = {purpose, "creation"} if require_creation else {purpose}
     revisions: dict[UUID, UUID] = {}
     visited: set[UUID] = set()
     graph: dict[UUID, set[UUID]] = {}
@@ -185,7 +187,7 @@ async def private_source_revisions(
         for subject, revision in rows:
             if (
                 revision is None or revision.state != "declared"
-                or purpose not in revision.allowed_uses
+                or not required_uses.issubset(revision.allowed_uses)
             ):
                 raise denied()
             revisions[subject.id] = revision.id
@@ -212,7 +214,7 @@ async def private_source_revisions(
         }
         unproven = {key: value for key, value in originals.items() if key not in declared}
         if unproven and set(unproven) != await verified_native_edit_media(
-            session, project_id, unproven,
+            session, project_id, unproven, require_source_basis=require_native_source_basis,
         ):
             raise denied()
         dependencies = {

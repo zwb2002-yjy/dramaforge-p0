@@ -126,6 +126,7 @@ from app.production.planned_selection import (
     observe_planned_selection,
     require_planned_selection,
 )
+from app.production.private_edit_provenance import approved_formal_reuse_grants
 from app.production.series_delivery import verify_delivery_target
 from app.shared.errors import ConflictError, ValidationAppError
 from app.shared.production_source_evidence import PLAN_SOURCE_BASIS
@@ -1076,6 +1077,7 @@ async def _queue_export(
     plan: DirectorMasterRunPlan,
     episode_number: int,
     saved: dict[str, object],
+    timeline: dict[str, object],
     story: dict[str, object],
     title: str,
     technical_selections: tuple[PlannedTechnicalSelection, ...],
@@ -1099,6 +1101,7 @@ async def _queue_export(
         technical_selections=technical_selections,
         delivered_media=delivered_render_media(plan.plan_data, episode_number),
         render_context=render_context,
+        formal_reuse=approved_formal_reuse_grants(timeline),
     )
     render_run = await session.get(NodeRun, job.node_run_id)
     if render_run is None:
@@ -1411,6 +1414,7 @@ async def execute_complete_film_step(
                 plan=plan,
                 episode_number=episode.episode_number,
                 saved=saved,
+                timeline=timeline,
                 story=current_story,
                 title=episode.title,
                 technical_selections=tuple(adopted.values()),

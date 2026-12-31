@@ -24,9 +24,11 @@ from app.execution.models import Artifact
 from app.production.edit_render_plan import build_render_plan
 from app.production.edit_session_render import resolve_render_sources, stage_verified_source
 from app.production.private_edit_provenance import (
+    PrivateRenderGrant,
     check_private_render_grants,
     freeze_private_render_grants,
     private_grants,
+    require_saved_formal_reuse,
 )
 from app.production.timeline_renderer import (
     TimelineRenderClip,
@@ -80,6 +82,7 @@ async def freeze_typed_film(session: AsyncSession, edit: EditSession) -> dict[st
 async def freeze_typed_film_inputs(
     session: AsyncSession, edit: EditSession,
     *, public: list[PublicRenderInput] | None = None,
+    formal_reuse: tuple[PrivateRenderGrant, ...] = (),
 ) -> tuple[dict[str, str], list[dict[str, object]]]:
     document = dict(edit.timeline)
     if public is None:
@@ -98,6 +101,10 @@ async def freeze_typed_film_inputs(
     grants = await freeze_private_render_grants(
         session, edit.project_id, private_render_inputs(document),
     )
+    if formal_reuse:
+        require_saved_formal_reuse(document, edit.episode_id, list(formal_reuse))
+        await check_private_render_grants(session, edit.project_id, list(formal_reuse))
+        grants.extend(grant.model_dump(mode="json") for grant in formal_reuse)
     return {str(media.id): media.content_hash for media in rows.values()}, grants
 
 
@@ -131,8 +138,14 @@ async def render_typed_film(
     private_inputs = private_render_inputs(document)
     if "private_source_grants" in snapshot:
         private = private_grants(snapshot["private_source_grants"])
-        if [item.selection for item in private] != private_inputs:
+        if [item.selection for item in private if item.formal_shot is None] != private_inputs:
             raise ValidationAppError("冻结的项目素材选择不一致")
+        formal = [item for item in private if item.formal_shot is not None]
+        if formal:
+            if snapshot.get("planned_execution") is None:
+                raise ValidationAppError("正式画面复用缺少已确认的制作方案")
+            episode_id = UUID(snapshot["episode_id"]) if snapshot.get("episode_id") else None
+            require_saved_formal_reuse(document, episode_id, formal)
         await check_private_render_grants(session, project_id, private)
     else:
         if any(item.source.asset_version_reference_id is not None for item in private_inputs):

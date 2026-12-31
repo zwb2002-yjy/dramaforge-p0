@@ -34,11 +34,14 @@ from app.contracts.production_film import (
     CompleteFilmNarrationApproval,
     CompleteFilmNarrationGeneration,
     CompleteFilmSavedLastFrameProof,
+    FilmFormalMedia,
     FilmMediaDisplay,
     FilmShotTarget,
 )
 from app.contracts.shot_reference import ShotReferenceIntent
+from app.editing.timeline_schema import ClipSource
 from app.execution.models import Artifact, NodeRun
+from app.production.film_formal_reuse import observe_formal_film_source
 from app.production.film_frame_references import (
     film_last_frame_intent,
     film_pair_egress_preview,
@@ -1075,6 +1078,19 @@ class FilmProduction:
         return await read_dialogue_speakers(
             self._session, project_id=project_id, version_ids=version_ids,
         )
+
+    async def observe_formal_source(
+        self, *, project_id: UUID, episode_id: UUID, shot_id: UUID,
+        artifact_id: UUID, keyframe: bool,
+    ) -> FilmFormalMedia:
+        observed, _media = await observe_formal_film_source(
+            self._session, project_id=project_id, episode_id=episode_id,
+            source=ClipSource(
+                kind="shot_formal_keyframe" if keyframe else "shot_formal",
+                shot_id=shot_id, artifact_id=artifact_id,
+            ),
+        )
+        return observed
 
     async def describe_private_source(
         self,
