@@ -24,7 +24,7 @@ from app.contracts.production_facts import (
     ExecutionDiagnosticsInput,
     ExecutionDiagnosticsRead,
 )
-from app.director.agent_audit import AgentToolAudit
+from app.director.agent_audit import PRODUCTION_PROPOSAL_BLOCKER_MESSAGES, AgentToolAudit
 from app.director.agent_facts import GoalExecutionRead
 from app.director.agent_harness import (
     AgentHalt,
@@ -380,10 +380,11 @@ class ProposalBridge:
                     diagnostics: list[dict[str, object]] = []
                     if (
                         isinstance(exc, ValidationAppError)
-                        and detail == "REFERENCE_DELIVERY_NOT_CONFIGURED"
+                        and isinstance(detail, str)
+                        and detail in PRODUCTION_PROPOSAL_BLOCKER_MESSAGES
                         and call.name in {"project_delivery_plan_propose", SHOT_BATCH_TOOL}
                     ):
-                        code = "REFERENCE_DELIVERY_NOT_CONFIGURED"
+                        code = detail
                     elif detail == "PROPOSAL_TARGET_CHANGED":
                         code = "ProposalTargetChanged"
                     elif isinstance(exc, ConflictError) or detail in (

@@ -39,6 +39,16 @@ _TERMINAL = frozenset({"completed", "failed", "cancelled", "unknown_submission"}
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}\Z")
 _TOOL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]{0,159}\Z")
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
+PRODUCTION_PROPOSAL_BLOCKER_MESSAGES = {
+    "REFERENCE_DELIVERY_NOT_CONFIGURED": (
+        "当前制作方案需要参考素材，但部署尚未配置供应商可访问的 HTTPS 入口。"
+        "请管理员配置后再继续；本轮未提交制作任务，不会自动丢弃参考素材或改成纯文生视频。"
+    ),
+    "VOICE_BINDING_MISSING": (
+        "当前制作方案需要配音，但项目尚未配置语音模型。请先选择并确认语音模型；"
+        "本轮未提交制作任务，不会自动换用其他模型或改为仅字幕。"
+    ),
+}
 _ERRORS: dict[str, tuple[str, bool, str]] = {
     "ToolNotFound": ("Tool is not available in this scope.", True, "correct_input"),
     "SkillContextMissing": (
@@ -75,10 +85,10 @@ _ERRORS: dict[str, tuple[str, bool, str]] = {
     "PROPOSAL_INPUT_INVALID": (
         "Correct the proposal fields listed in details.", True, "correct_input",
     ),
-    "REFERENCE_DELIVERY_NOT_CONFIGURED": (
-        "参考素材交付入口尚未配置。请管理员配置供应商可访问的 HTTPS 入口后再制作。",
-        False, "none",
-    ),
+    **{
+        code: (message, False, "none")
+        for code, message in PRODUCTION_PROPOSAL_BLOCKER_MESSAGES.items()
+    },
     "PROPOSAL_PRECONDITION_FAILED": (
         "Current project facts do not permit this proposal.", False, "none",
     ),
