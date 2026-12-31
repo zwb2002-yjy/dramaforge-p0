@@ -192,6 +192,15 @@ Ruff 与 mypy 通过。
 45 项 LiteLLM、929 项前端单测、216 项 Chromium 及 14 项机构浏览器均通过；整体 CI 仅因同一 Pillow 审计失败。
 2026-12-31 复核 PyPI，Pillow 最新仍为 13.0.0，`CVE-2026-137940` 整锁审计门禁保留。
 
+2026-12-31 在 API 容器内用同一凭证实测视频创建：503 响应原文为
+`{"code":"video_queue_full","message":"视频队列已满，请稍后重试 (request id: …)"}`，Agnes 在创建任务前拒绝，
+没有 `task_id`，官方任务列表因此无记录；间隔 12 秒重试 3 次后创建成功
+（`task_rR5gXDKijTzGyaJKRdnIuKE0pJZFDWk1`，queued → in_progress → completed，5 秒 720P，953,700 字节）。
+本批让 Agnes 视频创建把 `503 video_queue_full` 映射为可重试的 `PROVIDER_RATE_LIMITED`（`retry_after_seconds=15`），
+由既有拒绝重排队路径在同一 NodeRun 上重试；其余 503 仍为终态 `PROVIDER_UNAVAILABLE`。
+提交诊断新增脱敏的 `response_error_code`/`response_error_message`（含请求私有值时丢弃 message）。
+新增 2 项提交诊断测试与 1 项执行重试测试；Agnes、runtime 与执行相关 202 项通过，Ruff 与 mypy 通过。
+
 ## 机构版总候选验收
 
 - A–D 覆盖冷启动镜像、依赖审计、追问与重连、范围记忆、长对话压缩和撤权。

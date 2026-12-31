@@ -165,6 +165,8 @@ class SubmissionDiagnostics(BaseModel):
     response_server: str | None = Field(default=None, max_length=100)
     response_type: Literal["json", "html", "text", "empty", "other"] | None = None
     response_error: str | None = Field(default=None, max_length=500)
+    response_error_code: str | None = Field(default=None, max_length=64)
+    response_error_message: str | None = Field(default=None, max_length=200)
     network_error: str | None = Field(default=None, max_length=100)
 
     @model_validator(mode="after")
@@ -174,6 +176,10 @@ class SubmissionDiagnostics(BaseModel):
             if self.http_status is not None and 400 <= self.http_status <= 599
             else None
         )
+        if self.response_error_code and not re.fullmatch(
+            r"[a-z][a-z0-9_]{1,63}", self.response_error_code
+        ):
+            self.response_error_code = None
         if self.response_request_id and not re.fullmatch(
             r"(?:req[-_])?(?:[0-9a-fA-F]{16,64}|"
             r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})",

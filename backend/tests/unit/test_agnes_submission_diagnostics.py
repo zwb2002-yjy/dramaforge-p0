@@ -189,6 +189,61 @@ async def test_html_edge_error_and_unconfigured_connection_have_distinct_evidenc
     assert missing.status == "failed"
 
 
+@pytest.mark.asyncio
+async def test_video_queue_full_503_is_retryable_and_records_provider_error_code():
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return httpx.Response(
+            503,
+            headers={"x-request-id": "abcdef0123456789abcdef01234567", "server": "cloudflare"},
+            json={
+                "code": "video_queue_full",
+                "message": "视频队列已满，请稍后重试 (request id: 2026123106103480807561IbrOf78X)",
+                "data": None,
+            },
+        )
+
+    result = await AgnesRuntime(
+        settings=Settings(agnes_enabled=True, agnes_api_key="secret-key"),
+        transport=httpx.MockTransport(handler),
+    ).submit_video(request())
+    assert len(calls) == 1
+    assert result.status == "failed" and result.remote_task_id is None
+    assert result.error_code == "PROVIDER_RATE_LIMITED"
+    assert result.retry_after_seconds == 15.0
+    assert result.http_status == 503
+    assert result.error == "Agnes video HTTP 503; no task ID"
+    evidence = result.submission_diagnostics
+    assert evidence.response_error_code == "video_queue_full"
+    assert "视频队列已满" in evidence.response_error_message
+    serialized = result.model_dump_json()
+    assert "secret-key" not in serialized and "private storyboard prompt" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_queue_full_probe_echoing_private_input_keeps_code_and_drops_message():
+    def handler(req):
+        return httpx.Response(
+            503,
+            json={
+                "code": "video_queue_full",
+                "message": "private storyboard prompt secret-key",
+                "data": None,
+            },
+        )
+
+    result = await AgnesRuntime(
+        settings=Settings(agnes_enabled=True, agnes_api_key="secret-key"),
+        transport=httpx.MockTransport(handler),
+    ).submit_video(request())
+    evidence = result.submission_diagnostics
+    assert evidence.response_error_code == "video_queue_full"
+    assert evidence.response_error_message is None
+    assert "private storyboard prompt" not in result.model_dump_json()
+
+
 def test_historical_diagnostic_metadata_is_projected_without_mutating_stored_input():
     stored = {
         "phase": "response_received",

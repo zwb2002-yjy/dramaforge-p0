@@ -353,3 +353,93 @@ async def test_submit_exits_then_one_poll_per_due_job_without_extra_create(recov
     prepare_mock.assert_awaited_once()
     runtime.submit_video.assert_not_awaited()
     assert all(call.kwargs["identity"] == identity for call in resolver.await_args_list)
+
+
+async def test_video_queue_full_503_requeues_the_same_run(recovery, monkeypatch):
+    import httpx
+    import pytest
+    from app.config import Settings
+    from app.execution import provider_execution
+    from app.providers.agnes import AgnesRuntime
+    from app.providers.runtime import CompiledVideoRequest
+    from app.shared.errors import ProviderRateLimitedError
+
+    def handler(request):
+        return httpx.Response(
+            503,
+            headers={"x-request-id": "12345678-1234-1234-1234-123456789abc"},
+            json={
+                "code": "video_queue_full",
+                "message": "视频队列已满，请稍后重试 (request id: 2026123106103480807561IbrOf78X)",
+                "data": None,
+            },
+        )
+
+    runtime = AgnesRuntime(
+        settings=Settings(agnes_enabled=True, agnes_api_key="synthetic-key"),
+        transport=httpx.MockTransport(handler),
+    )
+    compiled = CompiledVideoRequest(
+        provider_type="agnes",
+        protocol_profile="agnes_cn_v1",
+        model_id="agnes-video-2.5-flash",
+        operation="video.generate",
+        request_schema_version="2026-11-03",
+        wire_request={"model": "agnes-video-2.5-flash", "prompt": "test", "mode": "text"},
+    )
+
+    async def prepare(session, *, run, **kwargs):
+        op = ProviderOperation(
+            node_run_id=run.id,
+            operation_kind="video.generate",
+            actual_provider="agnes",
+            actual_model="agnes-video-2.5-flash",
+            status="submission_started",
+            request_fingerprint="a" * 64,
+            execution_path_version="unified-v1",
+        )
+        session.add(op)
+        await session.commit()
+        return SimpleNamespace(operation=op, compiled=compiled, runtime=runtime, identity_json={})
+
+    monkeypatch.setattr(provider_execution, "prepare_media_submission", prepare)
+    async with recovery.factory() as session:
+        node = await session.get(GraphNode, recovery.node.id)
+        run = NodeRun(
+            project_id=recovery.project.id,
+            graph_version_id=node.graph_version_id,
+            graph_node_id=node.id,
+            idempotency_key=uuid4().hex,
+            input_hash="a" * 64,
+            status="running",
+            created_by=recovery.user.id,
+            input_snapshot={},
+        )
+        session.add(run)
+        await session.commit()
+        with pytest.raises(ProviderRateLimitedError) as excinfo:
+            await provider_execution._execute_unified_media_node_run(
+                session,
+                run=run,
+                node=node,
+                node_type="video",
+                snap={},
+                obj_store=SimpleNamespace(),
+                prompt="test",
+                canonical_image_bytes=None,
+                lead_identity_required=False,
+                has_canonical_binding=False,
+            )
+        assert excinfo.value.details["retry_after_seconds"] == 15.0
+        run_id = run.id
+    async with recovery.factory() as session:
+        op = (
+            await session.scalars(
+                select(ProviderOperation).where(ProviderOperation.node_run_id == run_id)
+            )
+        ).one()
+        assert op.status == "rejected"
+        assert op.error_code == "PROVIDER_RATE_LIMITED"
+        diagnostics = op.response_summary["submission_diagnostics"]
+        assert diagnostics["response_error_code"] == "video_queue_full"
+        assert "视频队列已满" in diagnostics["response_error_message"]

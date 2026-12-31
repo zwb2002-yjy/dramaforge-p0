@@ -43,6 +43,9 @@ _AGNES_IMAGE_HEIGHT = 1312
 _AGNES_VIDEO_NUM_FRAMES = 121
 _AGNES_VIDEO_FRAME_RATE = 24
 _AGNES_VIDEO_DURATION_SECONDS = 5
+# A video_queue_full 503 refuses before creating a task, so retrying after a
+# short wait is safe. It is the only 5xx that maps to the retryable rate limit.
+_AGNES_VIDEO_QUEUE_RETRY_SECONDS = 15.0
 
 
 def normalize_agnes_host(value: str) -> str:
@@ -183,6 +186,18 @@ def _video_submission_diagnostics(
             if content_type.startswith("text/")
             else "other"
         )
+    response_error_code: str | None = None
+    response_error_message: str | None = None
+    if response is not None:
+        payload = _json_object(response)
+        raw_code = payload.get("code")
+        if isinstance(raw_code, str) and not contains_private_value(raw_code):
+            response_error_code = raw_code[:64]
+        raw_message = payload.get("message")
+        if not isinstance(raw_message, str) and isinstance(payload.get("error"), dict):
+            raw_message = payload["error"].get("message")
+        if isinstance(raw_message, str) and not contains_private_value(raw_message):
+            response_error_message = raw_message[:200]
     origin = urlsplit(host)
     hostname = origin.hostname or "invalid-host"
     authority = f"[{hostname}]" if ":" in hostname else hostname
@@ -199,6 +214,8 @@ def _video_submission_diagnostics(
         edge_request_id=header("cf-ray", 200),
         response_server=header("server", 100),
         response_type=response_type,
+        response_error_code=response_error_code,
+        response_error_message=response_error_message,
         network_error=network_error,
     )
 
@@ -1024,15 +1041,25 @@ class AgnesRuntime:
                 wire=request.wire_request,
                 response=response,
             )
+            # Agnes refuses with HTTP 503 code=video_queue_full before creating
+            # a task. That is a retryable refusal, not a terminal create failure:
+            # the caller requeues the same run after retry_after_seconds.
+            queue_full = response.status_code == 503 and data.get("code") == "video_queue_full"
             return SubmissionResult(
                 status="failed",
                 error_code=(
-                    _error_code(response.status_code)
+                    "PROVIDER_RATE_LIMITED"
+                    if queue_full
+                    else _error_code(response.status_code)
                     if response.status_code >= 400
                     else "PROVIDER_RESPONSE_INVALID"
                 ),
                 error=f"Agnes video HTTP {response.status_code}; no task ID",
-                retry_after_seconds=_retry_after_seconds(response),
+                retry_after_seconds=(
+                    _AGNES_VIDEO_QUEUE_RETRY_SECONDS
+                    if queue_full
+                    else _retry_after_seconds(response)
+                ),
                 http_status=response.status_code,
                 request_fingerprint=_request_fingerprint(request.wire_request),
                 request_summary=request.safe_request_summary,
