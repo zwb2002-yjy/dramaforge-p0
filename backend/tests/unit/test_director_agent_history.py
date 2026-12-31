@@ -451,6 +451,46 @@ async def test_interjections_are_durable_and_checkpoint_sequence_controls_replay
     ]
 
 
+async def test_history_request_cache_reuses_thread_counts_and_boundaries(
+    agent_world: AgentWorld,
+) -> None:
+    from sqlalchemy import event
+
+    world = agent_world
+    thread = await world.service.open_thread(AgentThreadCreate())
+    for number in range(1, 6):
+        await _turn(world, thread.id, number)
+
+    async def measure(shared: bool) -> int:
+        async with world.factory() as session:
+            statements: list[str] = []
+            engine = session.bind.sync_engine
+
+            def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+                statements.append(statement)
+
+            event.listen(engine, "before_cursor_execute", record)
+            try:
+                cache: dict[str, object] | None = {} if shared else None
+                for offset in range(3):
+                    await load_agent_history(
+                        session,
+                        project_id=world.service.project_id,
+                        thread_id=thread.id,
+                        max_turn_groups=1,
+                        offset_groups=offset,
+                        model_visible=True,
+                        history_cache=cache,
+                    )
+            finally:
+                event.remove(engine, "before_cursor_execute", record)
+            return sum(
+                1 for sql in statements if sql.lstrip().upper().startswith("SELECT")
+            )
+
+    assert await measure(shared=True) < await measure(shared=False)
+
+
 async def test_interrupted_turns_are_status_advisories_excluding_unfinished_content(
     agent_world: AgentWorld,
 ) -> None:
