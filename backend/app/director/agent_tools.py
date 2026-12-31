@@ -103,6 +103,7 @@ from app.director.library_tools import (
     LibraryRequest,
     ReferenceListInput,
 )
+from app.director.saved_film_plan import SavedNarrationRead, saved_narration_index
 from app.director.story_cast_setup import STORY_CAST_TOOL, StoryCastProposalInput
 from app.director.tool_input_diagnostics import input_issues, validation_locations
 from app.editing.adapter import EditingAdapter
@@ -419,6 +420,9 @@ class EpisodeRead(_Strict):
         default=(), exclude_if=lambda value: not value,
     )
     more_film_edits: bool = Field(default=False, exclude_if=lambda value: not value)
+    saved_narrations: tuple[SavedNarrationRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value,
+    )
     id: UUID
     episode_number: int
     title: str | None
@@ -655,10 +659,13 @@ _SPEAKER_PROPOSAL = _Definition(
 
 _DELIVERY_PLAN = _Definition(
     "project_delivery_plan_propose",
-    "Use saved_film for an explicitly subtitle-only saved story: select numbered shots, "
-    "current versions, reuse/generate, subtitles and timing. Server loads saved story/settings. "
-    "For a new independent cut preserving an old one, copy episode_get.film_edits.basis into "
-    "fork_edit_from; only if requested. Clarify multiple choices. No old cuts/audio import. "
+    "saved_film: numbered saved shots/versions, visual, subtitle, timing. Server loads settings. "
+    "Choose subtitle_only or selected_voice: each clip dialogue (saved speaker version), "
+    "narration (episode_get key/hash), or silent. Use voice_capabilities binding/voice. "
+    "Empty voiced subtitle copies exact text. One audio per shot; don't omit requested speech. "
+    "Ask about missing choices/models; count each visual and voice call. "
+    "For an explicitly requested new cut copy episode_get.film_edits.basis to fork_edit_from; "
+    "clarify multiple choices. No automatic old cuts/audio import. "
     "Otherwise draft complete_film (episodes, story, exact media, edited clips, MP4 and available "
     "subtitles) or revision for explicit confirmation. Give generations stable keys and after "
     "lists; clips cite their episode's generation_key. Use numbered draft shots and exact output "
@@ -718,7 +725,7 @@ _FILM_PLAN_SECTION = _Definition(
 )
 
 _EPISODE_GET = _Definition(
-    "episode_get", "Read one formal episode and its precise revision target.",
+    "episode_get", "Read a formal episode, revision target and saved narration identities.",
     EpisodeInput, EpisodeRead, ("project",),
 )
 
@@ -726,7 +733,7 @@ _EPISODE_GET = _Definition(
 # previously frozen UUID spec unchanged for actual revision requests.
 _EPISODE_BY_NUMBER = _Definition(
     "episode_get",
-    "Read a saved episode in this project by its exact number to check story continuity. "
+    "Read a saved episode by number, including the key/hash of adopted narration segments. "
     "Use the returned identity and version. Episode-only decisions do not apply to other episodes.",
     EpisodeNumberInput, EpisodeRead, ("project",),
 )
@@ -1388,7 +1395,14 @@ class ToolExecutor:
                 edit_choices, more = await EditingAdapter(session).film_edit_choices(
                     project_id=project.id, episode_id=episode.id,
                 ) if context.scope_type == "project" else ([], False)
+                narrations = (
+                    await saved_narration_index(
+                        session, project_id=project.id, episode_number=episode.episode_number,
+                    )
+                    if context.goal_planning else ()
+                )
                 return EpisodeRead(
+                    saved_narrations=narrations,
                     id=episode.id, episode_number=episode.episode_number, title=episode.title,
                     film_edits=tuple(FilmEditChoiceRead(
                         basis=FilmEditFork(

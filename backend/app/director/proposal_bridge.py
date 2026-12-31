@@ -255,7 +255,27 @@ class ProposalBridge:
                             session, turn=turn, project=project, basis=sources,
                         )
                     if call.name == "project_delivery_plan_propose":
+                        from app.director.saved_film_plan import (
+                            preserve_saved_voice_scope,
+                            remember_saved_voice_request,
+                            require_saved_voice_model_read,
+                        )
+
+                        if remember_saved_voice_request(turn, call.arguments):
+                            await session.flush()
                         plan_input = DeliveryPlanProposalInput.model_validate(call.arguments)
+                        preserve_saved_voice_scope(
+                            turn, saved=plan_input.saved_film, complete=plan_input.complete_film,
+                        )
+                        if turn.response_summary.get("saved_voice_requested") is True:
+                            await session.flush()
+                        if (
+                            plan_input.saved_film is not None
+                            and plan_input.saved_film.audio_mode == "selected_voice"
+                        ):
+                            await require_saved_voice_model_read(
+                                session, turn=turn, project=project, sources=self._sources,
+                            )
                         await self._sources.check_timing_before_proposal(
                             session, project=project, turn=turn,
                         )
@@ -303,6 +323,7 @@ class ProposalBridge:
                                     session, project=project, actor=owner,
                                     run=run, turn=turn, selection=plan_input.saved_film,
                                     max_provider_calls=plan_input.max_provider_calls,
+                                    source_basis=sources,
                                 )
                             plan, proposal_id = await planner.propose_complete_film(
                                 turn, film=film,
@@ -372,7 +393,11 @@ class ProposalBridge:
                         data=proposal.model_dump(mode="json"),
                         observed_versions=proposal.observed_versions,
                     ).model_dump(mode="json")
-                except (ValidationError, ValidationAppError, ConflictError, NotFoundError) as exc:
+                except (ValidationError, AppError) as exc:
+                    if not isinstance(exc, (
+                        ValidationError, ValidationAppError, ConflictError, NotFoundError,
+                    )) and exc.code != "PROVIDER_NOT_CONFIGURED":
+                        raise
                     if natural:
                         # SQLAlchemy expires any Turn fields modified by the rolled-back draft.
                         await session.refresh(turn)
@@ -385,6 +410,8 @@ class ProposalBridge:
                         and call.name in {"project_delivery_plan_propose", SHOT_BATCH_TOOL}
                     ):
                         code = detail
+                    elif isinstance(exc, AppError) and exc.code == "PROVIDER_NOT_CONFIGURED":
+                        code = "ProductionModelRequired"
                     elif detail == "PROPOSAL_TARGET_CHANGED":
                         code = "ProposalTargetChanged"
                     elif isinstance(exc, ConflictError) or detail in (
@@ -405,6 +432,20 @@ class ProposalBridge:
                         code = "ShotPromptReadRequired"
                     elif detail == "SHOT_PROMPT_COVERAGE_REQUIRED":
                         code = "ShotPromptCoverageRequired"
+                    elif detail == "COMPLETE_FILM_DIALOGUE_SPEAKER_UNAVAILABLE":
+                        code = "SavedDialogueSpeakerRequired"
+                    elif detail in {"VOICE_SELECTION_REQUIRED", "VOICE_UNKNOWN_FOR_BINDING"}:
+                        code = "VoiceSelectionRequired"
+                    elif detail == "SAVED_FILM_VOICE_SOURCE_READ_REQUIRED":
+                        code = "SavedVoiceSourceReadRequired"
+                    elif detail == "SAVED_FILM_VOICE_MODEL_READ_REQUIRED":
+                        code = "SavedVoiceModelReadRequired"
+                    elif detail == "SAVED_FILM_VOICE_SCOPE_REQUIRED":
+                        code = "SavedVoiceScopeRequired"
+                    elif detail in {
+                        "SAVED_FILM_DIALOGUE_REQUIRED", "SAVED_FILM_VOICE_SUBTITLE_MISMATCH",
+                    }:
+                        code = "SavedVoiceTextRequired"
                     elif detail == "FLOW_PRODUCTION_LIMIT":
                         code = "PROPOSAL_INPUT_INVALID"
                         diagnostics.append({"location": ["max_provider_calls"], "reason": "limit"})

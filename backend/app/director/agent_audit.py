@@ -92,6 +92,36 @@ _ERRORS: dict[str, tuple[str, bool, str]] = {
     "PROPOSAL_PRECONDITION_FAILED": (
         "Current project facts do not permit this proposal.", False, "none",
     ),
+    "ProductionModelRequired": (
+        "A production model is unavailable. Read capabilities and ask the user to configure "
+        "or select a supported binding; do not silently substitute or drop requested audio.",
+        False, "none",
+    ),
+    "SavedDialogueSpeakerRequired": (
+        "The saved shot must have one confirmed speaking character and exact adopted version. "
+        "Ask the user who should speak; never guess or convert dialogue into narration.",
+        False, "none",
+    ),
+    "VoiceSelectionRequired": (
+        "The selected voice is unavailable. Read voice_capabilities and ask the user.",
+        False, "none",
+    ),
+    "SavedVoiceSourceReadRequired": (
+        "Read the saved episode and dialogue shots before proposing their protected audio.",
+        True, "correct_input",
+    ),
+    "SavedVoiceTextRequired": (
+        "Use the exact saved dialogue or narration; do not invent or change its subtitle.",
+        True, "correct_input",
+    ),
+    "SavedVoiceScopeRequired": (
+        "Keep the requested voice slots. Ask the user before omitting dialogue or narration "
+        "or making a subtitle-only version.", False, "none",
+    ),
+    "SavedVoiceModelReadRequired": (
+        "Read voice_capabilities before proposing an explicit saved voice selection.",
+        True, "correct_input",
+    ),
     "ToolTransactionRequired": ("A durable proposal transaction is required.", False, "none"),
     "TOOL_COMPLETION_UNCONFIRMED": (
         "The turn stopped before a tool receipt was saved; do not replay this call.",
