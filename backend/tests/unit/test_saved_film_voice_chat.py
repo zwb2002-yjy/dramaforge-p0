@@ -121,7 +121,9 @@ async def test_ordinary_saved_voice_plan_is_frozen_and_apply_remains_explicit(
         )
         frames = []
         for shot, seed in zip(shots, "abc", strict=True):
-            frame, _, _ = await _formal(session, actor, project, shot, keyframe=True, hash_seed=seed)
+            frame, _, _ = await _formal(
+                session, actor, project, shot, keyframe=True, hash_seed=seed,
+            )
             frames.append(frame)
         old_basis = None
         if failure == "fork":
