@@ -27,9 +27,12 @@ def test_compose_runs_healthcheck_with_the_worker_supervisor() -> None:
     assert worker["healthcheck"]["test"] == ["CMD", "python", "-m", "app.workers.healthcheck"]
     assert worker["command"] == ["python", "-m", "app.workers.supervisor"]
     assert "REDIS_URL" in worker["environment"]
-    assert {"ARQ_DEFAULT_QUEUE_NAME", "ARQ_HEAVY_QUEUE_NAME", "ARQ_ENCODE_QUEUE_NAME", "DIRECTOR_QUEUE_NAME"} <= (
-        worker["environment"].keys()
-    )
+    assert {
+        "ARQ_DEFAULT_QUEUE_NAME",
+        "ARQ_HEAVY_QUEUE_NAME",
+        "ARQ_ENCODE_QUEUE_NAME",
+        "DIRECTOR_QUEUE_NAME",
+    } <= worker["environment"].keys()
 
 
 @pytest.fixture

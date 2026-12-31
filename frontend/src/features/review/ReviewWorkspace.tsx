@@ -112,6 +112,7 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
     queryKey: queryKeys.shot.list(projectId),
     queryFn: () => fetchProjectShots(projectId),
     enabled: Boolean(projectId),
+    staleTime: 10_000,
   });
   const shotId = explicitTarget
     ? (target?.shotId ?? null)

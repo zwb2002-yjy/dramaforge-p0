@@ -163,6 +163,7 @@ function ProjectStudio({ project, search, onNavigate, onResume }: ProjectWorkben
   const shots = useQuery({
     queryKey: queryKeys.shot.list(projectId),
     queryFn: () => fetchProjectShots(projectId),
+    staleTime: 10_000,
   });
   const scenes = useQuery({
     queryKey: queryKeys.scene.summaries(projectId),
