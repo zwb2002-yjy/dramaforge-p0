@@ -56,9 +56,11 @@ async def event_stream(
 
     async def gen() -> AsyncIterator[str]:
         yield ": connected\n\n"
-        stream = default_sse_hub.stream(last_event_id=last_event_id, workspace_id=str(workspace_id))
+        stream = default_sse_hub.stream_batches(
+            last_event_id=last_event_id, workspace_id=str(workspace_id)
+        )
         async with aclosing(stream):
-            async for envelope in stream:
+            async for batch in stream:
                 if await request.is_disconnected():
                     break
                 try:
@@ -66,13 +68,38 @@ async def event_stream(
                         break
                 except ValueError:
                     break
-                if envelope is not None and envelope.event == DIRECTOR_TURN_EVENT:
-                    async with factory() as reader:
-                        if not await _director_event_visible(
-                            reader, envelope, actor_id=owner_id, workspace_id=workspace_id,
-                        ):
-                            continue
-                yield ": keepalive\n\n" if envelope is None else format_sse(envelope)
+                if batch is None:
+                    yield ": keepalive\n\n"
+                    continue
+                if not any(
+                    envelope.event == DIRECTOR_TURN_EVENT for envelope in batch
+                ):
+                    for envelope in batch:
+                        yield format_sse(envelope)
+                    continue
+                visible_projects: dict[UUID, bool] = {}
+                async with factory() as reader:
+                    for envelope in batch:
+                        if envelope.event == DIRECTOR_TURN_EVENT:
+                            if (
+                                envelope.data.get("actor_id") != str(owner_id)
+                                or envelope.data.get("workspace_id") != str(workspace_id)
+                            ):
+                                continue
+                            try:
+                                project_id = UUID(str(envelope.data["project_id"]))
+                            except (KeyError, ValueError):
+                                continue
+                            if project_id not in visible_projects:
+                                visible_projects[project_id] = await _director_event_visible(
+                                    reader,
+                                    envelope,
+                                    actor_id=owner_id,
+                                    workspace_id=workspace_id,
+                                )
+                            if not visible_projects[project_id]:
+                                continue
+                        yield format_sse(envelope)
 
     return StreamingResponse(
         gen(), media_type="text/event-stream",

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 from app.api.v1 import events
-from app.events.sse import SseHub
+from app.events.sse import DIRECTOR_TURN_EVENT, SseHub
 from app.shared.security import SESSION_COOKIE, issue_session_token
 
 
@@ -96,3 +96,54 @@ async def test_route_releases_database_and_checks_session_before_sending(monkeyp
     hub.publish(event="production.facts.v1", data={"workspace_id": str(workspace.id)})
     with pytest.raises(StopAsyncIteration):
         await anext(response.body_iterator)
+
+
+@pytest.mark.asyncio
+async def test_route_dedupes_project_authorization_across_a_replay_batch(monkeypatch) -> None:
+    hub = SseHub()
+    user, workspace = SimpleNamespace(id=uuid4()), SimpleNamespace(id=uuid4())
+    secret = "local-session-test-key"
+    request = SimpleNamespace(
+        cookies={SESSION_COOKIE: issue_session_token(user_id=user.id, secret=secret)},
+        is_disconnected=AsyncMock(return_value=False),
+    )
+
+    class ReaderContext:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *_args):
+            return None
+
+    monkeypatch.setattr(events, "default_sse_hub", hub)
+    monkeypatch.setattr(events, "async_sessionmaker", lambda **_kwargs: ReaderContext)
+    check = AsyncMock(return_value=True)
+    monkeypatch.setattr(events, "_director_event_visible", check)
+    response = await events.event_stream(
+        request,
+        user,
+        workspace,
+        AsyncMock(),
+        SimpleNamespace(session_secret=secret),
+        last_event_id=None,
+    )
+    assert await anext(response.body_iterator) == ": connected\n\n"
+    project_id = uuid4()
+    for sequence in (1, 2):
+        hub.publish(
+            event=DIRECTOR_TURN_EVENT,
+            data={
+                "workspace_id": str(workspace.id),
+                "project_id": str(project_id),
+                "actor_id": str(user.id),
+                "turn_id": str(uuid4()),
+                "kind": "token_delta",
+                "sequence": sequence,
+            },
+        )
+    # One publish per event wakes the stream separately; enqueue both before
+    # resuming so the route sees one batch for the same project.
+    check.reset_mock()
+    events_seen = [await anext(response.body_iterator), await anext(response.body_iterator)]
+    assert all(DIRECTOR_TURN_EVENT in item for item in events_seen)
+    assert check.await_count == 1

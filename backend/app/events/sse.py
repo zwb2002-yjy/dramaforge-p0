@@ -77,6 +77,47 @@ class SseHub:
             return list(self._events)
         return list(self._events)[sequence - first_sequence + 1 :]
 
+    async def stream_batches(
+        self,
+        *,
+        last_event_id: str | None = None,
+        workspace_id: str | None = None,
+        heartbeat_seconds: float = SSE_HEARTBEAT_SECONDS,
+    ) -> AsyncGenerator[list[SseEnvelope] | None, None]:
+        """Yield replay/live batches so one route can dedupe per-batch checks."""
+        if last_event_id:
+            SSE_RECONNECT_TOTAL.inc()
+        cursor = last_event_id
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + heartbeat_seconds
+        while True:
+            batch: list[SseEnvelope] = []
+            for env in self.since(cursor):
+                cursor = env.id
+                if workspace_id is None or str(env.data.get("workspace_id")) == workspace_id:
+                    batch.append(env)
+            if batch:
+                deadline = loop.time() + heartbeat_seconds
+                yield batch
+                continue
+            if loop.time() >= deadline:
+                yield None
+                deadline = loop.time() + heartbeat_seconds
+            if self._events and self._events[-1].id != cursor:
+                continue
+            waiter = asyncio.Event()
+            waiters = self._waiters.setdefault(workspace_id, set())
+            waiters.add(waiter)
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await waiter.wait()
+            except TimeoutError:
+                pass
+            finally:
+                waiters.discard(waiter)
+                if not waiters:
+                    self._waiters.pop(workspace_id, None)
+
     async def stream(
         self,
         *,
