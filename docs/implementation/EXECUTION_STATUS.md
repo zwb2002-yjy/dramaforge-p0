@@ -216,6 +216,10 @@ agnes-image-2.5-flash，1K 16:9），未确认执行、未新增 NodeRun 或 Pro
 container-gates 在 frontend-browser 组失败：`api:check` 报 `generated.ts is stale`（新增的
 `response_error_code`/`response_error_message` 字段未同步到前端生成类型）。已用当前源码重新导出 OpenAPI
 并重生成 `frontend/src/shared/api/generated.ts`（`13ffe357`），容器内 `api:check` 通过（generated.ts is up to date）。
+`13ffe357` 的 [远端回归](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52924354803)
+container-gates 通过：后端 3580 通过、PG 364、媒体资源 16、网关 1、LiteLLM 45、前端 115 个文件 929 项、
+Chromium 216、机构版 14，`api:check` 通过（574 个生成 schema）；整次运行仍因 python-dependencies 的
+Pillow CVE 失败（预期，无修复版本）。
 
 ## 机构版总候选验收
 
