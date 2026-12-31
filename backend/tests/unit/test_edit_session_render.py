@@ -21,9 +21,10 @@ from app.production.edit_session_render import (
     create_edit_session_render,
     execute_edit_session_render,
 )
+from app.production.render_inputs import MAX_RENDER_SINGLE_INPUT_BYTES
 from app.production.service import GraphService
 from app.production.session_exports import SessionExports
-from app.shared.errors import ConflictError
+from app.shared.errors import ConflictError, ValidationAppError
 from app.storage.minio_store import reset_object_store_for_tests
 from app.workers.render_context import resolve_manual_render_context
 from sqlalchemy import select
@@ -34,7 +35,8 @@ MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isomclip-payload"
 
 
 async def _exported_session(
-    session: AsyncSession, *, clips: int = 1, export_format: str = "timeline_json"
+    session: AsyncSession, *, clips: int = 1, export_format: str = "timeline_json",
+    music: bool = False,
 ):
     project, user, shot, artifact = await _shot(session)
     assert artifact is not None
@@ -44,6 +46,24 @@ async def _exported_session(
     artifact.content_hash = stored.content_hash
     artifact.byte_size = stored.byte_size
     artifact.mime_type = "video/mp4"
+    music_artifact = None
+    metadata: dict[str, str | float] = {}
+    if music:
+        music_stored = await store.put_bytes(
+            object_key=f"obj/{uuid4().hex}", data=b"ID3-music", mime_type="audio/mpeg"
+        )
+        music_artifact = Artifact(
+            project_id=project.id,
+            artifact_type="audio",
+            storage_state="available",
+            object_key=music_stored.object_key,
+            content_hash=music_stored.content_hash,
+            mime_type="audio/mpeg",
+            byte_size=music_stored.byte_size,
+        )
+        session.add(music_artifact)
+        await session.flush()
+        metadata = {"music_artifact_id": str(music_artifact.id), "music_volume": 0.25}
     await session.flush()
     adapter = EditingAdapter(session)
     row = await adapter.create_session(project_id=project.id, user_id=user.id, name="Edit")
@@ -53,7 +73,7 @@ async def _exported_session(
     saved = await adapter.save_timeline(
         project_id=project.id,
         session_id=row.id,
-        timeline={"schema_version": 2, "clips": clips, "metadata": {}},
+        timeline={"schema_version": 2, "clips": clips, "metadata": metadata},
         expected_session_version=1,
     )
     await session.commit()
@@ -65,7 +85,7 @@ async def _exported_session(
         idempotency_key=f"export-{uuid4().hex}",
     )
     await session.commit()
-    return project, user, shot, artifact, saved, export, store
+    return project, user, shot, artifact, saved, export, store, music_artifact
 
 
 @pytest.mark.asyncio
@@ -74,7 +94,7 @@ async def test_render_freezes_the_version_and_delivers_mp4_and_srt(
     session: AsyncSession,
     export_format: str,
 ) -> None:
-    project, user, _shot_row, _artifact, saved, export, store = await _exported_session(
+    project, user, _shot_row, _artifact, saved, export, store, _music = await _exported_session(
         session, export_format=export_format
     )
     run = await create_edit_session_render(
@@ -343,7 +363,7 @@ async def test_manual_render_inherits_plan_context_after_a_later_edit(
     )
     from app.workers.planned_dispatch import require_node_run_dispatch
 
-    project, user, shot, artifact, saved, _, store = await _exported_session(
+    project, user, shot, artifact, saved, _, store, _music = await _exported_session(
         session, export_format="mp4",
     )
     scene = await session.get(Scene, shot.scene_id)
@@ -493,7 +513,9 @@ async def test_manual_render_inherits_plan_context_after_a_later_edit(
 
 @pytest.mark.asyncio
 async def test_dispatch_is_idempotent_per_frozen_snapshot(session: AsyncSession) -> None:
-    project, user, _shot_row, _artifact, saved, export, _store = await _exported_session(session)
+    project, user, _shot_row, _artifact, saved, export, _store, _music = await _exported_session(
+        session
+    )
     first = await create_edit_session_render(
         session, project_id=project.id, session_id=saved.id, export_id=export.id, actor_id=user.id,
         resolve_context=resolve_manual_render_context,
@@ -515,7 +537,9 @@ async def test_dispatch_is_idempotent_per_frozen_snapshot(session: AsyncSession)
 
 @pytest.mark.asyncio
 async def test_a_stale_export_cannot_render_a_newer_session(session: AsyncSession) -> None:
-    project, user, shot, artifact, saved, export, _store = await _exported_session(session)
+    project, user, shot, artifact, saved, export, _store, _music = await _exported_session(
+        session
+    )
     replacement = Artifact(
         project_id=project.id,
         artifact_type="video",
@@ -549,7 +573,9 @@ async def test_a_stale_export_cannot_render_a_newer_session(session: AsyncSessio
 
 
 async def test_failed_render_retries_once_with_same_receipt(session):
-    project, user, _, _, saved, export, _ = await _exported_session(session, export_format="mp4")
+    project, user, _, _, saved, export, _, _music = await _exported_session(
+        session, export_format="mp4"
+    )
     args = dict(
         project_id=project.id, session_id=saved.id, export_id=export.id, actor_id=user.id,
         resolve_context=resolve_manual_render_context,
@@ -576,3 +602,72 @@ async def test_failed_render_retries_once_with_same_receipt(session):
             idempotency_key=export.idempotency_key,
             requested_by=user.id,
         )
+
+
+@pytest.mark.asyncio
+async def test_episode_render_freezes_and_mixes_background_music(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.production import timeline_renderer
+
+    project, user, _shot, _artifact, saved, export, store, music = await _exported_session(
+        session, export_format="mp4", music=True
+    )
+    assert music is not None
+    run = await create_edit_session_render(
+        session,
+        project_id=project.id,
+        session_id=saved.id,
+        export_id=export.id,
+        actor_id=user.id,
+        resolve_context=resolve_manual_render_context,
+    )
+    await session.commit()
+    assert run.input_snapshot["music"] == {
+        "artifact_id": str(music.id),
+        "volume": 0.25,
+    }
+    assert run.input_snapshot["source_hashes"][str(music.id)] == music.content_hash
+
+    captured: dict[str, object] = {}
+    original = timeline_renderer.render_timeline
+
+    async def spy(*args, **kwargs):
+        captured.update(kwargs)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(timeline_renderer, "render_timeline", spy)
+    materialized = await GraphService(session).materialize_definition(
+        version_id=run.graph_version_id
+    )
+    await execute_edit_session_render(
+        session,
+        run=run,
+        node=materialized.nodes["edit_session_render"],
+        obj_store=store,
+    )
+    await session.commit()
+    assert captured["music_volume"] == 0.25
+    music_path = captured["music_path"]
+    assert music_path is not None and Path(str(music_path)).name == str(music.id)
+
+
+@pytest.mark.asyncio
+async def test_episode_render_rejects_oversized_input_before_queue(
+    session: AsyncSession,
+) -> None:
+    project, user, _shot, artifact, saved, export, _store, _music = await _exported_session(
+        session, export_format="mp4"
+    )
+    artifact.byte_size = MAX_RENDER_SINGLE_INPUT_BYTES + 1
+    await session.flush()
+    with pytest.raises(ValidationAppError) as rejected:
+        await create_edit_session_render(
+            session,
+            project_id=project.id,
+            session_id=saved.id,
+            export_id=export.id,
+            actor_id=user.id,
+            resolve_context=resolve_manual_render_context,
+        )
+    assert rejected.value.details["code"] == "RENDER_INPUT_TOO_LARGE"

@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.work_scopes import select_node_run_scope
@@ -27,6 +26,11 @@ from app.production.private_edit_provenance import (
     check_private_render_grants,
     freeze_private_render_grants,
     private_grants,
+)
+from app.production.render_inputs import (
+    enforce_render_input_limits,
+    include_render_music,
+    render_music,
 )
 from app.production.timeline_renderer import (
     TimelineRenderClip,
@@ -55,20 +59,7 @@ async def _inputs(
             media = rows.get(UUID(observed["artifact_id"]))
             if media is None or media.content_hash != observed.get("artifact_hash"):
                 raise ValidationAppError("剪辑选用的媒体已变化，请重新核对")
-    music_id = (document.get("metadata") or {}).get("music_artifact_id")
-    if music_id:
-        music = await session.scalar(
-            select(Artifact).where(
-                Artifact.id == UUID(str(music_id)),
-                Artifact.project_id == project_id,
-                Artifact.artifact_type == "audio",
-                Artifact.storage_state == "available",
-                Artifact.deleted_at.is_(None),
-            )
-        )
-        if music is None:
-            raise ValidationAppError("当前项目的背景音乐不可用")
-        rows[music.id] = music
+    await include_render_music(session, project_id, document, rows)
     return rows
 
 
@@ -142,10 +133,9 @@ async def render_typed_film(
         )
     if {str(k): v.content_hash for k, v in rows.items()} != snapshot.get("source_hashes"):
         raise ValidationAppError("成片输入已变化")
-    if sum(row.byte_size for row in rows.values()) > max_input_bytes or any(
-        row.byte_size <= 0 or row.byte_size > max_single_bytes for row in rows.values()
-    ):
-        raise ValidationAppError("成片输入超出本机处理范围")
+    enforce_render_input_limits(
+        rows, max_input_bytes=max_input_bytes, max_single_bytes=max_single_bytes
+    )
     paths: dict[str, Path] = {}
     await session.commit()
     for artifact_id, media in rows.items():
@@ -185,14 +175,16 @@ async def render_typed_film(
         }
         for item, clip in zip(ordered, clips, strict=True)
     ]
-    metadata = document.get("metadata", {})
+    music = render_music(document)
     try:
         rendered = await render_timeline(
             clips,
             lineage=snapshot["timeline_hash"],
             output_path=directory / "final.mp4",
-            music_path=paths.get(str(metadata.get("music_artifact_id"))),
-            music_volume=float(metadata.get("music_volume", 0.12)),
+            music_path=(
+                paths.get(str(music.artifact_id)) if music.artifact_id is not None else None
+            ),
+            music_volume=music.volume,
             normalize_visual=any(
                 item.media_kind != "audio" and item.source.asset_version_reference_id is not None
                 for item in private_inputs

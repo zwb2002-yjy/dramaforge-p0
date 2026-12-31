@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -58,6 +59,12 @@ from app.production.render_context_provenance import (
     complete_render_context_grants,
     read_render_context,
 )
+from app.production.render_inputs import (
+    DEFAULT_MUSIC_VOLUME,
+    enforce_render_input_limits,
+    include_render_music,
+    resolve_render_music_artifact,
+)
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 from app.shared.production_source_evidence import RENDER_CONTEXT_SOURCE_EVIDENCE
 from app.storage.minio_store import ObjectStore
@@ -69,6 +76,36 @@ EDIT_RENDER_NODE_KEY = EDIT_RENDER_NODE
 def _snapshot_hash(snapshot: dict[str, Any]) -> str:
     encoded = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _frozen_music(snapshot: dict[str, Any]) -> tuple[UUID | None, float]:
+    raw = snapshot.get("music")
+    if raw is None:
+        return None, DEFAULT_MUSIC_VOLUME
+    if not isinstance(raw, dict):
+        raise ValidationAppError(
+            "render music settings are invalid", details={"code": "RENDER_SNAPSHOT_INVALID"}
+        )
+    raw_id = raw.get("artifact_id")
+    artifact_id: UUID | None = None
+    if raw_id is not None and raw_id != "":
+        try:
+            artifact_id = UUID(str(raw_id))
+        except ValueError as exc:
+            raise ValidationAppError(
+                "render music identity is invalid", details={"code": "RENDER_SNAPSHOT_INVALID"}
+            ) from exc
+    try:
+        volume = float(raw.get("volume", DEFAULT_MUSIC_VOLUME))
+    except (TypeError, ValueError) as exc:
+        raise ValidationAppError(
+            "render music volume is invalid", details={"code": "RENDER_SNAPSHOT_INVALID"}
+        ) from exc
+    if not math.isfinite(volume) or not 0 <= volume <= 1:
+        raise ValidationAppError(
+            "render music volume is invalid", details={"code": "RENDER_SNAPSHOT_INVALID"}
+        )
+    return artifact_id, volume
 
 
 async def create_edit_session_render(
@@ -172,6 +209,8 @@ async def create_edit_session_render(
                 raise ConflictError(
                     "saved media has changed", details={"code": "RENDER_INPUT_HASH_MISMATCH"}
                 )
+    music = await include_render_music(session, project_id, document, sources)
+    enforce_render_input_limits(sources)
     snapshot: dict[str, Any] = {
         "source_commit": get_settings().source_commit,
         "node_key": EDIT_RENDER_NODE_KEY,
@@ -180,6 +219,10 @@ async def create_edit_session_render(
         "timeline_version": plan.timeline_version,
         "timeline_hash": plan.timeline_hash,
         "instructions": instructions,
+        "music": {
+            "artifact_id": str(music.artifact_id) if music.artifact_id is not None else None,
+            "volume": music.volume,
+        },
         "public_inputs": [item.model_dump(mode="json") for item in public_inputs],
         "subtitle_input_kind": "saved_text_and_timing",
         "public_source_grants": await freeze_public_render_grants(
@@ -382,6 +425,12 @@ async def execute_edit_session_render(
     artifacts = await resolve_render_sources(
         session, run.project_id, raw_instructions, public_media
     )
+    music_id, music_volume = _frozen_music(snapshot)
+    if music_id is not None:
+        artifacts[music_id] = await resolve_render_music_artifact(
+            session, run.project_id, music_id
+        )
+    enforce_render_input_limits(artifacts)
     private = private_grants(snapshot.get("private_source_grants", []))
     if (
         "private_source_grants" not in snapshot
@@ -463,6 +512,8 @@ async def execute_edit_session_render(
                 clips,
                 lineage=str(snapshot.get("timeline_hash") or run.input_hash),
                 output_path=directory / "edit-session.mp4",
+                music_path=paths.get(str(music_id)) if music_id is not None else None,
+                music_volume=music_volume,
                 normalize_visual=any(
                     item.selection.media_kind != "audio"
                     and item.selection.source.asset_version_reference_id is not None

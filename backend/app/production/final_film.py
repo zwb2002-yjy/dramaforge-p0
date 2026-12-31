@@ -64,6 +64,11 @@ from app.production.render_context_provenance import (
     complete_render_context_grants,
     read_render_context,
 )
+from app.production.render_inputs import (
+    MAX_RENDER_INPUT_BYTES,
+    MAX_RENDER_SINGLE_INPUT_BYTES,
+    music_volume_from_metadata,
+)
 from app.production.series_delivery import require_delivered_render_media
 from app.production.timeline_voice_fit import TimelineVoiceFitRead
 from app.providers.voice_config import freeze_project_voice
@@ -98,8 +103,8 @@ _PENDING = frozenset({"queued", "running", "cancel_requested"})
 _FINAL_FILM_GRAPH_KEY = FINAL_FILM_NODE
 _FINAL_FILM_FORMAT = FINAL_FILM_FORMAT
 logger = logging.getLogger(__name__)
-_MAX_FINAL_FILM_INPUT_BYTES = 8 * 1024 * 1024 * 1024
-_MAX_INPUT_MEDIA_BYTES = 512 * 1024 * 1024
+_MAX_FINAL_FILM_INPUT_BYTES = MAX_RENDER_INPUT_BYTES
+_MAX_INPUT_MEDIA_BYTES = MAX_RENDER_SINGLE_INPUT_BYTES
 
 
 async def _cleanup_uploads(session: AsyncSession, *, run_id: UUID, store: ObjectStore) -> None:
@@ -2315,9 +2320,7 @@ async def _render_final_film_media(
             lineage=lineage,
             music_path=music_path,
             output_path=directory / "final.mp4",
-            music_volume=(
-                float(metadata.get("music_volume", 0.12)) if isinstance(metadata, dict) else 0.12
-            ),
+            music_volume=music_volume_from_metadata(metadata),
         )
     except TimelineRenderError as exc:
         raise ValidationAppError(str(exc), details={"code": "FINAL_FILM_RENDER_FAILED"}) from exc
