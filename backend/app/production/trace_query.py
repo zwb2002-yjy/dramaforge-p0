@@ -49,13 +49,16 @@ _SCAN_LIMIT = 2000
 
 # Only application-owned classifications cross the Director model boundary.
 # Error prose, provider responses and request snapshots are never included.
-_DIAGNOSTIC_ERRORS = {
+_PROVIDER_CREATE_CATEGORIES = {
     "PROVIDER_AUTH_FAILED": "authentication",
     "PROVIDER_FORBIDDEN": "permission",
     "PROVIDER_PAYMENT_REQUIRED": "payment_required",
     "PROVIDER_RATE_LIMITED": "rate_limited",
     "PROVIDER_UNAVAILABLE": "provider_unavailable",
     "PROVIDER_BAD_REQUEST": "invalid_input",
+}
+_DIAGNOSTIC_ERRORS = {
+    **_PROVIDER_CREATE_CATEGORIES,
     "PROVIDER_SUBMISSION_UNKNOWN": "submission_unknown",
     "PLANNED_EXECUTION_STALE": "input_changed",
     "MODEL_OPTIONS_CONTRACT_CHANGED": "input_changed",
@@ -277,6 +280,19 @@ async def load_execution_diagnostics(
         # category whitelist below is what keeps prose out of this projection.
         raw_error = fact.error_code or (operation.error_code if operation else None)
         code = raw_error if raw_error in _DIAGNOSTIC_ERRORS else None
+        category_code = code
+        if (
+            code == "PROVIDER_CREATE_FAILED"
+            and operation is not None
+            and operation.status == "failed"
+            and operation.error_code == code
+        ):
+            # Create failures preserve their transport classification separately
+            # from the shared run code. Never project raw provider text.
+            provider_code = operation.response_summary.get("provider_error_code")
+            if isinstance(provider_code, str) and provider_code in _PROVIDER_CREATE_CATEGORIES:
+                category_code = provider_code
+        category = _DIAGNOSTIC_ERRORS.get(category_code or "", "unclassified")
         items.append(ExecutionDiagnostic.model_validate({
             "node_run_id": fact.node_run_id, "node_key": node_keys[run.id],
             "status": fact.status,
@@ -287,8 +303,7 @@ async def load_execution_diagnostics(
             "operation_status": fact.operation_status,
             "operation_outcome_unknown": fact.operation_outcome_unknown,
             "error_code": code,
-            "error_category": _DIAGNOSTIC_ERRORS.get(code or "", "unclassified") if raw_error
-            else None,
+            "error_category": category if raw_error else None,
             "model": _diagnostic_model(run, operation),
             "review": reviews.get(run.id),
         }))

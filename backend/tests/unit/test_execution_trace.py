@@ -337,6 +337,39 @@ async def test_diagnostics_are_frozen_bounded_metadata_and_never_write(session: 
     assert planned.model.manifest_hash == "c" * 64
 
 
+@pytest.mark.parametrize(
+    ("provider_code", "category"),
+    [
+        ("PROVIDER_UNAVAILABLE", "provider_unavailable"),
+        ("PROVIDER_PAYMENT_REQUIRED", "payment_required"),
+        ("PRIVATE payload", "unclassified"),
+        ({"unexpected": True}, "unclassified"),
+    ],
+)
+async def test_create_diagnostics_classify_only_known_provider_codes(
+    session: AsyncSession, provider_code: object, category: str,
+) -> None:
+    run, shot, scope = await _diagnostic_fixture(session)
+    operation = (await session.scalars(select(ProviderOperation).where(
+        ProviderOperation.node_run_id == run.id,
+    ))).one()
+    run.status = operation.status = "failed"
+    run.error_code = operation.error_code = "PROVIDER_CREATE_FAILED"
+    operation.response_summary = {
+        "provider_error_code": provider_code,
+        "create_error": "PRIVATE payload",
+    }
+    await session.flush()
+
+    diagnostics = await ProductionRunFacts(session).diagnostics(
+        scope=scope, request=ExecutionDiagnosticsInput(shot_id=shot.id, node_run_id=run.id),
+    )
+    [item] = diagnostics.items
+    assert item.error_code == "PROVIDER_CREATE_FAILED"
+    assert item.error_category == category
+    assert not item.operation_outcome_unknown
+    assert "PRIVATE" not in diagnostics.model_dump_json()
+
 async def test_diagnostics_filter_shot_before_limiting_and_bind_page_cursor(session: AsyncSession):
     run, shot, scope = await _diagnostic_fixture(session)
     now = datetime.now(UTC)
