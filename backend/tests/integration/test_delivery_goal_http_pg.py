@@ -122,19 +122,19 @@ async def test_complete_film_goal_via_project_conversation(http_agent, monkeypat
             if item["function"]["name"] == "project_delivery_plan_propose"
         ]
         parameters = tool["parameters"]
-        # The contract offers exactly one of a new plan or a revision; the
-        # choice is enforced by oneOf rather than a flat required list.
-        assert set(parameters["properties"]) == {
-            "complete_film",
-            "revision",
-            "max_model_calls",
-            "max_tool_calls",
-            "max_provider_calls",
+        # Exactly one path is permitted: a new detailed plan, a compact saved
+        # story plan, or a revision. The other two keys must be absent.
+        choices = {"complete_film", "saved_film", "revision"}
+        assert set(parameters["properties"]) == choices | {
+            "max_model_calls", "max_tool_calls", "max_provider_calls",
         }
-        assert sorted(parameters["oneOf"], key=lambda branch: sorted(branch["required"])) == [
-            {"not": {"required": ["revision"]}, "required": ["complete_film"]},
-            {"not": {"required": ["complete_film"]}, "required": ["revision"]},
-        ]
+        assert len(parameters["oneOf"]) == len(choices)
+        for branch in parameters["oneOf"]:
+            [selected] = branch["required"]
+            assert selected in choices
+            assert {
+                item["required"][0] for item in branch["not"]["anyOf"]
+            } == choices - {selected}
         calls.append(request.url.path)
         return httpx.Response(
             200,
