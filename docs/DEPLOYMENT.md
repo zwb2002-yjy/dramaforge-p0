@@ -219,6 +219,10 @@ egress enforcement:
   or invalid; the Worker still rechecks it at delivery. A valid setting does not
   prove external reachability. Text-only generation and byte-based references
   do not use this setting.
+  When reference delivery is the sole blocker during a Director production
+  proposal, the conversation explains the administrator requirement without
+  producing a proposal, retrying the request or dropping its references. Scope,
+  permission and version failures retain their existing fail-closed behavior.
 
 ## PostgreSQL connection budget
 
