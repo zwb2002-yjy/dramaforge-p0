@@ -34,6 +34,7 @@ from app.contracts.director_model_tools import (
     VoiceCapabilitiesRead,
 )
 from app.contracts.director_shot_batch import SHOT_BATCH_TOOL, ShotBatchProposalInput
+from app.contracts.film_edit import FilmEditFork
 from app.contracts.film_story_updates import (
     EpisodeStoryText,
     FilmStoryMember,
@@ -104,7 +105,8 @@ from app.director.library_tools import (
 )
 from app.director.story_cast_setup import STORY_CAST_TOOL, StoryCastProposalInput
 from app.director.tool_input_diagnostics import input_issues, validation_locations
-from app.editing.timeline_schema import ClipSource
+from app.editing.adapter import EditingAdapter
+from app.editing.timeline_schema import ClipSource, timeline_hash
 from app.shared.errors import AppError, ValidationAppError
 from app.shared.story_provenance import StoryEntityVersion, StorySourceReadRef
 
@@ -406,7 +408,17 @@ class ShotRead(_Strict):
     formal_story_member: FilmStoryMember
 
 
+class FilmEditChoiceRead(_Strict):
+    basis: FilmEditFork
+    name: str
+    clip_count: int
+
+
 class EpisodeRead(_Strict):
+    film_edits: tuple[FilmEditChoiceRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value,
+    )
+    more_film_edits: bool = Field(default=False, exclude_if=lambda value: not value)
     id: UUID
     episode_number: int
     title: str | None
@@ -645,6 +657,8 @@ _DELIVERY_PLAN = _Definition(
     "project_delivery_plan_propose",
     "Use saved_film for an explicitly subtitle-only saved story: select numbered shots, "
     "current versions, reuse/generate, subtitles and timing. Server loads saved story/settings. "
+    "For a new independent cut preserving an old one, copy episode_get.film_edits.basis into "
+    "fork_edit_from; only if requested. Clarify multiple choices. No old cuts/audio import. "
     "Otherwise draft complete_film (episodes, story, exact media, edited clips, MP4 and available "
     "subtitles) or revision for explicit confirmation. Give generations stable keys and after "
     "lists; clips cite their episode's generation_key. Use numbered draft shots and exact output "
@@ -1371,8 +1385,20 @@ class ToolExecutor:
                 text = EpisodeStoryText(
                     kind="episode", title=episode.title, synopsis=episode.synopsis,
                 )
+                edit_choices, more = await EditingAdapter(session).film_edit_choices(
+                    project_id=project.id, episode_id=episode.id,
+                ) if context.scope_type == "project" else ([], False)
                 return EpisodeRead(
                     id=episode.id, episode_number=episode.episode_number, title=episode.title,
+                    film_edits=tuple(FilmEditChoiceRead(
+                        basis=FilmEditFork(
+                            edit_session_id=edit.id, timeline_version=edit.version,
+                            timeline_hash=timeline_hash(edit.timeline),
+                        ),
+                        name=edit.name, clip_count=len(clips),
+                    ) for edit in edit_choices
+                        if isinstance(clips := edit.timeline.get("clips"), list)),
+                    more_film_edits=more,
                     synopsis=episode.synopsis, version=episode.version,
                     formal_story_member=FilmStoryMember(
                         kind="episode", episode_id=episode.id, version=episode.version,

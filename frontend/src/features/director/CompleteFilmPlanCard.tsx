@@ -27,6 +27,7 @@ const staleReasons: Record<string, string> = {
   project_changed: "项目要求已变化",
   creative_profile_changed: "创作方向或创作设置已变化",
   story_changed: "故事、镜头或提示词已变化",
+  edit_fork_changed: "选定的原剪辑已变化，请重新选择",
 };
 
 type Step = components["schemas"]["CompleteFilmStepPreview"];
@@ -305,6 +306,16 @@ export function CompleteFilmPlanCard({
         次供应商操作，目标累计上限 {plan.max_provider_calls} 次。
       </p>
       {narrationCount > 0 && <p>含 {narrationCount} 段中文旁白，不绑定角色。</p>}
+      {plan.episodes.map(
+        (episode) =>
+          episode.fork_edit_from && (
+            <p key={episode.episode_number}>
+              第 {episode.episode_number} 集：原剪辑 v{episode.fork_edit_from.timeline_version}（
+              {episode.fork_edit_from.edit_session_id.slice(-8)}）及原成片保持不变。
+              新剪辑仅采用本次方案列出的画面、声音与字幕，不会自动导入旧剪辑设置。
+            </p>
+          ),
+      )}
       <FilmImageReferences episodes={plan.episodes} projectId={projectId} />
       {showDeliveryFirst &&
         plan.episodes.map((episode) => (

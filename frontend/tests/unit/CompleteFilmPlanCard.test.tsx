@@ -60,6 +60,24 @@ function fixture(): components["schemas"]["CompleteFilmPreview"] {
 }
 
 describe("Complete film plan in the project conversation", () => {
+  it("distinguishes an explicitly independent cut from importing or overwriting an old edit", () => {
+    const plan = fixture();
+    plan.episodes[0].fork_edit_from = {
+      edit_session_id: "4dc243fa-ba78-4881-a1df-a4f97e152ba0",
+      timeline_version: 6,
+      timeline_hash: "e".repeat(64),
+    };
+    plan.input_stale_reasons = ["edit_fork_changed"];
+    render(
+      <UiProvider>
+        <CompleteFilmPlanCard projectId="project-1" plan={plan} />
+      </UiProvider>,
+    );
+    expect(screen.getByText(/原剪辑 v6.*原成片保持不变/)).toBeVisible();
+    expect(screen.getByText(/不会自动导入旧剪辑设置/)).toBeVisible();
+    expect(screen.getByText(/选定的原剪辑已变化，请重新选择/)).toBeVisible();
+  });
+
   it("shows the exact fixed character, outfit and scene images without expanding the episode", () => {
     const plan = fixture();
     const episode = plan.episodes[0];

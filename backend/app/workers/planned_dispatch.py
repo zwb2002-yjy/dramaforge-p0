@@ -354,6 +354,30 @@ async def require_planned_node_run(
         episode_number = story.get("episode_number")
         if type(episode_number) is not int:
             raise planned_execution_expired()
+        # A fork's original cut is not a destination or a source-authorization grant.
+        # Recheck its exact scope/version before dispatching the separately approved cut.
+        from app.director.complete_film_plan import CompleteFilmPlanInput
+        from app.editing.adapter import EditingAdapter
+
+        selected_film = CompleteFilmPlanInput.model_validate(plan.plan_data.get("complete_film"))
+        episode = next((item for item in selected_film.episodes
+                        if item.episode_number == episode_number), None)
+        if episode is None:
+            raise planned_execution_expired()
+        if episode.fork_edit_from is not None:
+            await EditingAdapter(session).require_fork_source(
+                project_id=scope.project_id, episode_id=UUID(str(story["episode_id"])),
+                edit_session_id=episode.fork_edit_from.edit_session_id,
+                timeline_version=episode.fork_edit_from.timeline_version,
+                expected_timeline_hash=episode.fork_edit_from.timeline_hash,
+            )
+            saved = attempt.receipt_ref or {}
+            if (
+                saved.get("edit_session_id") != snapshot.get("edit_session_id")
+                or saved.get("edit_session_id") == str(episode.fork_edit_from.edit_session_id)
+                or saved.get("fork_edit_from") != episode.fork_edit_from.model_dump(mode="json")
+            ):
+                raise planned_execution_expired()
         timelines = plan.plan_data.get("timelines")
         approved = timelines.get(str(episode_number)) if isinstance(timelines, dict) else None
         if not isinstance(approved, dict):

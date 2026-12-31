@@ -39,6 +39,7 @@ from app.contracts.delivered_film import (
     DeliveredMediaBinding,
     DeliveredMediaSource,
 )
+from app.contracts.film_edit import FilmEditFork
 from app.contracts.film_story_additions import FilmNewShot, FilmSceneAddition, FilmStoryAddition
 from app.contracts.film_story_updates import (
     EpisodeStoryText,
@@ -148,6 +149,9 @@ class CompleteFilmEpisodeInput(BaseModel):
     story_markdown: str = Field(min_length=1)
     clips: list[CompleteFilmClip] = Field(min_length=1)
     generations: list[CompleteFilmGenerationInput] = Field(default_factory=list)
+    fork_edit_from: FilmEditFork | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def validate_generation_graph(self) -> Self:

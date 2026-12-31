@@ -19,6 +19,7 @@ from app.contracts.delivered_film import (
     DeliveredRenderMedia,
 )
 from app.contracts.domain_events import FormalSelected
+from app.contracts.film_edit import FilmEditFork
 from app.contracts.film_story_additions import FilmSceneAddition, FilmStoryAdditionReceipt
 from app.contracts.film_story_updates import (
     FilmStoryText,
@@ -997,12 +998,22 @@ async def _save_edit(
     title: str,
     timeline: dict[str, object],
     prior_edit: dict[str, object] | None,
+    fork_edit_from: FilmEditFork | None = None,
 ) -> dict[str, object]:
     episode_id = await _require_story_receipt(session, project.id, story)
     adapter = EditingAdapter(session)
     async with session.begin_nested():
+        if fork_edit_from is not None:
+            await adapter.require_fork_source(
+                project_id=project.id, episode_id=episode_id,
+                edit_session_id=fork_edit_from.edit_session_id,
+                timeline_version=fork_edit_from.timeline_version,
+                expected_timeline_hash=fork_edit_from.timeline_hash,
+            )
         if prior_edit is not None:
             edit = await _load_saved_edit(session, project.id, prior_edit)
+            if fork_edit_from is not None and edit.id == fork_edit_from.edit_session_id:
+                raise _stale("原剪辑不能作为新方案的写入目标")
             if edit.episode_id != episode_id:
                 raise _stale("上一版已保存剪辑对应其他集")
         else:
@@ -1014,7 +1025,7 @@ async def _save_edit(
                 )
                 .limit(1)
             )
-            if existing is not None:
+            if existing is not None and fork_edit_from is None:
                 raise _stale("该集已有剪辑，此方案不能覆盖")
             edit = await adapter.create_session(
                 project_id=project.id,
@@ -1043,6 +1054,8 @@ async def _save_edit(
             "edit_session_id": str(saved.id),
             "timeline_version": saved.version,
             "timeline_hash": timeline_hash(saved.timeline),
+            **({"fork_edit_from": fork_edit_from.model_dump(mode="json")}
+               if fork_edit_from is not None else {}),
         }
 
 
@@ -1327,6 +1340,22 @@ async def execute_complete_film_step(
     if generation_key is not None:
         raise _invalid("分集剪辑与交付步骤不能绑定单镜生成槽")
     if step_key in {"save_edit", "queue_export", "deliver"}:
+        if episode.fork_edit_from is not None:
+            await EditingAdapter(session).require_fork_source(
+                project_id=project.id, episode_id=UUID(str(story["episode_id"])),
+                edit_session_id=episode.fork_edit_from.edit_session_id,
+                timeline_version=episode.fork_edit_from.timeline_version,
+                expected_timeline_hash=episode.fork_edit_from.timeline_hash,
+            )
+            if step_key != "save_edit":
+                cut = _prior(
+                    receipts, "save_edit" if step_key == "queue_export" else "queue_export",
+                )
+                if (
+                    cut.get("edit_session_id") == str(episode.fork_edit_from.edit_session_id)
+                    or cut.get("fork_edit_from") != episode.fork_edit_from.model_dump(mode="json")
+                ):
+                    raise _stale("另建剪辑回执未绑定已批准的新会话")
         original = None
         if origin := delivered_film_input(plan.plan_data):
             original = next(
@@ -1427,7 +1456,7 @@ async def execute_complete_film_step(
             story=current_story,
             title=episode.title,
             timeline=await _resolve_generated_clips(session, project.id, timeline, adopted, voices),
-            prior_edit=receipts.get("prior_edit"),
+            prior_edit=receipts.get("prior_edit"), fork_edit_from=episode.fork_edit_from,
         )
     raise _invalid("未注册的成片方案步骤")
 

@@ -6828,6 +6828,7 @@ export interface components {
             clips: components["schemas"]["CompleteFilmClip"][];
             /** Generations */
             generations?: (components["schemas"]["CompleteFilmGeneration"] | components["schemas"]["CompleteFilmDraftGeneration"] | components["schemas"]["CompleteFilmNarrationGeneration"])[];
+            fork_edit_from?: components["schemas"]["FilmEditFork"] | null;
         };
         /** CompleteFilmEpisodePreview */
         CompleteFilmEpisodePreview: {
@@ -6841,6 +6842,7 @@ export interface components {
             clips: components["schemas"]["CompleteFilmClip"][];
             /** Generations */
             generations?: (components["schemas"]["CompleteFilmGeneration"] | components["schemas"]["CompleteFilmDraftGeneration"] | components["schemas"]["CompleteFilmNarrationGeneration"])[];
+            fork_edit_from?: components["schemas"]["FilmEditFork"] | null;
             /** Outputs */
             outputs: [
                 "mp4"
@@ -7154,7 +7156,7 @@ export interface components {
             /** New Provider Calls */
             new_provider_calls: number;
             /** Input Stale Reasons */
-            input_stale_reasons: ("project_changed" | "creative_profile_changed" | "story_changed")[];
+            input_stale_reasons: ("project_changed" | "creative_profile_changed" | "story_changed" | "edit_fork_changed")[];
         };
         /** CompleteFilmRenderFrame */
         CompleteFilmRenderFrame: {
@@ -9439,6 +9441,16 @@ export interface components {
             next_member_id: string;
             /** Next Member Label */
             next_member_label: string;
+        };
+        /** FilmEditFork */
+        FilmEditFork: {
+            /**
+             * Edit Session Id
+             * Format: uuid
+             */
+            edit_session_id: string;
+            timeline_version: components["schemas"]["PositiveVersion"];
+            timeline_hash: components["schemas"]["Digest"];
         };
         /**
          * FilmExpressionView

@@ -27,6 +27,7 @@ from app.editing.timeline_schema import (
     public_render_inputs,
     resolve_private_render_input,
     resolve_public_render_inputs,
+    timeline_hash,
 )
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
@@ -102,6 +103,37 @@ class EditingAdapter:
         if row is None:
             raise NotFoundError("edit session not found")
         return row
+
+    async def require_fork_source(
+        self, *, project_id: UUID, episode_id: UUID, edit_session_id: UUID,
+        timeline_version: int, expected_timeline_hash: str, lock: bool = True,
+    ) -> EditSession:
+        """Read the exact selected edit under a transaction; this never imports its media."""
+        require_project_scope(self._session, project_id)
+        query = select(EditSession).where(
+            EditSession.id == edit_session_id, EditSession.project_id == project_id,
+            EditSession.episode_id == episode_id,
+        ).execution_options(populate_existing=True)
+        row = await self._session.scalar(query.with_for_update(read=True) if lock else query)
+        if (
+            row is None or row.version != timeline_version
+            or timeline_hash(row.timeline) != expected_timeline_hash
+            or not isinstance(row.timeline.get("clips"), list)
+        ):
+            raise ConflictError(
+                "选定的原剪辑已变化或不属于本集，请重新选择。",
+                details={"code": "FILM_EDIT_FORK_STALE"},
+            )
+        return row
+
+    async def film_edit_choices(
+        self, *, project_id: UUID, episode_id: UUID, limit: int = 8,
+    ) -> tuple[list[EditSession], bool]:
+        require_project_scope(self._session, project_id)
+        rows = list(await self._session.scalars(select(EditSession).where(
+            EditSession.project_id == project_id, EditSession.episode_id == episode_id,
+        ).order_by(EditSession.updated_at.desc(), EditSession.id.desc()).limit(limit + 1)))
+        return rows[:limit], len(rows) > limit
 
     async def save_timeline(
         self,

@@ -26,6 +26,7 @@ from app.contracts.director_shot_batch import (
     ShotBatchChoice,
     ShotBatchProposalInput,
 )
+from app.contracts.film_edit import FilmEditFork
 from app.contracts.production_film import CompleteFilmGeneration, CompleteFilmGenerationInput
 from app.director.complete_film_plan import (
     CompleteFilmClip,
@@ -71,6 +72,9 @@ class SavedFilmEpisodeChoice(BaseModel):
 
     episode_number: int = Field(strict=True, ge=1)
     clips: list[SavedFilmShotChoice] = Field(min_length=1, max_length=120)
+    fork_edit_from: FilmEditFork | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def require_unique_clips(self) -> Self:
@@ -236,7 +240,7 @@ async def compile_saved_film(
             ))
         episodes.append(CompleteFilmEpisodeInput(
             episode_number=choice.episode_number, title=script.title, story_markdown=part,
-            clips=clips, generations=episode_generations,
+            clips=clips, generations=episode_generations, fork_edit_from=choice.fork_edit_from,
         ))
     film = CompleteFilmPlanInput(title=selection.title, episodes=episodes)
     if not saved_story_matches(document, film):

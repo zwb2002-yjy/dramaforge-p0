@@ -64,6 +64,7 @@ def _worker_failure_code(exc: Exception) -> str:
         detail = exc.details.get("code")
         if isinstance(detail, str) and detail in SOURCE_ADMISSION_FAILURES | {
             "COMPLETE_FILM_INPUT_CHANGED",
+            "FILM_EDIT_FORK_STALE",
             "FILM_PLAN_RETIRED",
             "PLANNED_EXECUTION_STALE",
             "PLANNED_EXECUTION_MISSING",

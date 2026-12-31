@@ -18,7 +18,9 @@ from app.director.business_flow_models import (
 from app.director.master_run_models import DirectorMasterRunPlan
 from app.shared.errors import ConflictError
 
-CompleteFilmInputChange = Literal["project_changed", "creative_profile_changed", "story_changed"]
+CompleteFilmInputChange = Literal[
+    "project_changed", "creative_profile_changed", "story_changed", "edit_fork_changed",
+]
 
 
 async def require_open_film_generation_slot(

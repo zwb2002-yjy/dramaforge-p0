@@ -16,6 +16,7 @@ from app.contracts.delivered_film import (
     DeliveredFilmEvidence,
     DeliveredMediaBinding,
 )
+from app.contracts.film_edit import FilmEditFork
 from app.contracts.film_story_updates import ShotStoryText
 from app.contracts.production_facts import ProductionRunPort
 from app.contracts.production_film import (
@@ -56,6 +57,7 @@ from app.director.master_run_models import (
 from app.director.master_run_state import (
     state_conflict,
 )
+from app.editing.adapter import EditingAdapter
 from app.editing.models import EditSession
 from app.editing.timeline_schema import FORMAL_SHOT_SOURCES, ClipSource, timeline_hash
 from app.shared.errors import ValidationAppError
@@ -126,6 +128,7 @@ class MasterRunFilmScope:
                 raise state_conflict("COMPLETE_FILM_PLAN_STALE", "计划中有未绑定的正式分集。")
             await self._check_film_episode(
                 observed, carried.get(film_episode_key(number), {}).get("save_edit"),
+                fork_edit_from=episode.fork_edit_from,
             )
             retained = (retained_deliveries or {}).get(number)
             prior_timeline = None
@@ -316,9 +319,12 @@ class MasterRunFilmScope:
         return [grant.model_dump(mode="json") for grant in grants]
 
     async def _check_film_episode(
-        self, story: dict[str, object], edit: dict[str, object] | None,
+        self, story: dict[str, object], edit: dict[str, object] | None, *,
+        fork_edit_from: FilmEditFork | None = None,
     ) -> None:
         if not story:
+            if fork_edit_from is not None:
+                raise ValidationAppError("新剪辑版本必须对应已保存的分集。")
             return
         actual = await read_story_receipt(
             self._session, project_id=self._project.id,
@@ -335,7 +341,16 @@ class MasterRunFilmScope:
             str(row.id) == edit["edit_session_id"] and row.version == edit["timeline_version"]
             and timeline_hash(row.timeline) == edit["timeline_hash"] for row in rows
         )
-        if (edit is not None and not matches) or (edit is None and rows):
+        if fork_edit_from is not None:
+            await EditingAdapter(self._session).require_fork_source(
+                project_id=self._project.id, episode_id=UUID(str(story["episode_id"])),
+                edit_session_id=fork_edit_from.edit_session_id,
+                timeline_version=fork_edit_from.timeline_version,
+                expected_timeline_hash=fork_edit_from.timeline_hash,
+            )
+            if edit is not None and edit["edit_session_id"] == str(fork_edit_from.edit_session_id):
+                raise ValidationAppError("原剪辑不能作为新方案的写入目标。")
+        if (edit is not None and not matches) or (edit is None and rows and fork_edit_from is None):
             raise state_conflict(
                 "COMPLETE_FILM_PLAN_STALE", "作品剪辑已变更，请保留已有版本",
             )
@@ -367,6 +382,8 @@ def carry_film_receipts(
             (prior_story.get(str(number)) or {}).get("episode_id"),
         ) for item in film.story_additions)
         prior = prior_episodes.get(number)
+        if prior is not None and prior.fork_edit_from != episode.fork_edit_from:
+            raise ValidationAppError("已确认计划不能改变另建剪辑的原版本依据。")
         changed_shots = set()
         slots: dict[str, str] = {}
         if story is not None:

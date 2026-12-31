@@ -101,6 +101,7 @@ from app.director.master_run_state import (
 from app.director.natural_goal import film_basis, is_natural_turn, target_run_id
 from app.director.proposal_models import DirectorProposal, DirectorProposalItem
 from app.director.turn_models import DirectorTurn
+from app.editing.adapter import EditingAdapter
 from app.shared.errors import ConflictError, NotFoundError, ValidationAppError
 
 FilmStepRecord = tuple[
@@ -575,6 +576,19 @@ class MasterRunPlanCatalog:
             episode_receipts = cast(dict[str, dict[str, object]], story["episodes"])
             for episode in film.episodes:
                 number = episode.episode_number
+                if episode.fork_edit_from is not None:
+                    try:
+                        await EditingAdapter(self._session).require_fork_source(
+                            project_id=plan.project_id,
+                            episode_id=UUID(str(episode_receipts[str(number)]["episode_id"])),
+                            edit_session_id=episode.fork_edit_from.edit_session_id,
+                            timeline_version=episode.fork_edit_from.timeline_version,
+                            expected_timeline_hash=episode.fork_edit_from.timeline_hash,
+                            lock=False,
+                        )
+                    except ConflictError:
+                        if "edit_fork_changed" not in stale_reasons:
+                            stale_reasons.append("edit_fork_changed")
                 adoptions = []
                 for command in episode.generations:
                     key = film_media_key(number, command.key)
