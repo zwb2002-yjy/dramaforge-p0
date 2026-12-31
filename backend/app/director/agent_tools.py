@@ -628,7 +628,9 @@ _SPEAKER_PROPOSAL = _Definition(
 
 _DELIVERY_PLAN = _Definition(
     "project_delivery_plan_propose",
-    "Draft complete_film (episodes, story, exact media, edited clips, MP4 and available "
+    "Use saved_film for an explicitly subtitle-only saved story: select numbered shots, "
+    "current versions, reuse/generate, subtitles and timing. Server loads saved story/settings. "
+    "Otherwise draft complete_film (episodes, story, exact media, edited clips, MP4 and available "
     "subtitles) or revision for explicit confirmation. Give generations stable keys and after "
     "lists; clips cite their episode's generation_key. Use numbered draft shots and exact output "
     "options. First-frame video: first_frame uses the keyframe's draft shot and key. Intermediate "

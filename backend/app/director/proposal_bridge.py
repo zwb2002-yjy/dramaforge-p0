@@ -15,7 +15,7 @@ from pydantic import (
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.models import Project
+from app.access.models import Project, User
 from app.config import get_settings
 from app.contracts.agent import AgentToolCall
 from app.contracts.director_model_tools import ModelToolsPort
@@ -361,8 +361,20 @@ class ProposalBridge:
                         )
                         max_calls = None if inherit_cap else plan_input.max_provider_calls
                         async with session.begin_nested():
+                            film = plan_input.complete_film
+                            if plan_input.saved_film is not None:
+                                from app.director.saved_film_plan import compile_saved_film
+
+                                owner = await session.get(User, self._sessions.actor_id)
+                                if owner is None:
+                                    raise NotFoundError("Director goal owner not found")
+                                film = await compile_saved_film(
+                                    session, project=project, actor=owner,
+                                    run=run, turn=turn, selection=plan_input.saved_film,
+                                    max_provider_calls=plan_input.max_provider_calls,
+                                )
                             plan, proposal_id = await planner.propose_complete_film(
-                                turn, film=plan_input.complete_film,
+                                turn, film=film,
                                 revision=plan_input.revision, max_provider_calls=max_calls,
                                 source_basis=sources,
                             )

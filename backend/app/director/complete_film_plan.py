@@ -31,6 +31,7 @@ from app.assets.script_import import (
     parse_script_markdown,
     script_narration_for_episode,
     script_text_size_error,
+    serial_draft_parts,
 )
 from app.contracts.delivered_film import (
     DeliveredEpisodeEvidence,
@@ -1084,24 +1085,41 @@ async def complete_film_story_matches(
     return film_story_receipt_matches(expected, actual)
 
 
+async def latest_film_story_document(
+    session: AsyncSession, *, project_id: UUID,
+) -> ScriptDocument | None:
+    return await session.scalar(
+        select(ScriptDocument)
+        .where(ScriptDocument.project_id == project_id)
+        .order_by(ScriptDocument.created_at.desc(), ScriptDocument.id.desc())
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+
+
+def saved_story_matches(document: ScriptDocument, film: CompleteFilmPlanInput) -> bool:
+    """Match exactly the saved episode texts, ignoring only outer episode whitespace.
+
+    The persisted plan trims the edges of the episode string, and joins episodes
+    with two LF characters. Imported documents may end with a newline, or
+    separate headings with a single LF. Verify the original document hash first,
+    then compare each original episode slice (not reconstructed or parsed text).
+    The story receipt still freezes the original document identity and hash.
+    """
+    if document.content_hash != sha256(document.raw_text.encode("utf-8")).hexdigest():
+        return False
+    expected = tuple(part.strip() for part in serial_draft_parts(document.raw_text))
+    return expected == tuple(episode.story_markdown for episode in film.episodes)
+
+
 async def existing_story_receipt(
     session: AsyncSession,
     *,
     project_id: UUID,
     film: CompleteFilmPlanInput,
 ) -> dict[str, object] | None:
-    document = await session.scalar(
-        select(ScriptDocument)
-        .where(
-            ScriptDocument.project_id == project_id,
-        )
-        .order_by(ScriptDocument.created_at.desc(), ScriptDocument.id.desc())
-        .limit(1)
-    )
-    if (
-        document is None
-        or document.content_hash != sha256(film.combined_story.encode()).hexdigest()
-    ):
+    document = await latest_film_story_document(session, project_id=project_id)
+    if document is None or not saved_story_matches(document, film):
         return None
     numbers = {episode.episode_number for episode in film.episodes}
     episodes = {

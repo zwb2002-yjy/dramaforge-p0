@@ -303,17 +303,22 @@ def script_narration_for_episode(text: str, episode_number: int) -> dict[str, st
     raise ValidationAppError("已采用剧本缺少旁白所属分集。")
 
 
-def parse_serial_draft(text: str) -> list[ParsedScript]:
-    """Read the numbered episodes explicitly present in a serial proposal."""
+def serial_draft_parts(text: str) -> tuple[str, ...]:
+    """Split at numbered episode headings without changing any original characters."""
     lines = text.splitlines(keepends=True)
     starts = [index for index, line in enumerate(lines) if _EPISODE_RE.match(line.rstrip())]
     if len(starts) < 2:
-        return [parse_script_markdown(text)]
+        return (text,)
     starts[0] = 0
-    episodes = [
-        parse_script_markdown("".join(lines[start:end]))
+    return tuple(
+        "".join(lines[start:end])
         for start, end in zip(starts, [*starts[1:], len(lines)], strict=True)
-    ]
+    )
+
+
+def parse_serial_draft(text: str) -> list[ParsedScript]:
+    """Read the numbered episodes explicitly present in a serial proposal."""
+    episodes = [parse_script_markdown(part) for part in serial_draft_parts(text)]
     if len({item.episode_number for item in episodes}) != len(episodes):
         raise ValidationAppError("同一草稿中出现了重复集号，请核对分集标题。")
     return episodes

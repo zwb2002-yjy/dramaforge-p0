@@ -24,6 +24,7 @@ from app.director.dialogue_casting import (
 )
 from app.director.film_revision import FilmRevisionInput
 from app.director.proposal_creation import ProposalItemDraft, create_proposal
+from app.director.saved_film_plan import SavedFilmPlanInput
 from app.director.story_cast_setup import NewStoryRole, StoryCastProposalInput
 from app.director.story_proposal import create_story_proposal
 from app.director.turn_models import DirectorTurn
@@ -122,12 +123,20 @@ class DeliveryPlanProposalInput(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         json_schema_extra={"oneOf": [
-            {"required": ["complete_film"], "not": {"required": ["revision"]}},
-            {"required": ["revision"], "not": {"required": ["complete_film"]}},
+            {"required": ["complete_film"], "not": {"anyOf": [
+                {"required": ["revision"]}, {"required": ["saved_film"]},
+            ]}},
+            {"required": ["revision"], "not": {"anyOf": [
+                {"required": ["complete_film"]}, {"required": ["saved_film"]},
+            ]}},
+            {"required": ["saved_film"], "not": {"anyOf": [
+                {"required": ["complete_film"]}, {"required": ["revision"]},
+            ]}},
         ]},
     )
     complete_film: CompleteFilmPlanInput | None = None
     revision: FilmRevisionInput | None = None
+    saved_film: SavedFilmPlanInput | None = None
     max_model_calls: int = Field(default=0, strict=True, ge=0, le=0)
     max_tool_calls: int = Field(default=0, strict=True, ge=0, le=0)
     max_provider_calls: int = Field(default=0, strict=True, ge=0, le=1000)
@@ -135,10 +144,12 @@ class DeliveryPlanProposalInput(BaseModel):
     @model_validator(mode="after")
     def exactly_one_plan_input(self) -> Self:
         if (
-            len(self.model_fields_set & {"complete_film", "revision"}) != 1
-            or (self.complete_film is None) == (self.revision is None)
+            len(self.model_fields_set & {"complete_film", "revision", "saved_film"}) != 1
+            or sum(value is not None for value in (
+                self.complete_film, self.revision, self.saved_film,
+            )) != 1
         ):
-            raise ValueError("Provide one complete film or one scoped revision of a frozen base.")
+            raise ValueError("Provide one complete film, saved-story film, or scoped revision.")
         return self
 
 
