@@ -186,7 +186,10 @@ Ruff 与 mypy 通过。
 超过冻结上限 25,310（`context_limit`）。本批把这两处文案压缩到 `00479a78` 之前的字节水平，
 保留“空列表或 draft 镜头不代表没有媒体，报告缺失前先读 `shot_get.execution`”的提示。
 修改后 prior-policy 与 candidate 均通过；director 相关单测与 golden 449 项通过，
-重建质量镜像后 golden、导演工具与服务 151 项通过，Ruff 与 mypy 通过。
+重建质量镜像后 golden、导演工具与服务 151 项通过，Ruff 与 mypy 通过；本机后端全量单测与 golden 3,577 项通过。
+`d5fb7b08` 的 [远端回归](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52898904437)
+容器质量门通过：3,577 项后端单测与 golden、364 项 PostgreSQL 集成、16 项媒体资源、1 项认证网关、
+45 项 LiteLLM、929 项前端单测、216 项 Chromium 及 14 项机构浏览器均通过；整体 CI 仅因同一 Pillow 审计失败。
 2026-12-31 复核 PyPI，Pillow 最新仍为 13.0.0，`CVE-2026-137940` 整锁审计门禁保留。
 
 ## 机构版总候选验收
