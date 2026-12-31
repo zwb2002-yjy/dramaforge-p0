@@ -94,4 +94,3 @@ async def shot_prompt_read_evidence(
         if len(found) == len(required_fields):
             break
     return list(found.values())
-

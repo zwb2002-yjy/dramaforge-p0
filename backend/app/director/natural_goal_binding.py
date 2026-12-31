@@ -71,4 +71,3 @@ async def bind_natural_plan(
             ),
         },
     }
-
