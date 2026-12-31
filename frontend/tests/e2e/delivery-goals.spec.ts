@@ -1005,7 +1005,7 @@ test("宣传片从一句要求到播放和下载，查看原因、恢复、审�
   expect(state.writes).toEqual([
     "create_goal",
     "accepted",
-    "continue_goal",
+    "director",
     "pause",
     "revise_goal",
     "accepted",
@@ -1198,7 +1198,7 @@ for (const continueAfterApply of [false, true]) {
     await card.getByRole("button", { name: "第 2 集 · 桥头灯廊" }).click();
     await card.getByRole("button", { name: "本集故事与片段安排" }).last().click();
     await expect(card.getByText("5 秒 · 桥头灯廊，延续旧街的灯俗。")).toBeVisible();
-    expect(state.writes).toEqual(["pause", "continue_goal", "revise_goal", "revise_goal"]);
+    expect(state.writes).toEqual(["pause", "director", "revise_goal", "revise_goal"]);
 
     await confirmPlan(page, goals, continueAfterApply ? "确认更换并继续制作" : "确认更换计划");
     await expect(goals.getByRole("article", { name: instruction })).toBeVisible();
