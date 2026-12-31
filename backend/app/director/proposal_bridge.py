@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from time import perf_counter
@@ -25,8 +24,8 @@ from app.contracts.production_facts import (
     ExecutionDiagnosticsInput,
     ExecutionDiagnosticsRead,
 )
-from app.director.agent_audit import AgentToolAudit, result_fingerprint
-from app.director.agent_facts import GoalExecutionRead, master_run_basis
+from app.director.agent_audit import AgentToolAudit
+from app.director.agent_facts import GoalExecutionRead
 from app.director.agent_harness import (
     AgentHalt,
     AgentLimits,
@@ -35,7 +34,7 @@ from app.director.agent_history import AgentHistory, HistorySearchInput, History
 from app.director.agent_leases import AgentLease
 from app.director.agent_memory import include_memory_hits
 from app.director.agent_paging import PageFits
-from app.director.agent_proposals import ShotPromptProposalInput, ShotPromptReadEvidence
+from app.director.agent_proposals import ShotPromptProposalInput
 from app.director.agent_sessions import AgentSessions
 from app.director.agent_source_basis import MaterialRead
 from app.director.agent_sources import (
@@ -69,11 +68,8 @@ from app.director.film_plan_bridge import FilmPlanBridge
 from app.director.film_revision import (
     FilmPlanSectionInput,
     FilmPlanSectionRead,
-    FilmRevisionBase,
     read_film_plan_section,
 )
-from app.director.invocation_models import DirectorInvocation
-from app.director.invocations import InvocationService
 from app.director.journal_parts import JournalEvidenceUnavailable, load_tool_contracts
 from app.director.library_citations import select_citations
 from app.director.library_tools import (
@@ -83,18 +79,12 @@ from app.director.library_tools import (
     SearchWindow,
     read_library,
 )
-from app.director.master_run_state import state_conflict
-from app.director.master_runs import (
-    MasterRunService,
-    is_unconfirmed_film_planning,
-    latest_pending_film_plan,
-    pending_film_basis,
-)
-from app.director.natural_goal import NATURAL_BINDING, is_natural_turn, target_run_id
+from app.director.natural_goal import is_natural_turn
+from app.director.natural_goal_binding import bind_natural_plan
+from app.director.shot_prompt_evidence import shot_prompt_read_evidence
 from app.director.story_cast_setup import STORY_CAST_TOOL
 from app.director.text_admission import director_egress_decision
 from app.director.tool_input_diagnostics import validation_locations
-from app.director.turn_models import DirectorTurn
 from app.director.turn_sources import TurnSources
 from app.shared.errors import AppError, ConflictError, NotFoundError, ValidationAppError
 from app.shared.observability import (
@@ -132,137 +122,6 @@ class ProposalBridge:
             yield session, audit
         if audit.new_denial_risk is not None:
             observe_director_tool_denial(audit.new_denial_risk)
-
-    async def _bind_natural_plan(
-        self, session: AsyncSession, *, turn: DirectorTurn, planner: MasterRunService,
-        revision_base: FilmRevisionBase | None,
-    ) -> None:
-        """Called only inside the proposal savepoint, after typed syntax/source checks."""
-        if turn.master_run_id is not None or NATURAL_BINDING in turn.response_summary:
-            raise ValidationAppError("本轮已有待确认方案，请基于该方案继续对话。")
-        run_id = target_run_id(turn)
-        run = None
-        if revision_base is not None:
-            verified = await planner.revision_film_base(turn, revision_base)
-            run = await planner._locked(verified.master_run_id)
-        elif run_id is not None and not turn.intent_snapshot.get("film_revision_bases"):
-            # A preceding story/cast decision or an explicitly selected unfinished
-            # goal can now propose its first film plan without spawning another run.
-            run = await planner._locked(run_id)
-            pending = await latest_pending_film_plan(session, run)
-            if (
-                not is_unconfirmed_film_planning(run) or pending is not None
-                or run.archived_at is not None or run.actor_id != turn.actor_id
-                or run.source_thread_id != turn.thread_id or run.workspace_id != turn.workspace_id
-                or turn.intent_snapshot.get("master_run_basis") != master_run_basis(run)
-                or turn.intent_snapshot.get("pending_film_basis")
-                != pending_film_basis(run, pending)
-            ):
-                raise state_conflict("MASTER_RUN_PLAN_STALE", "目标已变化，请重新读取方案。")
-        if run is None:
-            message = await self._sessions.user_message(session, turn)
-            run = await planner.create_for_origin_turn(turn_id=turn.id, goal=message.content)
-        else:
-            current = await planner.current_plan(run)
-            if current is not None:
-                await planner.require_revisable_film_plan(current)
-                if run.desired_state != "pause":
-                    # Same control receipt/epoch fence used by explicit revise_goal.
-                    # If creating the pending proposal fails, the pause also rolls back.
-                    await planner.control(
-                        operation="pause", run_id=run.id, expected_revision=run.revision,
-                        reason=f"Director revision draft from turn {turn.id}.",
-                    )
-                turn.plan_revision = current.revision
-        turn.master_run_id = run.id
-        turn.response_summary = {
-            **turn.response_summary,
-            NATURAL_BINDING: {
-                "master_run_basis": master_run_basis(run),
-                "pending_film_basis": pending_film_basis(
-                    run, await latest_pending_film_plan(session, run),
-                ),
-            },
-        }
-
-    async def _shot_prompt_read_evidence(
-        self, session: AsyncSession, *, turn: DirectorTurn, inputs: ShotPromptProposalInput,
-    ) -> list[ShotPromptReadEvidence]:
-        required_fields = {edit.shot_id: edit.field for edit in inputs.shots}
-        # A read emitted alongside the proposal, or omitted by context fitting,
-        # cannot have informed the model's decision.
-        invocation = await session.scalar(
-            select(DirectorInvocation).where(
-                DirectorInvocation.project_id == turn.project_id,
-                DirectorInvocation.turn_id == turn.id,
-                DirectorInvocation.invocation_key == f"agent:model:{turn.step_count}",
-                DirectorInvocation.status == "completed",
-            )
-        )
-        if invocation is None:
-            return []
-        messages = (await InvocationService(session).read_request(invocation)).get("messages")
-        sent: dict[str, object] = {}
-        for message in messages if isinstance(messages, list) else ():
-            if not isinstance(message, dict) or message.get("role") != "tool":
-                continue
-            call_id, content = message.get("tool_call_id"), message.get("content")
-            if isinstance(call_id, str) and isinstance(content, str):
-                try:
-                    sent[call_id] = json.loads(content)
-                except ValueError:
-                    continue
-        if not sent:
-            return []
-        rows = await session.scalars(
-            select(DirectorToolCall).where(
-                DirectorToolCall.project_id == self._sessions.project_id,
-                DirectorToolCall.turn_id == turn.id,
-                DirectorToolCall.tool_name.in_(("shot_get", "shots_list")),
-                DirectorToolCall.status == "completed",
-                DirectorToolCall.call_id.in_(sent),
-            ).order_by(DirectorToolCall.step.desc())
-        )
-        found: dict[UUID, ShotPromptReadEvidence] = {}
-        for row in rows:
-            result = row.result
-            data, observed = result.get("data"), result.get("observed_versions")
-            if (
-                result.get("ok") is not True or result.get("truncated") is not False
-                or not isinstance(data, dict) or not isinstance(observed, dict)
-                or result.get("call_id") != row.call_id
-                or result.get("result_hash") != result_fingerprint(result)
-                or sent.get(row.call_id) != result
-            ):
-                continue
-            raw_items = [data] if row.tool_name == "shot_get" else data.get("items")
-            if not isinstance(raw_items, list):
-                continue
-            for raw_item in raw_items:
-                if not isinstance(raw_item, dict):
-                    continue
-                raw_id = raw_item.get("id")
-                version = raw_item.get("version")
-                try:
-                    shot_id = UUID(raw_id) if isinstance(raw_id, str) else None
-                except ValueError:
-                    continue
-                if (
-                    shot_id is None or shot_id not in required_fields or type(version) is not int
-                    or version < 1 or observed.get(f"shot:{shot_id}") != version
-                    or not isinstance(raw_item.get(required_fields[shot_id]), str)
-                    or shot_id in found
-                ):
-                    continue
-                found[shot_id] = ShotPromptReadEvidence(
-                    shot_id=shot_id,
-                    version=version,
-                    field=required_fields[shot_id],
-                    read_call_id=row.call_id,
-                )
-            if len(found) == len(required_fields):
-                break
-        return list(found.values())
 
     async def tool_step(
         self,
@@ -403,8 +262,8 @@ class ProposalBridge:
                         planner = await self._film.planner(session, project)
                         async with session.begin_nested():
                             if natural:
-                                await self._bind_natural_plan(
-                                    session, turn=turn, planner=planner,
+                                await bind_natural_plan(
+                                    session, sessions=self._sessions, turn=turn, planner=planner,
                                     revision_base=(
                                         plan_input.revision.base
                                         if plan_input.revision is not None else None
@@ -477,8 +336,9 @@ class ProposalBridge:
                         async with session.begin_nested():
                             if natural:
                                 planner = await self._film.planner(session, project)
-                                await self._bind_natural_plan(
-                                    session, turn=turn, planner=planner, revision_base=None,
+                                await bind_natural_plan(
+                                    session, sessions=self._sessions, turn=turn, planner=planner,
+                                    revision_base=None,
                                 )
                             proposal = await create_agent_story_cast_proposal(
                                 session, turn=turn, context=context, arguments=dict(call.arguments),
@@ -491,8 +351,9 @@ class ProposalBridge:
                             )
                     else:
                         prompt_input = ShotPromptProposalInput.model_validate(call.arguments)
-                        read_evidence = await self._shot_prompt_read_evidence(
-                            session, turn=turn, inputs=prompt_input,
+                        read_evidence = await shot_prompt_read_evidence(
+                            session, project_id=self._sessions.project_id, turn=turn,
+                            inputs=prompt_input,
                         )
                         async with session.begin_nested():
                             proposal = await create_agent_shot_proposal(

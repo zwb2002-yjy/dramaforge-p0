@@ -11,8 +11,8 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, User
-from app.contracts.agent import stored_question
 from app.contracts.delivered_film import DELIVERED_FILM_INPUT
+from app.director.agent_admission_facts import natural_film_context, require_question
 from app.director.agent_budget import (
     frozen_input_limit,
     frozen_tokens_per_byte,
@@ -51,7 +51,6 @@ from app.director.master_runs import (
     pending_film_basis,
     pending_film_basis_matches,
 )
-from app.director.natural_goal import discover_natural_film_targets
 from app.director.personal_skill import PERSONAL_SKILL_VERSION
 from app.director.read_continuation import READ_CONTINUATION
 from app.director.runtime.control import DirectorRuntimeControlService
@@ -65,46 +64,6 @@ from app.shared.errors import AppError, ConflictError, NotFoundError, Validation
 if TYPE_CHECKING:
     from app.director.context_assembler import ContextAssembler
     from app.director.film_plan_bridge import FilmPlanBridge
-
-
-async def _require_question(
-    session: AsyncSession, request: AgentRequest, latest: DirectorTurn | None,
-) -> DirectorTurn:
-    stale = stale_question()
-    if latest is None or latest.status != "completed":
-        raise stale
-    message = await session.scalar(select(DirectorMessage).where(
-        DirectorMessage.id == request.question_message_id,
-        DirectorMessage.thread_id == latest.thread_id,
-        DirectorMessage.project_id == latest.project_id,
-        DirectorMessage.turn_id == latest.id, DirectorMessage.ordinal == 1,
-        DirectorMessage.role == "assistant",
-    ))
-    question = stored_question(message.metadata_json.get("question")) if message else None
-    ui = request.ui_context.model_dump(mode="json") if request.ui_context else None
-    if (question is None or request.content not in question.options
-            or latest.intent_snapshot.get("ui_context") != ui
-            or latest.input_versions != request.expected_versions):
-        raise stale
-    # A damaged summary must not turn a sourced option into a source-free one.
-    sent = await session.scalar(select(DirectorInvocation.request_snapshot["source_basis"]).where(
-        DirectorInvocation.project_id == latest.project_id,
-        DirectorInvocation.turn_id == latest.id,
-        DirectorInvocation.invocation_key == f"agent:model:{latest.step_count}",
-        DirectorInvocation.status == "completed",
-        DirectorInvocation.intent_version == fingerprint(latest.intent_snapshot),
-    ))
-    if sent is None or sent != latest.response_summary.get("source_basis"):
-        raise stale
-    if latest.master_run_id is not None:
-        run = await session.get(DirectorMasterRun, latest.master_run_id)
-        if (run is None or run.project_id != latest.project_id or run.actor_id != latest.actor_id
-                or run.source_thread_id != latest.thread_id
-                or latest.intent_snapshot.get("goal_state") != goal_state_fact(run).model_dump(
-                    mode="json",
-                )):
-            raise stale
-    return latest
 
 
 class AgentAdmission:
@@ -229,7 +188,7 @@ class AgentAdmission:
             deferred = active is not None
             question_turn = None
             if request.question_message_id is not None:
-                question_turn = await _require_question(
+                question_turn = await require_question(
                     session, request, await session.scalar(tail_query),
                 )
             discussion = request.question_message_id is not None or request.purpose == "discussion"
@@ -326,8 +285,9 @@ class AgentAdmission:
                     snapshot[READ_CONTINUATION] = receipt_hash
             if request.intent == "director":
                 try:
-                    snapshot.update(await self._natural_film_context(
-                        session, project=project, thread_id=thread.id, request=request,
+                    snapshot.update(await natural_film_context(
+                        session, sessions=self._sessions, film=self._film, project=project,
+                        thread_id=thread.id, request=request,
                         retry_source=retry_source,
                     ))
                 except AppError as exc:
@@ -706,58 +666,6 @@ class AgentAdmission:
                 },
             )
         return row
-
-    async def _natural_film_context(
-        self, session: AsyncSession, *, project: Project, thread_id: UUID, request: AgentRequest,
-        retry_source: DirectorTurn | None,
-    ) -> dict[str, object]:
-        """Capture a read target; accepting ordinary dialogue never binds or pauses a run."""
-        actor_id = self._sessions.actor_id
-        run_id = request.master_run_id
-        if run_id is None:
-            goals = await discover_natural_film_targets(
-                session, project_id=project.id, workspace_id=project.workspace_id,
-                actor_id=actor_id, thread_id=thread_id,
-            )
-            if len(goals) != 1:
-                found: dict[str, object] = {"natural_goal_ambiguous": len(goals) > 1}
-                if retry_source is not None and (
-                    retry_source.intent_snapshot.get("natural_goal_ambiguous") != (len(goals) > 1)
-                    or "master_run_basis" in retry_source.intent_snapshot
-                ):
-                    raise ConflictError("原对话中的制作目标已变化，请重新发起。")
-                return found
-            run_id = goals[0]
-        planner = await self._film.planner(session, project)
-        run = await planner._locked(run_id)
-        if (
-            run.source_thread_id != thread_id or run.actor_id != actor_id
-            or run.workspace_id != project.workspace_id or run.archived_at is not None
-        ):
-            raise NotFoundError("Director goal scope not found")
-        if (
-            request.expected_run_revision is not None
-            and run.revision != request.expected_run_revision
-        ):
-            raise ConflictError(
-                "目标版本已变化", details={"code": "MASTER_RUN_VERSION_CONFLICT"},
-            )
-        facts: dict[str, object] = {
-            "master_run_basis": master_run_basis(run),
-            "pending_film_basis": pending_film_basis(
-                run, await latest_pending_film_plan(session, run),
-            ),
-            "goal_state": goal_state_fact(run).model_dump(mode="json"),
-            "film_revision_bases": [
-                base.model_dump(mode="json") for base in await planner.film_revision_bases(run)
-            ],
-        }
-        if retry_source is not None and any(
-            retry_source.intent_snapshot.get(key) != facts[key]
-            for key in ("master_run_basis", "pending_film_basis", "film_revision_bases")
-        ):
-            raise ConflictError("原对话所依据的制作方案已变化，请重新发起。")
-        return facts
 
     async def _revision_target(
         self,

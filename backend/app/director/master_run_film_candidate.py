@@ -54,9 +54,7 @@ from app.director.complete_film_plan import (
     film_episode_key,
     film_media_key,
     film_story_document,
-    film_story_receipt_matches,
     freeze_film_story_draft,
-    read_story_receipt,
     require_empty_story,
     require_film_production,
     require_film_story_additions,
@@ -85,6 +83,7 @@ from app.director.film_revision import (
     describe_formal_revision,
     revise_film_plan,
 )
+from app.director.film_story_binding import current_film_story_inputs
 from app.director.goal_limits import reserved_production_calls
 from app.director.invocation_models import DirectorInvocation
 from app.director.master_run_film_scope import MasterRunFilmScope, carry_film_receipts
@@ -472,7 +471,9 @@ class MasterRunFilmCandidate:
                 ]:
                     raise ValidationAppError("交付后改稿必须保留原作品分集。")
                 adopted_story = delivered.story
-                current_story = await self._current_film_story_inputs(film, adopted_story)
+                current_story = await current_film_story_inputs(
+                    self._session, project_id=self._project.id, film=film, adopted=adopted_story,
+                )
                 if film.story_updates or film.story_additions:
                     story_before = {
                         "document": film_story_document(adopted_story), "episodes": current_story,
@@ -539,7 +540,9 @@ class MasterRunFilmCandidate:
                 ]})
                 committed_story = pending_story
                 committed[STORY_FLOW_KEY] = {"apply_story": pending_story}
-            current_story = await self._current_film_story_inputs(film, committed_story)
+            current_story = await current_film_story_inputs(
+                self._session, project_id=self._project.id, film=film, adopted=committed_story,
+            )
             if film.story_updates or film.story_additions:
                 if committed_story is None:
                     raise ValidationAppError("修改正式正文需要原计划已完成真实剧本采用。")
@@ -772,33 +775,3 @@ class MasterRunFilmCandidate:
         return await self._plans.propose_delivery_plan(
             run, data, turn_id=turn_id, schema_version=COMPLETE_FILM_SCHEMA,
         )
-
-    async def _current_film_story_inputs(
-        self, film: CompleteFilmPlanInput, adopted: dict[str, object] | None,
-    ) -> dict[str, dict[str, object]]:
-        if adopted is None:
-            return {}
-        frozen = cast(dict[str, dict[str, object]], adopted["episodes"])
-        current = {}
-        for episode in film.episodes:
-            number = str(episode.episode_number)
-            original = frozen.get(number)
-            if original is None:
-                continue
-            observed = await read_story_receipt(
-                self._session, project_id=self._project.id,
-                episode_id=UUID(str(original["episode_id"])),
-                script_id=UUID(str(original["script_document_id"])),
-            )
-            expected = original
-            if observed["shot_versions"] != original["shot_versions"]:
-                # A fresh candidate may bind Shots the Owner already changed via the normal
-                # versioned Save. It still captures today's exact digest for confirmation.
-                expected = {key: value for key, value in original.items()
-                            if key != "episode_semantic_hash"}
-            if not film_story_receipt_matches(expected, observed, ignore_shot_versions=True):
-                raise state_conflict(
-                    "COMPLETE_FILM_PLAN_STALE", "原剧本、分集或镜头结构已变化，请重新核对",
-                )
-            current[number] = {**original, **observed}
-        return current
