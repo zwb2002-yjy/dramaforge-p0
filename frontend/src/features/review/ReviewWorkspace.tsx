@@ -108,7 +108,8 @@ function ReviewWorkspaceSession({ projectId, targetSearch = {}, origin }: Review
   const [repairSelection, setRepairSelection] = useState<RepairArtifactTarget | null>(null);
   const [evidenceTime, setEvidenceTime] = useState<number | null>(null);
   const shots = useQuery({
-    queryKey: queryKeys.shot.review(projectId),
+    // Share the workbench shot list cache instead of issuing a second request.
+    queryKey: queryKeys.shot.list(projectId),
     queryFn: () => fetchProjectShots(projectId),
     enabled: Boolean(projectId),
   });

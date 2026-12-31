@@ -370,6 +370,7 @@ export function ScriptWorkspace({ projectId, project, onOpenScene }: ScriptWorks
     void queryClient.invalidateQueries({ queryKey: queryKeys.script.proposals(projectId) });
     void queryClient.invalidateQueries({ queryKey: queryKeys.script.workspace(projectId) });
     void queryClient.invalidateQueries({ queryKey: queryKeys.scene.summaries(projectId) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.shot.list(projectId) });
     void queryClient.invalidateQueries({ queryKey: queryKeys.shot.review(projectId) });
   };
 
