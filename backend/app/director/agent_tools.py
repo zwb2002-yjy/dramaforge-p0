@@ -725,7 +725,7 @@ _FILM_PLAN_SECTION = _Definition(
 )
 
 _EPISODE_GET = _Definition(
-    "episode_get", "Read a formal episode, revision target and saved narration identities.",
+    "episode_get", "Read formal episode, revision target, narration keys and edit bases.",
     EpisodeInput, EpisodeRead, ("project",),
 )
 
@@ -733,7 +733,7 @@ _EPISODE_GET = _Definition(
 # previously frozen UUID spec unchanged for actual revision requests.
 _EPISODE_BY_NUMBER = _Definition(
     "episode_get",
-    "Read a saved episode by number, including the key/hash of adopted narration segments. "
+    "Read saved episode by number, narration key/hash and exact edit bases. "
     "Use the returned identity and version. Episode-only decisions do not apply to other episodes.",
     EpisodeNumberInput, EpisodeRead, ("project",),
 )

@@ -261,7 +261,8 @@ async def test_ordinary_saved_voice_plan_is_frozen_and_apply_remains_explicit(
     model = Model()
     response = await submit(world, thread.id, AgentRequest(
         intent="director", request_key="saved-voice",
-        content="保留现有画面，配上两个人的已定对白及第三个画面的原旁白，先确认方案。",
+        content="保留现有画面，配上两个人的已定对白及第三个画面的原旁白，先确认方案。"
+        + ("原剪辑不动，另建一版。" if old_basis is not None else ""),
     ), model=model)
     assert await counts() == baseline
     async with world.factory() as session:
