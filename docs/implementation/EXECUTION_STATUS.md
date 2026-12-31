@@ -221,6 +221,14 @@ container-gates 通过：后端 3580 通过、PG 364、媒体资源 16、网关 
 Chromium 216、机构版 14，`api:check` 通过（574 个生成 schema）；整次运行仍因 python-dependencies 的
 Pillow CVE 失败（预期，无修复版本）。
 
+`43fdc00a`（含上述修复与文档）已重新构建并升级到 8091 验收实例（backend
+`sha256:206500c8649bc351d0b0e8debf914f8c4caabc4e7430fad3dadbdda9e382929f`、frontend
+`sha256:a91362d5aa9b4144099451fb53d45c2da421877d3f91e91463a29406b488769e`），健康检查
+`source_commit=43fdc00a`、迁移头与库状态不变、网关健康 200；3 项目、10 镜头、12 轮次、41 次调用、
+41 个 NodeRun、16 条 ProviderOperation 与 2 个卷保持不变，litellm 网关计数 20/7/8 未变。
+升级后复验第二镜修复预检：plan `ec5f05ae…` 与 wire `527b6a0f…` 一致、`contract_validated`，
+`agnes-image-2.5-flash` 1K 16:9。
+
 ## 机构版总候选验收
 
 - A–D 覆盖冷启动镜像、依赖审计、追问与重连、范围记忆、长对话压缩和撤权。
