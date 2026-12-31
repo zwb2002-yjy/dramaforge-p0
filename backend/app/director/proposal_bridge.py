@@ -579,6 +579,7 @@ class ProposalBridge:
             offset_groups: int,
             search: HistorySearchInput | None = None,
             collect_sources: bool = True,
+            history_cache: dict[str, object] | None = None,
         ) -> AgentHistory:
             nonlocal read_sources
             turn = await self._sessions.turn(session, context.turn_id)
@@ -597,6 +598,7 @@ class ProposalBridge:
                 model_resolution=dict(turn.model_resolution),
                 max_turn_groups=max_turn_groups, offset_groups=offset_groups, search=search,
                 suppressed_messages=suppressed_messages, memory=memory,
+                history_cache=history_cache,
             )
             if search is not None:
                 history = await include_memory_hits(

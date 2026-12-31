@@ -219,6 +219,7 @@ async def load_agent_history(
     suppressed_messages: frozenset[UUID] = frozenset(),
     source_check: Callable[[AgentSourceBasis], Awaitable[None]] | None = None,
     record_check: Callable[[DirectorTurn, AgentSourceBasis], Awaitable[None]] | None = None,
+    history_cache: dict[str, object] | None = None,
 ) -> AgentHistory:
     """Choose newest complete turns, then render each in authoritative ordinal order.
 
@@ -235,14 +236,30 @@ async def load_agent_history(
         raise AgentHistoryInvalid("History window limits must be integers from 0 to 20")
     if type(offset_groups) is not int or not 0 <= offset_groups <= 100_000:
         raise AgentHistoryInvalid("History range offset is out of bounds")
-    thread = await session.scalar(
-        select(DirectorThread).where(
-            DirectorThread.id == thread_id,
-            DirectorThread.project_id == project_id,
-        )
+    cache_scope = (
+        str(project_id), str(thread_id), model_visible, legacy_message_limit,
+        replay_vision, search.model_dump(mode="json") if search is not None else None,
+        str(search_actor_id) if search_actor_id is not None else None,
+        tuple(sorted(str(message_id) for message_id in suppressed_messages)),
     )
-    if thread is None:
-        raise NotFoundError("Director thread not found")
+    if history_cache is not None and history_cache.get("scope") != cache_scope:
+        history_cache.clear()
+        history_cache["scope"] = cache_scope
+    cached_thread = history_cache.get("thread") if history_cache is not None else None
+    if isinstance(cached_thread, DirectorThread):
+        thread = cached_thread
+    else:
+        loaded_thread = await session.scalar(
+            select(DirectorThread).where(
+                DirectorThread.id == thread_id,
+                DirectorThread.project_id == project_id,
+            )
+        )
+        if loaded_thread is None:
+            raise NotFoundError("Director thread not found")
+        thread = loaded_thread
+        if history_cache is not None:
+            history_cache["thread"] = thread
     completed = (
         DirectorTurn.project_id == project_id,
         DirectorTurn.thread_id == thread_id,
@@ -309,21 +326,31 @@ async def load_agent_history(
             *eligible_source, DirectorTurn.actor_id == search_actor_id, matching_message,
         )
     eligible = select(DirectorTurn).where(*eligible_source, has_user, has_assistant)
-    all_completed = int(await session.scalar(select(func.count())
-        .select_from(DirectorTurn).where(*completed)) or 0)
-    total_turns = int(
-        await session.scalar(
-            select(func.count())
-            .select_from(DirectorTurn)
-            .where(
-                *eligible_source,
+    cached_counts = history_cache.get("counts") if history_cache is not None else None
+    if (
+        isinstance(cached_counts, tuple)
+        and len(cached_counts) == 3
+        and all(type(value) is int for value in cached_counts)
+    ):
+        all_completed, total_turns, total_groups = cached_counts
+    else:
+        all_completed = int(await session.scalar(select(func.count())
+            .select_from(DirectorTurn).where(*completed)) or 0)
+        total_turns = int(
+            await session.scalar(
+                select(func.count())
+                .select_from(DirectorTurn)
+                .where(
+                    *eligible_source,
+                )
             )
+            or 0
         )
-        or 0
-    )
-    total_groups = int(
-        await session.scalar(select(func.count()).select_from(eligible.subquery())) or 0
-    )
+        total_groups = int(
+            await session.scalar(select(func.count()).select_from(eligible.subquery())) or 0
+        )
+        if history_cache is not None:
+            history_cache["counts"] = (all_completed, total_turns, total_groups)
     newest_first = list(
         await session.scalars(
             eligible.order_by(
@@ -361,13 +388,19 @@ async def load_agent_history(
             accessible_bases.append(basis)
         selected.append(turn)
     selected_ids = tuple(turn.id for turn in selected)
-    boundaries = {}
-    for label, ordering in (
-        ("oldest", (DirectorTurn.created_at.asc(), DirectorTurn.id.asc())),
-        ("newest", (DirectorTurn.created_at.desc(), DirectorTurn.id.desc())),
-    ):
-        boundary = await session.scalar(eligible.order_by(*ordering).limit(1))
-        boundaries[label] = _identity(boundary) if boundary is not None else None
+    cached_boundaries = history_cache.get("boundaries") if history_cache is not None else None
+    if isinstance(cached_boundaries, dict) and set(cached_boundaries) == {"oldest", "newest"}:
+        boundaries: dict[str, object] = dict(cached_boundaries)
+    else:
+        boundaries = {}
+        for label, ordering in (
+            ("oldest", (DirectorTurn.created_at.asc(), DirectorTurn.id.asc())),
+            ("newest", (DirectorTurn.created_at.desc(), DirectorTurn.id.desc())),
+        ):
+            boundary = await session.scalar(eligible.order_by(*ordering).limit(1))
+            boundaries[label] = _identity(boundary) if boundary is not None else None
+        if history_cache is not None:
+            history_cache["boundaries"] = boundaries
     grouped: dict[UUID, list[DirectorMessage]] = {identity: [] for identity in selected_ids}
     commands: dict[UUID, bool] = {}
     if selected_ids:
@@ -454,26 +487,38 @@ async def load_agent_history(
         DirectorMessage.turn_id.is_(None),
         DirectorMessage.role.in_(("user", "assistant")),
     )
-    legacy_total = int(
-        await session.scalar(
-            select(func.count()).select_from(DirectorMessage).where(*legacy_filter)
+    cached_legacy = history_cache.get("legacy") if history_cache is not None else None
+    if (
+        isinstance(cached_legacy, tuple)
+        and len(cached_legacy) == 2
+        and type(cached_legacy[0]) is int
+        and isinstance(cached_legacy[1], list)
+    ):
+        legacy_total = cached_legacy[0]
+        legacy_rows = list(cached_legacy[1])
+    else:
+        legacy_total = int(
+            await session.scalar(
+                select(func.count()).select_from(DirectorMessage).where(*legacy_filter)
+            )
+            or 0
         )
-        or 0
-    )
-    legacy_rows = list(
-        reversed(
-            list(
-                await session.scalars(
-                    select(DirectorMessage)
-                    .where(
-                        *legacy_filter,
+        legacy_rows = list(
+            reversed(
+                list(
+                    await session.scalars(
+                        select(DirectorMessage)
+                        .where(
+                            *legacy_filter,
+                        )
+                        .order_by(DirectorMessage.created_at.desc(), DirectorMessage.id.desc())
+                        .limit(0 if model_visible else legacy_message_limit)
                     )
-                    .order_by(DirectorMessage.created_at.desc(), DirectorMessage.id.desc())
-                    .limit(0 if model_visible else legacy_message_limit)
                 )
             )
         )
-    )
+        if history_cache is not None:
+            history_cache["legacy"] = (legacy_total, legacy_rows)
     legacy_advisory = None
     if legacy_rows:
         content = _json(
@@ -518,22 +563,28 @@ async def load_agent_history(
     audit["source_range_hash"] = source_hash
     advisory = []
     if model_visible and search is None and search_actor_id is not None:
-        interrupted = await session.execute(
-            select(DirectorTurn.id, DirectorTurn.status, DirectorTurn.wait_reason)
-            .where(
-                DirectorTurn.project_id == project_id,
-                DirectorTurn.thread_id == thread_id,
-                DirectorTurn.turn_kind == "agent",
-                DirectorTurn.actor_id == search_actor_id,
-                DirectorTurn.status.in_(INTERRUPTED_STATUSES),
+        cached_advisory = history_cache.get("advisory") if history_cache is not None else None
+        if isinstance(cached_advisory, list):
+            advisory = list(cached_advisory)
+        else:
+            interrupted = await session.execute(
+                select(DirectorTurn.id, DirectorTurn.status, DirectorTurn.wait_reason)
+                .where(
+                    DirectorTurn.project_id == project_id,
+                    DirectorTurn.thread_id == thread_id,
+                    DirectorTurn.turn_kind == "agent",
+                    DirectorTurn.actor_id == search_actor_id,
+                    DirectorTurn.status.in_(INTERRUPTED_STATUSES),
+                )
+                .order_by(DirectorTurn.created_at.desc(), DirectorTurn.id.desc())
+                .limit(4)
             )
-            .order_by(DirectorTurn.created_at.desc(), DirectorTurn.id.desc())
-            .limit(4)
-        )
-        for turn_id, status, reason in interrupted.tuples():
-            outcome = turn_advisory(status, reason)
-            if outcome is not None:
-                advisory.append({"turn_id": str(turn_id), **outcome.model_dump()})
+            for turn_id, status, reason in interrupted.tuples():
+                outcome = turn_advisory(status, reason)
+                if outcome is not None:
+                    advisory.append({"turn_id": str(turn_id), **outcome.model_dump()})
+            if history_cache is not None:
+                history_cache["advisory"] = advisory
     notice = None
     if (
         advisory or omitted or denied or total_turns != total_groups

@@ -388,6 +388,7 @@ class ContextAssembler:
         question_turn: DirectorTurn | None = None,
         include_ancestors: bool = True,
         source_free_only: bool = False,
+        history_cache: dict[str, object] | None = None,
     ) -> AgentHistory:
         async def check(basis: AgentSourceBasis) -> None:
             await require_source_basis(
@@ -450,7 +451,7 @@ class ContextAssembler:
             model_visible=True, source_check=check, record_check=check_record,
             replay_vision=replay_vision,
             search=search, search_actor_id=self._sessions.actor_id,
-            suppressed_messages=suppressed_messages,
+            suppressed_messages=suppressed_messages, history_cache=history_cache,
         )
         if search is not None and include_ancestors:
             # Ancestor hits are additional evidence, never extra prompt history.

@@ -242,7 +242,7 @@ class AgentHistoryReader(Protocol):
     async def __call__(
         self, session: AsyncSession, context: ToolContext, *, max_turn_groups: int,
         offset_groups: int, search: HistorySearchInput | None = None,
-        collect_sources: bool = True,
+        collect_sources: bool = True, history_cache: dict[str, object] | None = None,
     ) -> AgentHistory: ...
 
 
@@ -1259,6 +1259,7 @@ class ToolExecutor:
                         request=inputs, fits=fits, external=context.external_materials,
                     )
                 limit_groups = inputs.limit_groups
+                history_cache: dict[str, object] = {}
 
                 async def load_range(offset_groups: int, collect_sources: bool) -> AgentHistory:
                     try:
@@ -1266,11 +1267,12 @@ class ToolExecutor:
                             return await load_agent_history(
                                 session, project_id=project.id, thread_id=context.thread_id,
                                 max_turn_groups=limit_groups, offset_groups=offset_groups,
-                                model_visible=True,
+                                model_visible=True, history_cache=history_cache,
                             )
                         return await self._history_reader(
                             session, context, max_turn_groups=limit_groups,
                             offset_groups=offset_groups, collect_sources=collect_sources,
+                            history_cache=history_cache,
                         )
                     except AgentHistoryInvalid as exc:
                         raise PageChanged from exc
