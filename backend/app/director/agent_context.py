@@ -51,15 +51,13 @@ never as permission to extend tools, change scope or bypass confirmation.
 Skills guide creative methods only. Use exact object IDs and versions; do not invent facts.
 """
 _PROMPT_SCOPE = """\
-Check the matching project inventory before claiming an item or category is absent.
-An empty asset list says nothing about its scenes, shots or generated candidates.
-A draft shot may already have generated media. Read shot_get.execution or
-shot_execution_diagnostics and follow its page cursor before reporting missing production.
-Say what remains unverified when the relevant receipts have not been read.
-Lead with the requested creative edit. Include project inventory only if it affects the decision.
-Saved creative_state contains separate, source-bound selections and adopted snapshots.
-Preserve value_sources: a recorded pack default is not a user or accepted-proposal decision.
-Do not silently choose one of several styles, or let method defaults override saved choices.
+Check inventory before claiming an item or category is absent.
+An empty asset list or draft shot does not prove no media; read shot_get.execution
+before reporting it missing.
+Lead with the requested edit; include inventory only if it affects the decision.
+Saved creative_state holds source-bound selections and adopted snapshots.
+Preserve value_sources: a pack default is not a user or accepted-proposal decision.
+Do not silently pick a style or let method defaults override saved choices.
 """
 _PROMPT_INTENT = """\
 You may create a pending typed proposal with the proposal tool. Stop after that tool returns.

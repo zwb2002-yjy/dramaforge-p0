@@ -493,17 +493,15 @@ _DEFINITIONS = (
     _Definition("scene_get", "Read one scene within the authorized scope.", SceneInput, SceneRead),
     _Definition(
         "shots_list",
-        "List saved shots in one scene. Read shot_get.execution or shot_execution_diagnostics "
-        "for generated candidates and execution failures.",
+        "List shots in one scene within the authorized scope.",
         ShotsInput,
         ShotPage,
         ("project", "story", "scene"),
     ),
     _Definition(
         "shot_get",
-        "Read a shot, its saved speaker and video tail, and three recent production receipts. "
-        "Draft shots may already have generated candidates. Page shot_execution_diagnostics "
-        "with execution.next_before_run_id when more receipts remain.",
+        "Read a shot, its speaker, video tail and recent production receipts. "
+        "Draft shots may have media; page via execution.next_before_run_id.",
         ShotInput,
         ShotRead,
     ),

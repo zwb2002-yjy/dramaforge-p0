@@ -159,7 +159,8 @@ Agnes 图片操作 `946b0ac9-d0eb-408b-95a9-81e24813d04b` 成功，候选为
 不再把 draft 当作没有生成，也未提交视频或宣称完成导出。方案仍是文字答复，不是获准执行的类型化制作计划。
 任务分支候选 `0b94efa4` 的 [远端容器 Full](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52507349106)
 已通过；独立 Python 依赖审计失败。候选 `00479a78` 的独立 [远端回归](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52884723585)
-已启动，前述结果不能替代此候选验收。
+已完成：容器质量门因 `test_twenty_turn_golden_journey[candidate]` 第 17 轮 `context_limit` 失败
+（1 failed / 3572 passed），Python 依赖审计仍因 Pillow 13.0.0 的 `CVE-2026-137940` 失败。上下文回归修复见下文。
 
 连续剧第一集末镜与第二集首镜已用固定角色版本分别生成 `40b76bea-7ccd-4244-8a56-3bba714b99ea`、
 `44223ad7-6cf5-4fab-b972-68f96a914e11`。四镜各有关键帧，后三镜使用同一角色版本；首镜候选早于角色绑定。
@@ -179,6 +180,14 @@ Ruff 与 mypy 通过。
 当前枚举 `available`，不改变审片、正式版本或生成确认条件。真实 PostgreSQL 新用例修复前在此查询失败，
 修复后与原 PG 入口共 2 项通过；相关审片与修复单测 73 项通过。回归同时核对预览未写入，
 确认只保存精确目标与拒绝依据，不创建 NodeRun 或 ProviderOperation，也不覆盖原正式素材。
+
+`00479a78` 在 `_PROMPT_SCOPE` 与 `shot_get`/`shots_list` 描述中加入生产回执引导后，
+`test_twenty_turn_golden_journey[candidate]` 在第 17 轮省略全部历史后估计输入 25,441 token，
+超过冻结上限 25,310（`context_limit`）。本批把这两处文案压缩到 `00479a78` 之前的字节水平，
+保留“空列表或 draft 镜头不代表没有媒体，报告缺失前先读 `shot_get.execution`”的提示。
+修改后 prior-policy 与 candidate 均通过；director 相关单测与 golden 449 项通过，
+重建质量镜像后 golden、导演工具与服务 151 项通过，Ruff 与 mypy 通过。
+2026-12-31 复核 PyPI，Pillow 最新仍为 13.0.0，`CVE-2026-137940` 整锁审计门禁保留。
 
 ## 机构版总候选验收
 
