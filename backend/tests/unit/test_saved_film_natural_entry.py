@@ -136,4 +136,7 @@ async def test_ordinary_chat_compiles_saved_story_and_reuses_formal_video(agent_
         node = await db.get(NodeRun, UUID(queued["node_run_id"]))
         assert str(video_id) in node.input_snapshot["source_hashes"]
         assert await db.scalar(select(func.count()).select_from(NodeRun)) == original_runs + 1
-        assert await db.scalar(select(func.count()).select_from(ProviderOperation)) == original_operations
+        assert (
+            await db.scalar(select(func.count()).select_from(ProviderOperation))
+            == original_operations
+        )
