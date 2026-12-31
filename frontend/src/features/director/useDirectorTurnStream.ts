@@ -31,6 +31,9 @@ type TranscriptUpdate = WorkTrace & {
 
 const TRACE_ROWS = 4;
 const emptyTrace: WorkTrace = { rows: [], toolSteps: 0, modelSteps: 0 };
+/** A quiet running turn still checks its durable receipt after this long. */
+export const DIRECTOR_SILENCE_RECOVERY_MS = 5_000;
+export const DIRECTOR_SILENCE_MAX_MS = 30_000;
 
 function stepOf(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
@@ -181,6 +184,34 @@ export function useDirectorTurnStream({
     let refreshing = false;
     let refreshAgain = false;
     const pending = new Map<number, Record<string, unknown>>();
+    let silenceTimer: ReturnType<typeof setTimeout> | undefined;
+    let silenceDelay = DIRECTOR_SILENCE_RECOVERY_MS;
+
+    function clearSilence() {
+      if (silenceTimer !== undefined) {
+        clearTimeout(silenceTimer);
+        silenceTimer = undefined;
+      }
+    }
+
+    function armSilence(delay = silenceDelay) {
+      clearSilence();
+      if (!turnId || finished || abort.signal.aborted) return;
+      silenceTimer = setTimeout(() => {
+        silenceTimer = undefined;
+        if (finished || abort.signal.aborted) return;
+        if (refreshing) {
+          armSilence();
+          return;
+        }
+        void refresh("silence");
+      }, delay);
+    }
+
+    function noteActivity() {
+      silenceDelay = DIRECTOR_SILENCE_RECOVERY_MS;
+      armSilence();
+    }
 
     function apply(data: Record<string, unknown>) {
       const kind = data.kind;
@@ -225,6 +256,7 @@ export function useDirectorTurnStream({
       });
       if (kind === "tool_result") notify.current("activity");
       if (kind === "proposal_ready") notify.current("proposal");
+      noteActivity();
     }
 
     function drain() {
@@ -237,16 +269,18 @@ export function useDirectorTurnStream({
       }
     }
 
-    async function refresh() {
+    async function refresh(reason: "event" | "silence" | "visibility" = "event") {
       if (!turnId || !workspaceId || finished || abort.signal.aborted || refreshing) return;
       refreshing = true;
       const previousCursor = cursor;
+      let advanced = false;
       try {
         const snapshot = await getDirectorTurnLive(projectId, turnId, workspaceId, abort.signal);
         if (abort.signal.aborted) return;
         if (snapshot.turn_id !== turnId) throw new Error("轮次快照不匹配");
         finished = terminalStatuses.has(snapshot.status);
         const sequence = snapshot.sequence ?? 0;
+        advanced = sequence > previousCursor;
         // Durable terminal snapshots have no Redis cursor. They supersede all
         // uncommitted deltas, including events queued while this read was in flight.
         const terminal = finished;
@@ -277,30 +311,44 @@ export function useDirectorTurnStream({
         }
         if (finished) notify.current("terminal");
       } catch {
-        if (!abort.signal.aborted) notify.current("fallback");
+        if (!abort.signal.aborted) {
+          notify.current("fallback");
+          silenceDelay = Math.min(silenceDelay * 2, DIRECTOR_SILENCE_MAX_MS);
+        }
       } finally {
         refreshing = false;
       }
-      if (abort.signal.aborted || finished) return;
+      if (abort.signal.aborted || finished) {
+        clearSilence();
+        return;
+      }
       drain();
       if (refreshAgain || (cursor > previousCursor && pending.size > 0)) {
         // A new event may arrive after the snapshot query but before its response.
         refreshAgain = false;
-        void refresh();
+        void refresh("event");
+        return;
       }
+      if (advanced || reason === "visibility") {
+        silenceDelay = DIRECTOR_SILENCE_RECOVERY_MS;
+      } else if (reason === "silence") {
+        silenceDelay = Math.min(silenceDelay * 2, DIRECTOR_SILENCE_MAX_MS);
+      }
+      armSilence();
     }
 
     const unsubscribe = subscribeWorkspaceEvents(workspaceId, (event) => {
       if (finished || abort.signal.aborted) return;
       if (event.kind === "open") {
+        silenceDelay = DIRECTOR_SILENCE_RECOVERY_MS;
         if (refreshing) refreshAgain = true;
-        else if (turnId) void refresh();
+        else if (turnId) void refresh("event");
         else notify.current("fallback");
         return;
       }
       if (event.kind === "fallback") {
         notify.current("fallback");
-        if (turnId) void refresh();
+        if (turnId) void refresh("event");
         return;
       }
       const { data } = event;
@@ -312,8 +360,9 @@ export function useDirectorTurnStream({
       if (data.turn_id !== turnId) return;
       if (data.kind === "state_changed") {
         notify.current("state");
+        silenceDelay = DIRECTOR_SILENCE_RECOVERY_MS;
         if (refreshing) refreshAgain = true;
-        else void refresh();
+        else void refresh("event");
         return;
       }
       if (
@@ -324,12 +373,22 @@ export function useDirectorTurnStream({
       )
         return;
       pending.set(data.sequence, data);
+      noteActivity();
       if (refreshing) return;
       drain();
-      if (pending.size > 0) void refresh();
+      if (pending.size > 0) void refresh("event");
     });
+
+    function onVisibilityChange() {
+      if (document.visibilityState !== "visible" || finished || abort.signal.aborted) return;
+      if (refreshing) refreshAgain = true;
+      else if (turnId) void refresh("visibility");
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       abort.abort();
+      clearSilence();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       unsubscribe();
     };
   }, [active, projectId, scope, turnId, userId, workspaceId]);

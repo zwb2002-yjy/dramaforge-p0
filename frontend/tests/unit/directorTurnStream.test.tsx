@@ -1,6 +1,9 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { useDirectorTurnStream } from "../../src/features/director/useDirectorTurnStream";
+import {
+  DIRECTOR_SILENCE_RECOVERY_MS,
+  useDirectorTurnStream,
+} from "../../src/features/director/useDirectorTurnStream";
 import {
   publishDirectorWorkspaceEvent,
   setWorkspaceEventsConnected,
@@ -423,5 +426,116 @@ it("ignores a late old snapshot, old turn deltas and resets partial output when 
   });
   expect(hook.result.current).toMatchObject({ text: "最终答复", finished: true });
   expect(read.mock.calls).toEqual([["state"], ["terminal"]]);
+  hook.unmount();
+});
+
+it("recovers a terminal turn when the final SSE notification was lost", async () => {
+  vi.useFakeTimers();
+  const get = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({
+        turn_id: "turn",
+        status: "thinking",
+        sequence: 2,
+        text: "仍在处理",
+        proposal_ids: [],
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        turn_id: "turn",
+        status: "completed",
+        sequence: 0,
+        text: "最终答复",
+        proposal_ids: [],
+      }),
+    );
+  vi.stubGlobal("fetch", get);
+  const read = vi.fn();
+  const hook = renderHook(() =>
+    useDirectorTurnStream({
+      projectId: "p1",
+      workspaceId: "ws",
+      userId: "owner",
+      turnId: "turn",
+      active: true,
+      read,
+    }),
+  );
+  await act(async () => {
+    setWorkspaceEventsConnected("ws", true);
+  });
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(hook.result.current).toMatchObject({ finished: false, text: "仍在处理" });
+  await act(async () => {
+    vi.advanceTimersByTime(DIRECTOR_SILENCE_RECOVERY_MS - 1);
+  });
+  expect(get).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(hook.result.current).toMatchObject({ finished: true, text: "最终答复" });
+  expect(read).toHaveBeenCalledWith("terminal");
+  await act(async () => {
+    vi.advanceTimersByTime(DIRECTOR_SILENCE_RECOVERY_MS * 20);
+  });
+  expect(get).toHaveBeenCalledTimes(2);
+  hook.unmount();
+});
+
+it("backs off repeated quiet checks and rechecks when the page becomes visible", async () => {
+  vi.useFakeTimers();
+  const running = {
+    turn_id: "turn",
+    status: "thinking",
+    sequence: 1,
+    text: "处理中",
+    proposal_ids: [],
+  };
+  const get = vi.fn(async () => Response.json(running));
+  vi.stubGlobal("fetch", get);
+  const hook = renderHook(() =>
+    useDirectorTurnStream({
+      projectId: "p1",
+      workspaceId: "ws",
+      userId: "owner",
+      turnId: "turn",
+      active: true,
+      read: vi.fn(),
+    }),
+  );
+  await act(async () => {
+    setWorkspaceEventsConnected("ws", true);
+  });
+  expect(get).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    vi.advanceTimersByTime(DIRECTOR_SILENCE_RECOVERY_MS);
+  });
+  expect(get).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    vi.advanceTimersByTime(DIRECTOR_SILENCE_RECOVERY_MS * 2 - 1);
+  });
+  expect(get).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(get).toHaveBeenCalledTimes(3);
+
+  let visibility: DocumentVisibilityState = "hidden";
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: () => visibility,
+  });
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(get).toHaveBeenCalledTimes(3);
+  visibility = "visible";
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(get).toHaveBeenCalledTimes(4);
   hook.unmount();
 });
