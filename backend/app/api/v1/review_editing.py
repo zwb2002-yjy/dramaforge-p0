@@ -1607,9 +1607,13 @@ async def get_edit_session_final_films(
     session_id: UUID,
     user: CurrentUser,
     session: SessionDep,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
 ) -> list[FinalFilmJobRead]:
     project = await ProjectService(session).get_project_for_owner(project_id=project_id, actor=user)
-    return await list_final_film_jobs(session, project_id=project.id, edit_session_id=session_id)
+    return await list_final_film_jobs(
+        session, project_id=project.id, edit_session_id=session_id, limit=limit, offset=offset
+    )
 
 
 @router.get(

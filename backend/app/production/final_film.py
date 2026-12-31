@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import Project, ProjectCreativeProfile
@@ -1214,14 +1214,44 @@ async def _export_for_run(
     )
 
 
+@dataclass(frozen=True)
+class _FinalFilmRelations:
+    artifact: Artifact | None
+    subtitle_artifact: Artifact | None
+    items: list[ExportItem]
+
+
 async def _final_film_read(
     session: AsyncSession,
     *,
     export: Export,
     edit_session: EditSession,
     refs: list[_TimelineRef],
+    relations: _FinalFilmRelations | None = None,
 ) -> FinalFilmRead:
-    artifact = await session.get(Artifact, export.result_artifact_id)
+    if relations is None:
+        artifact = await session.get(Artifact, export.result_artifact_id)
+        items = list(
+            (
+                await session.execute(
+                    select(ExportItem)
+                    .where(ExportItem.export_id == export.id)
+                    .order_by(ExportItem.ordinal)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        subtitle_item = next((item for item in items if item.role == "final_subtitle"), None)
+        subtitle_artifact = (
+            await session.get(Artifact, subtitle_item.source_artifact_id)
+            if subtitle_item
+            else None
+        )
+    else:
+        artifact = relations.artifact
+        subtitle_artifact = relations.subtitle_artifact
+        items = relations.items
     if (
         artifact is None
         or artifact.project_id != export.project_id
@@ -1240,21 +1270,7 @@ async def _final_film_read(
             "Final Film export is missing execution lineage",
             details={"code": "FINAL_FILM_LINEAGE_MISSING"},
         ) from exc
-    items = list(
-        (
-            await session.execute(
-                select(ExportItem)
-                .where(ExportItem.export_id == export.id)
-                .order_by(ExportItem.ordinal)
-            )
-        )
-        .scalars()
-        .all()
-    )
     subtitle_item = next((item for item in items if item.role == "final_subtitle"), None)
-    subtitle_artifact = (
-        await session.get(Artifact, subtitle_item.source_artifact_id) if subtitle_item else None
-    )
     declared_subtitle = manifest.get("subtitle_artifact_id")
     if declared_subtitle and (
         subtitle_item is None or str(subtitle_item.source_artifact_id) != declared_subtitle
@@ -1325,11 +1341,30 @@ async def _final_film_read(
 async def _job_read(
     session: AsyncSession, *, run: NodeRun, edit_session: EditSession
 ) -> FinalFilmJobRead:
+    export = await _export_for_run(session, project_id=run.project_id, run_id=run.id)
+    return await _job_read_from_export(
+        session, run=run, edit_session=edit_session, export=export
+    )
+
+
+async def _job_read_from_export(
+    session: AsyncSession,
+    *,
+    run: NodeRun,
+    edit_session: EditSession,
+    export: Export | None,
+    relations: _FinalFilmRelations | None = None,
+) -> FinalFilmJobRead:
     snapshot = dict(run.input_snapshot or {})
     refs = _snapshot_refs(snapshot)
-    export = await _export_for_run(session, project_id=run.project_id, run_id=run.id)
     result = (
-        await _final_film_read(session, export=export, edit_session=edit_session, refs=refs)
+        await _final_film_read(
+            session,
+            export=export,
+            edit_session=edit_session,
+            refs=refs,
+            relations=relations,
+        )
         if export is not None
         else None
     )
@@ -2111,7 +2146,12 @@ async def queue_final_film_render(
 
 
 async def list_final_film_jobs(
-    session: AsyncSession, *, project_id: UUID, edit_session_id: UUID
+    session: AsyncSession,
+    *,
+    project_id: UUID,
+    edit_session_id: UUID,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[FinalFilmJobRead]:
     """Read frozen render history, never prepare, render, retry or mutate media."""
     edit_session = await session.scalar(
@@ -2121,7 +2161,7 @@ async def list_final_film_jobs(
     )
     if edit_session is None:
         raise NotFoundError("Final Film EditSession not found")
-    runs = await session.scalars(
+    statement = (
         select(NodeRun)
         .join(GraphNode, GraphNode.id == NodeRun.graph_node_id)
         .where(
@@ -2131,10 +2171,102 @@ async def list_final_film_jobs(
         )
         .order_by(NodeRun.created_at.desc(), NodeRun.id.desc())
     )
+    if offset:
+        statement = statement.offset(offset)
+    if limit is not None:
+        statement = statement.limit(limit)
+    runs = list((await session.scalars(statement)).all())
+    if not runs:
+        return []
+    run_ids = [run.id for run in runs]
+    run_id_strings = [str(run_id) for run_id in run_ids]
+    exports = list(
+        (
+            await session.scalars(
+                select(Export)
+                .where(
+                    Export.project_id == project_id,
+                    Export.format == _FINAL_FILM_FORMAT,
+                    or_(
+                        Export.render_node_run_id.in_(run_ids),
+                        Export.manifest["node_run_id"].as_string().in_(run_id_strings),
+                    ),
+                )
+                .order_by(Export.created_at.desc(), Export.id.desc())
+            )
+        ).all()
+    )
+    export_by_run: dict[UUID, Export] = {}
+    run_id_set = set(run_ids)
+    for candidate_export in exports:
+        run_id = candidate_export.render_node_run_id
+        if run_id is None:
+            try:
+                run_id = UUID(str((candidate_export.manifest or {}).get("node_run_id")))
+            except (TypeError, ValueError):
+                continue
+        if run_id in run_id_set and run_id not in export_by_run:
+            export_by_run[run_id] = candidate_export
+    export_ids = [row_export.id for row_export in export_by_run.values()]
+    items_by_export: dict[UUID, list[ExportItem]] = {}
+    if export_ids:
+        for item in await session.scalars(
+            select(ExportItem)
+            .where(ExportItem.export_id.in_(export_ids))
+            .order_by(ExportItem.ordinal)
+        ):
+            items_by_export.setdefault(item.export_id, []).append(item)
+    artifact_ids = {
+        artifact_id
+        for row_export in export_by_run.values()
+        if (artifact_id := row_export.result_artifact_id) is not None
+    } | {
+        item.source_artifact_id
+        for items in items_by_export.values()
+        for item in items
+        if item.role == "final_subtitle"
+    }
+    artifacts: dict[UUID, Artifact] = {}
+    if artifact_ids:
+        artifacts = {
+            artifact.id: artifact
+            for artifact in await session.scalars(
+                select(Artifact).where(Artifact.id.in_(artifact_ids))
+            )
+        }
+
     results: list[FinalFilmJobRead] = []
     for run in runs:
+        matched_export = export_by_run.get(run.id)
         try:
-            results.append(await _job_read(session, run=run, edit_session=edit_session))
+            relations = None
+            if matched_export is not None:
+                items = items_by_export.get(matched_export.id, [])
+                subtitle_item = next(
+                    (item for item in items if item.role == "final_subtitle"), None
+                )
+                relations = _FinalFilmRelations(
+                    artifact=(
+                        artifacts.get(matched_export.result_artifact_id)
+                        if matched_export.result_artifact_id is not None
+                        else None
+                    ),
+                    subtitle_artifact=(
+                        artifacts.get(subtitle_item.source_artifact_id)
+                        if subtitle_item is not None
+                        else None
+                    ),
+                    items=items,
+                )
+            results.append(
+                await _job_read_from_export(
+                    session,
+                    run=run,
+                    edit_session=edit_session,
+                    export=matched_export,
+                    relations=relations,
+                )
+            )
         except ValidationAppError as exc:
             # An unavailable historical artifact must not hide the other exports.
             results.append(

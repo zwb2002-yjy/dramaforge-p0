@@ -784,6 +784,111 @@ async def test_history_uses_frozen_timeline_and_survives_unavailable_media(
 
 
 @pytest.mark.asyncio
+async def test_history_batches_exports_items_and_artifacts(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.delivery.models import ExportItem
+    from app.production.final_film import list_final_film_jobs
+    from sqlalchemy import event
+
+    async def fake_enqueue(_self: NodeRunScheduler, _run_id: object) -> str:
+        return "batch-history-job"
+
+    monkeypatch.setattr(NodeRunScheduler, "_enqueue_node_run", fake_enqueue)
+    project, user, edit, _shots, _videos = await _seed_renderable_final_film(session)
+    for index in range(3):
+        job = await queue_final_film_render(
+            session,
+            project_id=project.id,
+            edit_session_id=edit.id,
+            expected_timeline_version=edit.version,
+            actor_id=user.id,
+            idempotency_key=f"batch-history-{index}",
+            name=f"Batch history {index}",
+            resolve_context=resolve_manual_render_context,
+        )
+        run = await session.get(NodeRun, job.node_run_id)
+        assert run is not None
+        artifact = Artifact(
+            project_id=project.id,
+            artifact_type="video",
+            storage_state="available",
+            object_key=f"batch-history-{index}.mp4",
+            content_hash=f"{index + 1:064d}",
+            mime_type="video/mp4",
+            byte_size=32,
+            duration_seconds=Decimal("5"),
+            produced_by_run_id=run.id,
+        )
+        session.add(artifact)
+        await session.flush()
+        run.result_artifact_id = artifact.id
+        run.status = "completed"
+        manifest: dict[str, object] = {
+            "node_run_id": str(run.id),
+            "provider_operation_id": str(uuid4()),
+            "edit_session_id": str(edit.id),
+            "timeline_version": edit.version,
+        }
+        if index == 0:
+            subtitle = Artifact(
+                project_id=project.id,
+                artifact_type="subtitle",
+                storage_state="available",
+                object_key="batch-history-0.srt",
+                content_hash="f" * 64,
+                mime_type="application/x-subrip",
+                byte_size=8,
+                produced_by_run_id=run.id,
+            )
+            session.add(subtitle)
+            await session.flush()
+            manifest["subtitle_artifact_id"] = str(subtitle.id)
+            manifest["subtitle_content_hash"] = subtitle.content_hash
+        export = Export(
+            project_id=project.id,
+            format="dramaforge-final-film-v1",
+            status="completed",
+            requested_by=user.id,
+            result_artifact_id=artifact.id,
+            render_node_run_id=run.id if index != 1 else None,
+            manifest=manifest,
+        )
+        session.add(export)
+        await session.flush()
+        if index == 0:
+            session.add(
+                ExportItem(
+                    export_id=export.id,
+                    ordinal=0,
+                    source_artifact_id=subtitle.id,
+                    role="final_subtitle",
+                )
+            )
+    await session.flush()
+
+    statements: list[str] = []
+    engine = session.bind.sync_engine
+
+    def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        history = await list_final_film_jobs(
+            session, project_id=project.id, edit_session_id=edit.id
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert len(history) == 3
+    assert all(item.result is not None for item in history)
+    assert sum(item.result.subtitle_artifact_id is not None for item in history if item.result) == 1
+    selects = [sql for sql in statements if sql.lstrip().upper().startswith("SELECT")]
+    assert len(selects) == 5
+
+
+@pytest.mark.asyncio
 async def test_subtitle_export_is_frozen_and_rerender_never_creates_media(session, monkeypatch):
     from app.production.final_film import get_final_film_status
 
