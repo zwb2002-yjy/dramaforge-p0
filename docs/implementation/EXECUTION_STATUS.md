@@ -206,6 +206,12 @@ Ruff 与 mypy 通过。
 `source_commit=4f56e17f`、迁移头与库状态不变、网关健康 200；3 项目、10 镜头、12 轮次、41 次调用、
 41 个 NodeRun、16 条 ProviderOperation 与 2 个卷保持不变，litellm 网关计数 20/7/8 未变。
 
+2026-12-31 在工作台把《找回灯芯》第二镜提示词更新为 version 3：明确“细棉线盘成扁平的小圆环，
+线圈只有一枚铜钱大小、薄薄一层”的小棉线圈，并同步视频提示词。旧修复请求 `ccc6e46b…` 已关闭（abandoned），
+基于 version 3 新建修复请求 `cdaa5d14…`（regenerate_keyframe_then_video，目标 `1633904f…`）；
+第 1 步只读预检通过（plan `ec5f05ae…`、compiler `contract_validated`、wire `527b6a0f…`，
+agnes-image-2.5-flash，1K 16:9），未确认执行、未新增 NodeRun 或 ProviderOperation。
+
 ## 机构版总候选验收
 
 - A–D 覆盖冷启动镜像、依赖审计、追问与重连、范围记忆、长对话压缩和撤权。
