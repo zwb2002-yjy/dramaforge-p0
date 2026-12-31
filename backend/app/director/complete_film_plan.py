@@ -1127,13 +1127,14 @@ async def complete_film_story_matches(
 async def latest_film_story_document(
     session: AsyncSession, *, project_id: UUID,
 ) -> ScriptDocument | None:
-    return await session.scalar(
+    document: ScriptDocument | None = await session.scalar(
         select(ScriptDocument)
         .where(ScriptDocument.project_id == project_id)
         .order_by(ScriptDocument.created_at.desc(), ScriptDocument.id.desc())
         .limit(1)
         .execution_options(populate_existing=True)
     )
+    return document
 
 
 def saved_story_matches(document: ScriptDocument, film: CompleteFilmPlanInput) -> bool:
