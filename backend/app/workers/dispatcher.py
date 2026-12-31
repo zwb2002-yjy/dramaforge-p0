@@ -25,7 +25,9 @@ _load_all_models()
 del _load_all_models
 
 
-async def dispatch_once(*, worker_id: str) -> int:
+async def dispatch_once(
+    *, worker_id: str, scan_state: dict[str, object] | None = None
+) -> int:
     """Publish pending Outbox events and enqueue durable NodeRuns once."""
     if get_settings().runtime_admission_mode != "normal":
         return 0
@@ -34,7 +36,7 @@ async def dispatch_once(*, worker_id: str) -> int:
         publisher = RedisStreamPublisher(get_settings().redis_url)
         try:
             return await NodeRunScheduler(session, publisher=publisher).dispatch_pending(
-                worker_id=worker_id
+                worker_id=worker_id, scan_state=scan_state
             )
         finally:
             await publisher.close()
@@ -42,9 +44,10 @@ async def dispatch_once(*, worker_id: str) -> int:
 
 async def _dispatch_forever(*, worker_id: str) -> None:
     """Keep dispatching after temporary infrastructure failures."""
+    scan_state: dict[str, object] = {}
     while True:
         try:
-            dispatched = await dispatch_once(worker_id=worker_id)
+            dispatched = await dispatch_once(worker_id=worker_id, scan_state=scan_state)
             if dispatched:
                 logger.info("outbox_dispatcher dispatched=%s", dispatched)
         except asyncio.CancelledError:

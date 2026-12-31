@@ -160,6 +160,75 @@ async def test_local_ffmpeg_nodes_enqueue_on_encode_queue(
 
 
 @pytest.mark.asyncio
+async def test_queued_node_run_page_rotates_past_the_same_prefix() -> None:
+    from app.access.models import Project, User, Workspace
+    from app.access.work_scopes import list_queued_node_run_page
+    from app.execution.models import NodeRun
+    from app.shared.base import Base
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    t1 = datetime(2026, 1, 2, tzinfo=UTC)
+    try:
+        async with factory() as db:
+            user = User(email="rotate@example.com", display_name="R", password_hash="x")
+            db.add(user)
+            await db.flush()
+            workspace = Workspace(name="Rotate", owner_user_id=user.id)
+            db.add(workspace)
+            await db.flush()
+            project = Project(
+                workspace_id=workspace.id,
+                name="Rotate",
+                aspect_ratio="16:9",
+                budget_limit=0,
+                work_type="single_comic",
+            )
+            db.add(project)
+            await db.flush()
+            for index, created_at in enumerate((t0, t0, t0, t1), start=1):
+                db.add(
+                    NodeRun(
+                        id=uuid4(),
+                        project_id=project.id,
+                        graph_version_id=uuid4(),
+                        graph_node_id=uuid4(),
+                        idempotency_key=f"rotate-{index}",
+                        input_hash="a" * 64,
+                        status="queued",
+                        input_snapshot={},
+                        created_by=user.id,
+                        created_at=created_at,
+                    )
+                )
+            await db.commit()
+
+            first = await list_queued_node_run_page(db, limit=2)
+            assert len(first) == 2
+            second = await list_queued_node_run_page(
+                db,
+                limit=2,
+                after_created_at=first[-1][2],
+                after_node_run_id=first[-1][0],
+            )
+            assert len(second) == 2
+            assert {row[0] for row in first}.isdisjoint({row[0] for row in second})
+            third = await list_queued_node_run_page(
+                db,
+                limit=2,
+                after_created_at=second[-1][2],
+                after_node_run_id=second[-1][0],
+            )
+            assert third == []
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_outbox_reclaim_expired_lease() -> None:
     from app.shared.base import Base
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine

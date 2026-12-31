@@ -18,6 +18,7 @@ from app.access.models import Project
 from app.access.work_scopes import (
     ProjectScope,
     list_pending_outbox_event_scopes,
+    list_queued_node_run_page,
     list_queued_node_run_scopes,
     select_node_run_scope,
 )
@@ -147,6 +148,7 @@ class NodeRunScheduler:
         *,
         worker_id: str = "scheduler",
         project_id: UUID | None = None,
+        scan_state: dict[str, object] | None = None,
     ) -> int:
         """Claim outbox + enqueue Arq jobs for queued NodeRuns (no Adapter here)."""
         count = 0
@@ -179,13 +181,24 @@ class NodeRunScheduler:
                 except Exception:  # noqa: BLE001
                     await self._session.rollback()
 
-        candidates = await list_queued_node_run_scopes(
+        after_created_at = scan_state.get("after_created_at") if scan_state is not None else None
+        after_run_id = scan_state.get("after_run_id") if scan_state is not None else None
+        candidates = await list_queued_node_run_page(
             self._session,
             limit=50,
             project_id=project_id,
             source_commit=dispatch_source_commit(),
+            after_created_at=after_created_at if isinstance(after_created_at, datetime) else None,
+            after_node_run_id=after_run_id if isinstance(after_run_id, UUID) else None,
         )
-        for run_id, node_run_scope in candidates:
+        if scan_state is not None:
+            if candidates:
+                scan_state["after_created_at"] = candidates[-1][2]
+                scan_state["after_run_id"] = candidates[-1][0]
+            else:
+                scan_state.pop("after_created_at", None)
+                scan_state.pop("after_run_id", None)
+        for run_id, node_run_scope, _created_at in candidates:
             try:
                 await select_access_scope(
                     self._session,

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import Select, String, cast, func, or_, select
+from sqlalchemy import Select, String, and_, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql.elements import ColumnElement
@@ -89,7 +89,12 @@ async def resolve_artifact_scope(
 
 
 def queued_work_query(
-    *, limit: int, project_id: UUID | None, source_commit: str | None
+    *,
+    limit: int,
+    project_id: UUID | None,
+    source_commit: str | None,
+    after_created_at: datetime | None = None,
+    after_node_run_id: UUID | None = None,
 ) -> Select[tuple[UUID, UUID, UUID, UUID]]:
     from app.execution.models import NodeRun
 
@@ -109,6 +114,17 @@ def queued_work_query(
         stmt = stmt.where(NodeRun.project_id == project_id)
     if source_commit is not None:
         stmt = stmt.where(NodeRun.input_snapshot["source_commit"].as_string() == source_commit)
+    if after_created_at is not None and after_node_run_id is not None:
+        # A keyset page must not rescan waiting tasks in the same prefix forever.
+        stmt = stmt.where(
+            or_(
+                NodeRun.created_at > after_created_at,
+                and_(
+                    NodeRun.created_at == after_created_at,
+                    NodeRun.id > after_node_run_id,
+                ),
+            )
+        )
     return stmt
 
 
@@ -124,6 +140,33 @@ async def list_queued_node_run_scopes(
     )
     return [
         (run, ProjectScope(owner, workspace, project)) for run, owner, workspace, project in rows
+    ]
+
+
+async def list_queued_node_run_page(
+    session: AsyncSession,
+    *,
+    limit: int,
+    project_id: UUID | None = None,
+    source_commit: str | None = None,
+    after_created_at: datetime | None = None,
+    after_node_run_id: UUID | None = None,
+) -> list[tuple[UUID, ProjectScope, datetime]]:
+    """A keyset page of queued work with the cursor value for the next page."""
+    from app.execution.models import NodeRun
+
+    rows = await session.execute(
+        queued_work_query(
+            limit=limit,
+            project_id=project_id,
+            source_commit=source_commit,
+            after_created_at=after_created_at,
+            after_node_run_id=after_node_run_id,
+        ).add_columns(NodeRun.created_at)
+    )
+    return [
+        (run, ProjectScope(owner, workspace, project), created_at)
+        for run, owner, workspace, project, created_at in rows
     ]
 
 
