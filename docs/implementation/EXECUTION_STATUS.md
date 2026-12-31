@@ -212,6 +212,11 @@ Ruff 与 mypy 通过。
 第 1 步只读预检通过（plan `ec5f05ae…`、compiler `contract_validated`、wire `527b6a0f…`，
 agnes-image-2.5-flash，1K 16:9），未确认执行、未新增 NodeRun 或 ProviderOperation。
 
+`4f56e17f` 的 [远端回归](https://github.com/zwb2002-yjy/dramaforge-p0/actions/runs/52916536238) 中
+container-gates 在 frontend-browser 组失败：`api:check` 报 `generated.ts is stale`（新增的
+`response_error_code`/`response_error_message` 字段未同步到前端生成类型）。已用当前源码重新导出 OpenAPI
+并重生成 `frontend/src/shared/api/generated.ts`（`13ffe357`），容器内 `api:check` 通过（generated.ts is up to date）。
+
 ## 机构版总候选验收
 
 - A–D 覆盖冷启动镜像、依赖审计、追问与重连、范围记忆、长对话压缩和撤权。
