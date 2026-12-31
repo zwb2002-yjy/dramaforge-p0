@@ -15657,6 +15657,10 @@ export interface components {
             response_type?: ("json" | "html" | "text" | "empty" | "other") | null;
             /** Response Error */
             response_error?: string | null;
+            /** Response Error Code */
+            response_error_code?: string | null;
+            /** Response Error Message */
+            response_error_message?: string | null;
             /** Network Error */
             network_error?: string | null;
         };
