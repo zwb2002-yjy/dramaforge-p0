@@ -35,29 +35,47 @@ class SseHub:
     def __init__(self, *, capacity: int = 1000) -> None:
         self._capacity = capacity
         self._events: deque[SseEnvelope] = deque(maxlen=capacity)
-        self._waiters: list[asyncio.Event] = []
+        self._waiters: dict[str | None, set[asyncio.Event]] = {}
+        self._instance = uuid4().hex
+        self._next_sequence = 0
 
     def publish(self, *, event: str, data: dict[str, object]) -> SseEnvelope:
-        envelope = SseEnvelope(id=str(uuid4()), event=event, data=data)
+        sequence = self._next_sequence
+        self._next_sequence += 1
+        envelope = SseEnvelope(
+            id=f"{self._instance}:{sequence}", event=event, data=data
+        )
         self._events.append(envelope)
-        for waiter in list(self._waiters):
+        workspace = data.get("workspace_id")
+        if workspace is None:
+            waiters = [
+                waiter for group in self._waiters.values() for waiter in group
+            ]
+        else:
+            waiters = [
+                *self._waiters.get(str(workspace), ()),
+                *self._waiters.get(None, ()),
+            ]
+        for waiter in waiters:
             waiter.set()
         return envelope
 
     def since(self, last_event_id: str | None) -> list[SseEnvelope]:
         if not last_event_id:
             return list(self._events)
-        out: list[SseEnvelope] = []
-        seen = False
-        for env in self._events:
-            if seen:
-                out.append(env)
-            elif env.id == last_event_id:
-                seen = True
-        if not seen:
-            # Unknown id: replay full buffer (safe for critical events + snapshot re-fetch)
+        instance, separator, raw_sequence = last_event_id.partition(":")
+        if (
+            not separator
+            or instance != self._instance
+            or not raw_sequence.isdigit()
+        ):
             return list(self._events)
-        return out
+        sequence = int(raw_sequence)
+        first_sequence = self._next_sequence - len(self._events)
+        if sequence < first_sequence or sequence >= self._next_sequence:
+            # Unknown or expired cursor: replay the bounded buffer.
+            return list(self._events)
+        return list(self._events)[sequence - first_sequence + 1 :]
 
     async def stream(
         self,
@@ -86,14 +104,17 @@ class SseHub:
             if self._events and self._events[-1].id != cursor:
                 continue
             waiter = asyncio.Event()
-            self._waiters.append(waiter)
+            waiters = self._waiters.setdefault(workspace_id, set())
+            waiters.add(waiter)
             try:
                 async with asyncio.timeout_at(deadline):
                     await waiter.wait()
             except TimeoutError:
                 pass
             finally:
-                self._waiters.remove(waiter)
+                waiters.discard(waiter)
+                if not waiters:
+                    self._waiters.pop(workspace_id, None)
 
 
 def format_sse(envelope: SseEnvelope) -> str:

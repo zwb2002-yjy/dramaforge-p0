@@ -48,6 +48,24 @@ async def test_heartbeat_does_not_consume_a_fact_and_closing_removes_the_waiter(
 
 
 @pytest.mark.asyncio
+async def test_publish_wakes_only_the_matching_workspace_subscribers() -> None:
+    hub = SseHub()
+    stream_a = hub.stream(workspace_id="workspace-a")
+    stream_b = hub.stream(workspace_id="workspace-b")
+    waiting_a = asyncio.create_task(anext(stream_a))
+    waiting_b = asyncio.create_task(anext(stream_b))
+    await asyncio.sleep(0)
+    event_b = hub.publish(event="node.completed", data={"workspace_id": "workspace-b"})
+    await asyncio.sleep(0)
+    assert waiting_b.done() and not waiting_a.done()
+    assert await waiting_b == event_b
+    event_a = hub.publish(event="node.completed", data={"workspace_id": "workspace-a"})
+    assert await waiting_a == event_a
+    await stream_a.aclose()
+    await stream_b.aclose()
+
+
+@pytest.mark.asyncio
 async def test_route_releases_database_and_checks_session_before_sending(monkeypatch) -> None:
     hub = SseHub()
     user, workspace = SimpleNamespace(id=uuid4()), SimpleNamespace(id=uuid4())
