@@ -56,10 +56,39 @@ function json(body: unknown) {
   );
 }
 
-function setup() {
+function setup(
+  options: {
+    manySources?: boolean;
+    source?: { revision: string; extraction: string; fragment: string; offset?: number };
+  } = {},
+) {
   let created = false;
+  const filler = options.manySources
+    ? Array.from({ length: 104 }, (_, index) => ({
+        ...files[0],
+        id: `filler-${index}`,
+        filename: `史料-${index}.txt`,
+        revision_id: `revision-filler-${index}`,
+        current_extraction_id: `extraction-filler-${index}`,
+      }))
+    : [];
+  const targetFile = {
+    ...files[0],
+    id: "target-file",
+    filename: "第105份资料.txt",
+    revision_id: "revision-target",
+    current_extraction_id: "extraction-target",
+  };
+  const targetPart = {
+    ...parts[0],
+    id: "part-target",
+    extraction_id: "extraction-target",
+    file_revision_id: "revision-target",
+    text_content: "第105份资料原文。",
+  };
+  const allParts = options.manySources ? [...parts, targetPart] : parts;
   let sourceFiles = [
-    ...files,
+    ...(options.manySources ? [...filler, targetFile] : files),
     {
       ...files[0],
       id: "bad-file",
@@ -69,6 +98,7 @@ function setup() {
     },
   ];
   const writes: { path: string; body: Record<string, unknown> }[] = [];
+  const requests: string[] = [];
   const attach = vi.fn<(selection: StudioAttachment) => void>();
   const citations = parts.map((part, i) => ({
     id: "cite-" + i,
@@ -87,10 +117,21 @@ function setup() {
   vi.stubGlobal(
     "fetch",
     vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const path = new URL(String(input), "http://local.test").pathname;
+      const url = new URL(String(input), "http://local.test");
+      const path = url.pathname;
+      requests.push(`${init?.method ?? "GET"} ${url.pathname}${url.search}`);
       if (path.endsWith("/auth/csrf")) return json({ csrf_token: "test" });
-      if (path.endsWith("/files")) return json(sourceFiles);
-      const fragment = parts.find((part) =>
+      if (path.endsWith("/files")) {
+        const limit = Number(url.searchParams.get("limit") ?? 50);
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        return json(sourceFiles.slice(offset, offset + limit));
+      }
+      const singleFile = path.match(/\/files\/([^/]+)$/);
+      if (singleFile) {
+        const item = sourceFiles.find((entry) => entry.id === decodeURIComponent(singleFile[1]));
+        return item ? json(item) : Promise.resolve(new Response("{}", { status: 404 }));
+      }
+      const fragment = allParts.find((part) =>
         path.endsWith(`/extractions/${part.extraction_id}/fragments`),
       );
       if (fragment) return json({ items: [fragment], total: 1, limit: 8, offset: 0 });
@@ -166,7 +207,7 @@ function setup() {
     <UiProvider>
       <QueryClientProvider client={client}>
         <AttachToProjectDirector.Provider value={attach}>
-          <ResearchPanel projectId={project} />
+          <ResearchPanel projectId={project} source={options.source} />
         </AttachToProjectDirector.Provider>
       </QueryClientProvider>
     </UiProvider>,
@@ -174,6 +215,7 @@ function setup() {
   return {
     writes,
     attach,
+    requests,
     replaceExtraction: () => {
       sourceFiles = sourceFiles.map((file) =>
         file.id === "alpha1" ? { ...file, current_extraction_id: "new-extraction" } : file,
@@ -259,4 +301,31 @@ it("checks current extraction identities again and keeps the unsaved draft after
   await screen.findByText("有资料的原件或解析版本已变化。原稿已保留，请移除旧引文后重新选择。");
   expect(creation.getByLabelText("内容")).toHaveValue(draft);
   expect(writes).toHaveLength(0);
+});
+
+it("keeps a linked citation selectable beyond the first source page and revalidates only chosen files", async () => {
+  const { writes, requests } = setup({
+    manySources: true,
+    source: {
+      revision: "revision-target",
+      extraction: "extraction-target",
+      fragment: "part-target",
+      offset: 0,
+    },
+  });
+  const creation = within(screen.getByLabelText("新建研究条目"));
+  expect(await creation.findByText("第105份资料原文。")).toBeVisible();
+  expect(creation.queryByText("资料页所选原文已不可用或版本有变。")).not.toBeInTheDocument();
+  expect(requests.some((entry) => entry.includes("/files?limit=100&offset=50"))).toBe(true);
+
+  fireEvent.change(creation.getByLabelText("内容"), { target: { value: draft } });
+  fireEvent.click(creation.getByRole("button", { name: "保存研究条目" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].body).toMatchObject({
+    citations: [{ source_fragment_id: "part-target", file_revision_id: "revision-target" }],
+  });
+  const fileReads = requests.filter((entry) =>
+    entry.startsWith("GET /api/v1/projects/p-cultural/files/"),
+  );
+  expect(fileReads).toEqual(["GET /api/v1/projects/p-cultural/files/target-file"]);
 });

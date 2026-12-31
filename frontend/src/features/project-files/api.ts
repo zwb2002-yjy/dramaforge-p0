@@ -24,8 +24,40 @@ export function fetchSourceCapabilities(projectId: string): Promise<SourceCapabi
   return apiGet<SourceCapabilitiesRead>(`/api/v1/projects/${projectId}/source-capabilities`);
 }
 
-export function listProjectFiles(projectId: string): Promise<ProjectFileRead[]> {
-  return apiGetList<ProjectFileRead>(`/api/v1/projects/${projectId}/files`);
+export function listProjectFiles(
+  projectId: string,
+  options: { limit?: number; offset?: number; query?: string } = {},
+): Promise<ProjectFileRead[]> {
+  const params = new URLSearchParams();
+  if (options.limit !== undefined) params.set("limit", String(options.limit));
+  if (options.offset !== undefined) params.set("offset", String(options.offset));
+  if (options.query) params.set("q", options.query);
+  const query = params.toString();
+  return apiGetList<ProjectFileRead>(
+    `/api/v1/projects/${projectId}/files${query ? `?${query}` : ""}`,
+  );
+}
+
+const SOURCE_FIRST_PAGE_SIZE = 50;
+const SOURCE_PAGE_SIZE = 100;
+
+/** Load every current source page so citations beyond the first 50 stay selectable. */
+export async function listAllProjectFiles(
+  projectId: string,
+  query?: string,
+): Promise<ProjectFileRead[]> {
+  const first = await listProjectFiles(projectId, query ? { query } : {});
+  const files = [...first];
+  if (first.length < SOURCE_FIRST_PAGE_SIZE) return files;
+  for (let offset = SOURCE_FIRST_PAGE_SIZE; ; offset += SOURCE_PAGE_SIZE) {
+    const page = await listProjectFiles(projectId, {
+      limit: SOURCE_PAGE_SIZE,
+      offset,
+      query,
+    });
+    files.push(...page);
+    if (page.length < SOURCE_PAGE_SIZE) return files;
+  }
 }
 
 export function fetchProjectFile(projectId: string, fileId: string): Promise<ProjectFileRead> {

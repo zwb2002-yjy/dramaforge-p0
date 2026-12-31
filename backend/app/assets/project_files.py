@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.guard import ProjectAccessGuard
@@ -168,22 +168,43 @@ class ProjectFileService:
             raise NotFoundError("project file not found")
         return row
 
-    async def list_files(self, *, limit: int = 50, offset: int = 0) -> list[ProjectFile]:
+    async def list_current_files(
+        self, *, limit: int = 50, offset: int = 0, query: str | None = None,
+    ) -> list[tuple[ProjectFile, ProjectFileRevision]]:
+        """Return current revisions in one page, with one authorization check.
+
+        Joining the current revision avoids a second query per source. Search is
+        limited to the authenticated project and keeps the same stable ordering.
+        """
         await self._authorize()
         if not 1 <= limit <= 100 or offset < 0:
             raise ValidationAppError("Invalid source page")
-        return list(
-            await self.session.scalars(
-                select(ProjectFile)
-                .where(
-                    ProjectFile.project_id == self.project_id,
-                    ProjectFile.detached_at.is_(None),
-                )
-                .order_by(ProjectFile.created_at, ProjectFile.id)
-                .limit(limit)
-                .offset(offset)
+        statement = (
+            select(ProjectFile, ProjectFileRevision)
+            .join(
+                ProjectFileRevision,
+                and_(
+                    ProjectFileRevision.file_id == ProjectFile.id,
+                    ProjectFileRevision.project_id == ProjectFile.project_id,
+                    ProjectFileRevision.number == ProjectFile.content_version,
+                ),
+            )
+            .where(
+                ProjectFile.project_id == self.project_id,
+                ProjectFile.detached_at.is_(None),
             )
         )
+        needle = (query or "").strip()
+        if needle:
+            statement = statement.where(
+                ProjectFileRevision.filename.icontains(needle, autoescape=True)
+            )
+        rows = await self.session.execute(
+            statement.order_by(ProjectFile.created_at, ProjectFile.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        return [(item, revision) for item, revision in rows.all()]
 
     async def read_revision(self, revision_id: UUID) -> tuple[ProjectFile, ProjectFileRevision]:
         await self._authorize()

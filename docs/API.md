@@ -714,7 +714,7 @@ response_summary.history_selection 区分查询窗口省略、未关联旧消息
 | 请求 | 语义 |
 |---|---|
 | POST /projects/{project_id}/files | 二进制原件 body；query 的 filename、request_key 必填。更新已有文件还需 file_id、expected_version；新上传返回独立文件关联 |
-| GET /projects/{project_id}/files | 有效关联列表，limit 1–100、offset；每项含当前修订身份和提取状态 |
+| GET /projects/{project_id}/files | 有效关联列表，limit 1–100、offset、可选 q 按文件名筛选；批量读取当前修订，每项含当前修订身份和提取状态 |
 | GET /projects/{project_id}/files/{file_id} | 当前修订；解除关联后仍可读取 unavailable 元数据 |
 | GET /projects/{project_id}/file-revisions/{revision_id} | 确切历史修订与原文位置，excerpts 按 limit/offset 分页；total/next_offset 明示剩余内容 |
 | GET /projects/{project_id}/file-revisions/{revision_id}/original | 登录态附件下载，不生成云端 URL；校验原件 hash/大小，解除关联后拒绝下载 |

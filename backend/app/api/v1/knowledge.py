@@ -551,12 +551,13 @@ async def list_sources(
     session: SessionDep,
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    q: str | None = Query(default=None, max_length=200),
 ) -> list[ProjectFileRead]:
     service = ProjectFileService(
         session, store=get_object_store(), actor=user, project_id=project_id
     )
-    items = await service.list_files(limit=limit, offset=offset)
-    return [_file_read(*await service.read_current(item.id)) for item in items]
+    rows = await service.list_current_files(limit=limit, offset=offset, query=q)
+    return [_file_read(item, revision) for item, revision in rows]
 
 
 @router.get("/projects/{project_id}/files/{file_id}", response_model=ProjectFileRead)

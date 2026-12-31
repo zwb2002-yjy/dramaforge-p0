@@ -14,7 +14,7 @@ from app.assets.source_processors import pdf
 from app.events.models import OutboxEvent
 from app.shared.errors import AppError, ConflictError, NotFoundError
 from app.storage.minio_store import InMemoryObjectStore
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 
 @pytest.fixture
@@ -91,6 +91,43 @@ async def test_duplicate_bytes_keep_project_associations_and_results_private(ses
                             request_key="foreign", file_id=a.file_id, expected_version=1)
 
 
+async def test_source_listing_reads_current_revisions_in_one_page_and_searches(
+    session, sources,
+):
+    first, _ = sources
+    for index in range(55):
+        await upload(
+            first,
+            key=f"bulk-{index}",
+            filename=f"史料-{index:02d}.txt",
+            data=f"第 {index} 份资料".encode(),
+        )
+    await session.commit()
+
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    engine = session.bind.sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        page = await first.list_current_files(limit=10, offset=50)
+        searched = await first.list_current_files(limit=100, query="史料-5")
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    page_names = [revision.filename for _, revision in page]
+    assert len(page_names) == 5 and len(set(page_names)) == 5
+    assert all(name.startswith("史料-") for name in page_names)
+    assert all(revision.number == item.content_version for item, revision in page)
+    assert {revision.filename for _, revision in searched} == {
+        "史料-50.txt", "史料-51.txt", "史料-52.txt", "史料-53.txt", "史料-54.txt",
+    }
+    selects = [sql for sql in statements if sql.lstrip().upper().startswith("SELECT")]
+    assert len(selects) < 10
+
+
 async def test_old_extraction_cannot_replace_latest_revision_and_unlink_retains_originals(
     session, sources,
 ):
@@ -104,7 +141,7 @@ async def test_old_extraction_cannot_replace_latest_revision_and_unlink_retains_
     with pytest.raises(ConflictError):
         await upload(first, key="stale-update", file_id=old.file_id, expected_version=1)
     await first.unlink(old.file_id, expected_version=2)
-    assert await first.list_files() == []
+    assert await first.list_current_files() == []
     assert (await first.read_revision(old.id))[0].detached_at is not None
     assert await first.store.get_bytes(object_key=old.object_key)
     assert (await first.extract(latest.id)).status == "pending"

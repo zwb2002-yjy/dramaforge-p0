@@ -23,7 +23,7 @@ import { ApiError } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
 import type { ResearchExcerptPreview, ResearchExcerptRef } from "../../shared/researchExcerpts";
 import { readBusinessFlow } from "../director/api";
-import { listProjectFiles } from "../project-files/api";
+import { listAllProjectFiles } from "../project-files/api";
 import {
   RESEARCH_KINDS,
   acceptAnalysis,
@@ -181,7 +181,7 @@ export function ResearchPanel({
     historical.data.base_revision_id !== selected?.current_revision_id;
   const files = useQuery({
     queryKey: queryKeys.source.files(projectId),
-    queryFn: () => listProjectFiles(projectId),
+    queryFn: () => listAllProjectFiles(projectId),
     retry: false,
   });
   const analyses = useQuery({

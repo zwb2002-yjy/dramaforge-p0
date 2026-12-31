@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Alert, Button, Card, Field, SectionHeader, Select, Textarea } from "../../components/ui";
 import { queryKeys } from "../../lib/queryKeys";
-import { listFragments, listProjectFiles } from "../project-files/api";
+import { fetchProjectFile, listAllProjectFiles, listFragments } from "../project-files/api";
 import { locatorText } from "../project-files/locatorText";
 import { createResearchResult, RESEARCH_KINDS, type ResearchKind } from "./api";
 import { bodyFromText } from "./body";
@@ -38,7 +38,7 @@ export function ResearchDraftCard({
 
   const files = useQuery({
     queryKey: queryKeys.source.files(projectId),
-    queryFn: () => listProjectFiles(projectId),
+    queryFn: () => listAllProjectFiles(projectId),
     retry: false,
   });
   const parsed = currentTextSources(files.data ?? [], projectId);
@@ -95,8 +95,14 @@ export function ResearchDraftCard({
     mutationFn: async () => {
       if (!draft.trim() || blocked) throw new Error("请填写研究内容并核对所选原文。");
       if (selected.length) {
-        const fresh = await files.refetch({ throwOnError: true });
-        const live = currentTextSources(fresh.data ?? [], projectId);
+        const fileIds = [...new Set(selected.map(({ file }) => file.id))];
+        let fresh;
+        try {
+          fresh = await Promise.all(fileIds.map((fileId) => fetchProjectFile(projectId, fileId)));
+        } catch {
+          throw new Error("有资料的原件或解析版本已变化。原稿已保留，请移除旧引文后重新选择。");
+        }
+        const live = currentTextSources(fresh, projectId);
         if (selected.some((item) => !sourceChoiceIsCurrent(item, live))) {
           throw new Error("有资料的原件或解析版本已变化。原稿已保留，请移除旧引文后重新选择。");
         }
