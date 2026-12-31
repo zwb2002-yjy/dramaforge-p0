@@ -200,6 +200,11 @@ Ruff 与 mypy 通过。
 由既有拒绝重排队路径在同一 NodeRun 上重试；其余 503 仍为终态 `PROVIDER_UNAVAILABLE`。
 提交诊断新增脱敏的 `response_error_code`/`response_error_message`（含请求私有值时丢弃 message）。
 新增 2 项提交诊断测试与 1 项执行重试测试；Agnes、runtime 与执行相关 202 项通过，Ruff 与 mypy 通过。
+`4f56e17f` 已构建并部署到 8091 隔离验收实例（backend
+`sha256:16150ab930940032332d3d377a87a510e7c26df34043a6853d2de94aa12c2396`、frontend
+`sha256:d88fa3417c9481985b830cfb233d88a502ad177a32b5a61de1d6a0456b37c7c9`），健康检查
+`source_commit=4f56e17f`、迁移头与库状态不变、网关健康 200；3 项目、10 镜头、12 轮次、41 次调用、
+41 个 NodeRun、16 条 ProviderOperation 与 2 个卷保持不变，litellm 网关计数 20/7/8 未变。
 
 ## 机构版总候选验收
 
