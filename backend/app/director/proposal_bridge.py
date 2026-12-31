@@ -582,10 +582,17 @@ class ProposalBridge:
             history_cache: dict[str, object] | None = None,
         ) -> AgentHistory:
             nonlocal read_sources
-            turn = await self._sessions.turn(session, context.turn_id)
-            project = await self._sessions.reader(session).project()
+            if history_cache is not None and "planner_scope" in history_cache:
+                turn, project, memory = history_cache["planner_scope"]  # type: ignore[misc]
+            else:
+                turn = await self._sessions.turn(session, context.turn_id)
+                project = await self._sessions.reader(session).project()
+                memory = await self._context.selected_memory(
+                    session, turn=turn, project=project
+                )
+                if history_cache is not None:
+                    history_cache["planner_scope"] = (turn, project, memory)
             suppressed_messages: frozenset[UUID] = frozenset()
-            memory = await self._context.selected_memory(session, turn=turn, project=project)
             if search is not None:
                 if memory.history_closed or memory.invalidated_reasons.get("record"):
                     raise ValidationAppError(
