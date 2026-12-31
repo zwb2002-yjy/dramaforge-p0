@@ -19440,6 +19440,7 @@ export interface operations {
             query?: {
                 limit?: number;
                 offset?: number;
+                q?: string | null;
                 workspace_id?: string | null;
             };
             header?: {
@@ -26095,6 +26096,8 @@ export interface operations {
     get_edit_session_final_films_api_v1_projects__project_id__edit_sessions__session_id__final_films_get: {
         parameters: {
             query?: {
+                limit?: number;
+                offset?: number;
                 workspace_id?: string | null;
             };
             header?: {

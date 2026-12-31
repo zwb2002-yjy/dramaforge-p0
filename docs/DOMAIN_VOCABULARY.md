@@ -167,7 +167,7 @@ explicit user value > accepted proposal > project override > pack default
 | 术语 | 唯一含义 | 代码锚点 |
 |---|---|---|
 | **Dispatcher** | 常驻事务性 Outbox 分发进程 | `workers/dispatcher.py` |
-| **Worker** | Arq 执行进程：`worker-default` / `worker-director` / `worker-heavy` | `workers/default.py`、`director.py`、`heavy.py` |
+| **Worker** | Arq 执行进程：`worker-default` / `worker-director` / `worker-heavy` / `worker-encode` | `workers/default.py`、`director.py`、`heavy.py`、`encode.py` |
 | **Canonical surface** | 已退役并被质量门硬禁止回归的表面 | `scripts/check_canonical_surface.py`、[ARCHITECTURE.md](ARCHITECTURE.md) 退役边界节 |
 
 ---

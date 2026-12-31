@@ -1720,8 +1720,9 @@ items:[{operation_key,outcome:accepted|reused|blocked,receipt:ExecutionReceipt|n
 `FinalFilmJobRead`沿现有字段增加episode_id/timeline_hash；结果从原NodeRun快照及Export读取，不能从当前会话推断。
 失败只标当前导出任务，不改Shot/资产/其他集；原版本导出完成不因会话后来编辑而丢失或重标为新版。
 
-保留`GET …/edit-sessions/{s}/final-films`与`GET …/final-film/runs/{run}`，增加分页及精确scope。
-会话的`GET …/export`仍是时间线数据交接，不是MP4成片；UI名称分别为导出剪辑数据/导出成片。
+会话的`GET …/edit-sessions/{s}/final-films`按最近优先返回稳定的`limit`（默认50，最大200）/`offset`页，
+并批量读取该页的 Export、ExportItem 与 Artifact，不再为每条历史重复扫描项目全部成片；
+`GET …/final-film/runs/{run}`保留精确单条读取。会话的`GET …/export`仍是时间线数据交接，不是MP4成片；UI名称分别为导出剪辑数据/导出成片。
 新增`GET /projects/{p}/deliveries?episode_id=&limit=&cursor=`为现有Export/ExportItem/Artifact的只读列表，
 返回`DeliveryRead={export_id,episode_id,edit_session_id,timeline_version,timeline_hash,render_node_run_id,
 status,items:[{artifact_id,kind,mime_type,byte_size,content_hash,availability}],validation_summary}`。

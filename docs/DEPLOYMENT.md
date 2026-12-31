@@ -220,20 +220,19 @@ egress enforcement:
 
 ## PostgreSQL connection budget
 
-`docker-compose.yml` sets `max_connections=160` on PostgreSQL and sizes each
-service role's engine pool explicitly: api `DB_POOL_SIZE=20` +
-`DB_MAX_OVERFLOW=10`, dispatcher `3+2`, worker-default `10+5`,
-worker-director `4+2`, worker-heavy `5+5`. At one process per listed role,
-the application engine ceilings sum to 66. The remaining capacity must also
-cover Director checkpoint pools, migrations, maintenance, PostgreSQL reserved
-slots and every other client; `160` is a deployment setting, not a general
-capacity guarantee.
+`docker-compose.yml` sets `max_connections=160` on PostgreSQL. The API process has
+`DB_POOL_SIZE=20` + `DB_MAX_OVERFLOW=10` (ceiling 30). The Compose worker is one
+supervisor process running the dispatcher and all queue roles over one application
+engine with `DB_POOL_SIZE=12` + `DB_MAX_OVERFLOW=12` (ceiling 24). The application
+engine ceilings therefore sum to 54. The remaining capacity must also cover
+Director checkpoint pools, migrations, maintenance, PostgreSQL reserved slots and
+every other client; `160` is a deployment setting, not a general capacity guarantee.
 
-Scaling changes the arithmetic: every additional API or Worker replica, a
-larger checkpoint pool, or extra administrative clients (analytics, manual
-`psql` sessions) consumes from the same `max_connections` budget. Recompute
-the per-role values (and raise `max_connections`) before adding replicas —
-exhaustion surfaces as pool checkout timeouts, not as queue backlog.
+Scaling changes the arithmetic: every additional API or Worker process, a larger
+checkpoint pool, or extra administrative clients (analytics, manual `psql` sessions)
+consumes from the same `max_connections` budget. Recompute the pool values (and raise
+`max_connections`) before adding replicas — exhaustion surfaces as pool checkout
+timeouts, not as queue backlog.
 
 ## Health and lifecycle
 
@@ -241,7 +240,7 @@ exhaustion surfaces as pool checkout timeouts, not as queue backlog.
 curl http://localhost:8080/gateway-health
 curl http://localhost:8080/health
 docker compose ps
-docker compose logs --tail 200 api dispatcher worker-default worker-director worker-heavy
+docker compose logs --tail 200 api worker frontend
 docker compose down
 ```
 
@@ -251,10 +250,11 @@ docker compose down
 
 `/gateway-health` checks the gateway process. `/health` is proxied to the API
 and includes its database readiness. Queue processing should additionally be
-checked from service status and worker logs: `worker-default` consumes
-`dramaforge:default`, `worker-director` consumes `dramaforge:director`
-(Director turns, event intake and wakeup replay), and `worker-heavy` consumes
-`dramaforge:heavy`. Recoverable work is republished by the resident
+checked from service status and worker logs: the single Compose `worker` runs
+`worker-default` on `dramaforge:default`, `worker-heavy` on `dramaforge:heavy`
+(remote media submit/poll), `worker-encode` on `dramaforge:encode` (local FFmpeg;
+`ARQ_ENCODE_MAX_JOBS` defaults to 1) and `worker-director` on `dramaforge:director`
+(Director turns, event intake and wakeup replay). Recoverable work is republished by the resident
 `dispatcher` and by the Director worker's startup recovery.
 Provider reconciliation runs in an independent dispatcher loop, not a heavy-queue cron job;
 media execution still uses the existing queue. Apply migrations through the

@@ -100,9 +100,14 @@ Artifact 内容端点对整文件及大 Range 使用 64 KiB 分块流式读取�
 
 | 服务 | 队列 | 职责 |
 |---|---|---|
-| worker-default | `dramaforge:default` | 媒体、review、continuity 作业 |
-| worker-heavy | `dramaforge:heavy` | 重媒体作业；保留启动时的 Provider 恢复扫描 |
+| worker-default | `dramaforge:default` | 普通 I/O、review、continuity 作业 |
+| worker-heavy | `dramaforge:heavy` | 远端媒体提交与轮询；保留启动时的 Provider 恢复扫描 |
+| worker-encode | `dramaforge:encode` | 本地 FFmpeg 合成与成片导出；共享部署级编码许可，默认并发 1 |
 | dispatcher | — | 常驻事务性 Outbox 与 queued-run 分发；独立后台循环扫描 Provider 恢复，不依赖 Director 或媒体执行槽 |
+
+dispatcher 对 queued NodeRun 使用 `(created_at, id)` keyset 游标跨轮扫描，队首持续等待时
+后续任务仍会获得入队机会；无后续页时游标回到开头。Provider 提交并发由按稳定连接身份
+隔离的 Redis 许可跨进程约束，本地编码由独立队列和 Redis 许可共同限制。
 
 ## 恢复与重试
 
