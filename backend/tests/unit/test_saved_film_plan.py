@@ -130,3 +130,33 @@ async def test_compact_plan_scope_and_budget_fail_before_production(session) -> 
     assert await session.scalar(select(func.count()).select_from(NodeRun)) == 0
     assert await session.scalar(select(func.count()).select_from(ProviderOperation)) == 0
     assert await session.scalar(select(func.count()).select_from(Artifact)) == 0
+
+async def test_compact_plan_expands_current_formal_shot_and_keeps_original_story(session) -> None:
+    project, owner, turn, run, shot, imported = await _seed(session)
+    artifact = Artifact(
+        project_id=project.id, artifact_type="video", storage_state="available",
+        object_key=f"saved-{uuid4().hex}", content_hash=sha256(b"saved").hexdigest(),
+        mime_type="video/mp4", byte_size=5,
+    )
+    session.add(artifact)
+    await session.flush()
+    shot.formal_video_artifact_id = artifact.id
+    await session.flush()
+    film = await compile_saved_film(
+        session, project=project, actor=owner, run=run, turn=turn,
+        selection=_selection(version=shot.version), max_provider_calls=0,
+    )
+    [episode] = film.episodes
+    [clip] = episode.clips
+    assert episode.generations == [] and episode.story_markdown == FIRST
+    assert clip.source.model_dump(mode="json", exclude_none=True) == {
+        "kind": "shot_formal", "shot_id": str(shot.id), "artifact_id": str(artifact.id),
+    }
+    assert clip.subtitle == "Lantern"
+    assert run.current_plan_id is None
+    receipt = await existing_story_receipt(session, project_id=project.id, film=film)
+    assert receipt is not None
+    assert receipt["episodes"]["1"]["script_document_id"] == str(imported.script_document_id)
+    assert await session.scalar(select(func.count()).select_from(NodeRun)) == 0
+    assert await session.scalar(select(func.count()).select_from(ProviderOperation)) == 0
+    assert await session.scalar(select(func.count()).select_from(Artifact)) == 1
