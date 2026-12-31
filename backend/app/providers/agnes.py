@@ -888,6 +888,7 @@ class AgnesRuntime:
         self._enabled = self._settings.agnes_enabled
         self._image_request_timeout_s = self._settings.agnes_image_request_timeout_seconds
         self._submission_limit = self._settings.agnes_max_concurrent_submissions
+        self._connection_id = getattr(connection, "id", None)
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -913,7 +914,10 @@ class AgnesRuntime:
         if not self._configured():
             raise RuntimeError("Agnes China connection is not configured")
         try:
-            async with submission_gate("agnes", self._host, self._submission_limit):
+            async with submission_gate(
+                "agnes", self._host, self._submission_limit,
+                connection_id=self._connection_id, settings=self._settings,
+            ):
                 response = await _post_json(
                     self._host,
                     AGNES_IMAGE_PATH,
@@ -981,7 +985,10 @@ class AgnesRuntime:
                 ),
             )
         try:
-            async with submission_gate("agnes", self._host, self._submission_limit):
+            async with submission_gate(
+                "agnes", self._host, self._submission_limit,
+                connection_id=self._connection_id, settings=self._settings,
+            ):
                 response = await _post_json(
                     self._host,
                     AGNES_VIDEO_CREATE_PATH,

@@ -49,6 +49,7 @@ from app.providers.runtime import (
     SubmissionResult,
     validate_compiled_submission,
 )
+from app.providers.submission_gate import SubmissionGate, submission_gate
 from app.storage.materialized import MaterializedFile, materialize_stream
 
 OPENAI_MEDIA_PROVIDER = "openai_compatible_media"
@@ -807,6 +808,19 @@ class OpenAICompatibleMediaRuntime:
             transport=transport,
             protocol_profile=protocol_profile,
         )
+        self._submission_limit = (
+            self._settings.openai_compatible_media_max_concurrent_submissions
+        )
+        self._connection_id = getattr(connection, "id", None)
+
+    def _submission_gate(self) -> SubmissionGate:
+        return submission_gate(
+            OPENAI_MEDIA_PROVIDER,
+            self._client._host,
+            self._submission_limit,
+            connection_id=self._connection_id,
+            settings=self._settings,
+        )
 
     def _configured(self) -> None:
         if not self._client.configured():
@@ -851,7 +865,8 @@ class OpenAICompatibleMediaRuntime:
                 )
 
             try:
-                response = await self._client._post_image(payload, image_bytes, image_mime)
+                async with self._submission_gate():
+                    response = await self._client._post_image(payload, image_bytes, image_mime)
             except ImageResultError as exc:
                 # The POST reached the Provider but its bounded response could not
                 # be read; the paid create may exist, so never retry it blindly.
@@ -910,7 +925,8 @@ class OpenAICompatibleMediaRuntime:
                 request_fingerprint=_fingerprint(request.wire_request),
             )
         try:
-            response = await self._client._post_image(payload, image_bytes, image_mime)
+            async with self._submission_gate():
+                response = await self._client._post_image(payload, image_bytes, image_mime)
         except httpx.TransportError as exc:
             return SubmissionResult(
                 status="unknown_submission",
@@ -963,18 +979,19 @@ class OpenAICompatibleMediaRuntime:
             if image_url is not None:
                 payload["input_reference_url"] = image_url
         try:
-            response = await self._client._post_video(
-                payload,
-                image_bytes,
-                image_mime,
-                multipart_text=(
-                    request.safe_request_summary.get("transport") == "multipart_text"
-                    or (
-                        request.safe_request_summary.get("input_mode") == "text_to_video"
-                        and "extra_body" in payload
-                    )
-                ),
-            )
+            async with self._submission_gate():
+                response = await self._client._post_video(
+                    payload,
+                    image_bytes,
+                    image_mime,
+                    multipart_text=(
+                        request.safe_request_summary.get("transport") == "multipart_text"
+                        or (
+                            request.safe_request_summary.get("input_mode") == "text_to_video"
+                            and "extra_body" in payload
+                        )
+                    ),
+                )
         except httpx.TransportError as exc:
             return SubmissionResult(
                 status="unknown_submission",

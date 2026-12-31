@@ -128,6 +128,16 @@ class Settings(BaseSettings):
         ge=1,
         description="Maximum concurrent heavy media jobs per Arq worker process",
     )
+    arq_encode_queue_name: str = "dramaforge:encode"
+    arq_encode_max_jobs: int = Field(
+        default=1,
+        ge=1,
+        le=8,
+        description=(
+            "Maximum concurrent local encode jobs per worker process; the Redis "
+            "permit enforces the same bound across worker processes"
+        ),
+    )
     worker_metrics_port: int = Field(default=0, ge=0, le=65535)
     worker_token: str = Field(
         default="",
@@ -218,6 +228,12 @@ class Settings(BaseSettings):
     openai_compatible_media_image_model: str = Field(default="")
     openai_compatible_media_video_model: str = Field(default="")
     openai_compatible_media_timeout_seconds: float = Field(default=300.0, ge=30.0, le=900.0)
+    openai_compatible_media_max_concurrent_submissions: int = Field(
+        default=1,
+        ge=1,
+        le=4,
+        description="Maximum concurrent OpenAI-compatible media create requests per connection",
+    )
     # LiteLLM Gateway backend (spec §24–§26, §113; fix spec §3/§22). Text models
     # registered in the V3 registry with ``backend.kind="litellm"`` submit
     # through this OpenAI-compatible gateway. ``LITELLM_API_KEY`` is the

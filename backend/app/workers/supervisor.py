@@ -1,4 +1,4 @@
-"""Run three independent ARQ workers and the dispatcher on one event loop."""
+"""Run independent ARQ workers and the dispatcher on one event loop."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from arq.worker import Worker
 
-ROLES = ("dispatcher", "worker-default", "worker-heavy", "worker-director")
+ROLES = ("dispatcher", "worker-default", "worker-heavy", "worker-encode", "worker-director")
 HEARTBEAT_INTERVAL_SECONDS = 10
 
 logger = logging.getLogger(__name__)
@@ -22,6 +22,7 @@ def create_workers() -> dict[str, Worker]:
 
     from app.workers.default import WorkerSettings as Default
     from app.workers.director import WorkerSettings as Director
+    from app.workers.encode import WorkerSettings as Encode
     from app.workers.heavy import WorkerSettings as Heavy
 
     workers = {
@@ -30,7 +31,9 @@ def create_workers() -> dict[str, Worker]:
             handle_signals=False,
             health_check_interval=HEARTBEAT_INTERVAL_SECONDS,
         )
-        for role, settings in zip(ROLES[1:], (Default, Heavy, Director), strict=True)
+        for role, settings in zip(
+            ROLES[1:], (Default, Heavy, Encode, Director), strict=True
+        )
     }
     if len({worker.queue_name for worker in workers.values()}) != len(workers):
         raise ValueError("Worker queues must have distinct names")

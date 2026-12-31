@@ -78,6 +78,7 @@ def implementation_fingerprint(provider_type: str, protocol_profile: str) -> str
         root / "app/storage/scratch.py",
         root / "app/storage/media_process.py",
         root / "app/storage/minio_store.py",
+        root / "app/shared/redis_lease.py",
         root / "app/production/execution_plan.py",
         root / "app/config.py",
         root / "app/security/byok_keyring.py",

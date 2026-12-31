@@ -660,6 +660,7 @@ class ArkRuntime:
         self._key = self._settings.volcengine_api_key.strip()
         self._enabled = self._settings.volcengine_enabled
         self._submission_limit = self._settings.volcengine_max_concurrent_submissions
+        self._connection_id = getattr(connection, "id", None)
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -685,7 +686,10 @@ class ArkRuntime:
         if not self._configured():
             raise RuntimeError("Volcengine Ark connection is not configured")
         try:
-            async with submission_gate("volcengine", self._host, self._submission_limit):
+            async with submission_gate(
+                "volcengine", self._host, self._submission_limit,
+                connection_id=self._connection_id, settings=self._settings,
+            ):
                 response = await _post_json(
                     self._host,
                     ARK_IMAGE_PATH,
@@ -741,7 +745,10 @@ class ArkRuntime:
         if not self._configured():
             raise RuntimeError("Volcengine Ark connection is not configured")
         try:
-            async with submission_gate("volcengine", self._host, self._submission_limit):
+            async with submission_gate(
+                "volcengine", self._host, self._submission_limit,
+                connection_id=self._connection_id, settings=self._settings,
+            ):
                 response = await _post_json(
                     self._host,
                     ARK_VIDEO_CREATE_PATH,

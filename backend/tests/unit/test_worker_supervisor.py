@@ -14,10 +14,13 @@ from arq.worker import Worker
 async def test_worker_options_preserve_separate_queue_settings():
     from app.workers.default import WorkerSettings as Default
     from app.workers.director import WorkerSettings as Director
+    from app.workers.encode import WorkerSettings as Encode
     from app.workers.heavy import WorkerSettings as Heavy
 
     workers = supervisor.create_workers()
-    for worker, settings in zip(workers.values(), (Default, Heavy, Director), strict=True):
+    for worker, settings in zip(
+        workers.values(), (Default, Heavy, Encode, Director), strict=True
+    ):
         assert worker.loop is asyncio.get_running_loop()
         assert worker.queue_name == settings.queue_name
         assert worker.max_jobs == settings.max_jobs
@@ -26,7 +29,7 @@ async def test_worker_options_preserve_separate_queue_settings():
         assert worker.on_startup is settings.on_startup
         assert worker.cron_jobs == getattr(settings, "cron_jobs", [])
         assert worker.on_shutdown is None
-    assert len({id(worker.ctx) for worker in workers.values()}) == 3
+    assert len({id(worker.ctx) for worker in workers.values()}) == 4
 
 
 @pytest.mark.asyncio

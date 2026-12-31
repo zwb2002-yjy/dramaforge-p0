@@ -549,6 +549,13 @@ async def test_composite_non_test_render_uses_ffmpeg_and_fails_closed(
         monkeypatch.setenv("BYOK_FERNET_KEY", "v0v3D-eSZ4JB_qjFNWVlfYUUKulGroB1bVVa8Seifqc=")
     clear_settings_cache()
     monkeypatch.setattr("app.execution.composite_media._render_with_ffmpeg", failing_ffmpeg)
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def local_permit():
+        yield
+
+    monkeypatch.setattr("app.runtime.encode_gate.encode_permit", lambda: local_permit())
     try:
         with pytest.raises(ValidationAppError, match="COMPOSITE_RENDER_FAILED"):
             await execute_media_node_run(

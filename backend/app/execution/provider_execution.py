@@ -507,6 +507,10 @@ async def _execute_unified_media_node_run(
                 reason="cancelled_before_provider_submission",
             )
             raise ProviderTaskCancelledError()
+        # The submission marker is already durable. Close the read transaction
+        # opened by the refresh above so no database connection is held during
+        # the remote create request.
+        await session.commit()
 
         if isinstance(compiled, CompiledImageRequest):
             result = await runtime.submit_image(compiled)
@@ -677,6 +681,9 @@ async def _execute_unified_media_node_run(
                 delay_seconds=poll_interval_s,
                 expected_started_at=attempt_started_at,
             )
+        # Release any transaction opened by cancellation observation or poll
+        # scheduling before waiting on the remote Provider response.
+        await session.commit()
         try:
             async with asyncio.timeout(POLL_OBSERVATION_TIMEOUT_SECONDS):
                 poll = await runtime.poll_video(resume)

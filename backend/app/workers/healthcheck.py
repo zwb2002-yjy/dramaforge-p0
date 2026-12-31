@@ -51,6 +51,7 @@ def main() -> int:
     queues = (
         os.environ.get("ARQ_DEFAULT_QUEUE_NAME", "dramaforge:default"),
         os.environ.get("ARQ_HEAVY_QUEUE_NAME", "dramaforge:heavy"),
+        os.environ.get("ARQ_ENCODE_QUEUE_NAME", "dramaforge:encode"),
         os.environ.get("DIRECTOR_QUEUE_NAME", "arq:director"),
     )
     if not redis_url.strip() or not all(queue.strip() for queue in queues):

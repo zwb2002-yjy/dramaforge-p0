@@ -414,6 +414,30 @@ async def render_timeline(
         for clip in clips
     ):
         raise TimelineRenderError("Original audio needs one eligible local video input")
+    from app.runtime.encode_gate import encode_permit
+
+    async with encode_permit():
+        return await _render_timeline_locked(
+            clips,
+            lineage=lineage,
+            output_path=output_path,
+            music_path=music_path,
+            music_volume=music_volume,
+            normalize_visual=normalize_visual,
+            local_inputs=local_inputs,
+        )
+
+
+async def _render_timeline_locked(
+    clips: list[TimelineRenderClip],
+    *,
+    lineage: str,
+    output_path: Path,
+    music_path: Path | None,
+    music_volume: float,
+    normalize_visual: bool,
+    local_inputs: bool,
+) -> TimelineRenderResult:
     try:
         time_map = build_timeline_subtitles(clips)
     except TimelineTimingError as exc:

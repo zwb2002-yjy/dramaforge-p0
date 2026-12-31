@@ -18,7 +18,7 @@ from redis import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-QUEUES = ("dramaforge:default", "dramaforge:heavy", "custom:director")
+QUEUES = ("dramaforge:default", "dramaforge:heavy", "dramaforge:encode", "custom:director")
 
 
 def test_compose_runs_healthcheck_with_the_worker_supervisor() -> None:
@@ -27,7 +27,7 @@ def test_compose_runs_healthcheck_with_the_worker_supervisor() -> None:
     assert worker["healthcheck"]["test"] == ["CMD", "python", "-m", "app.workers.healthcheck"]
     assert worker["command"] == ["python", "-m", "app.workers.supervisor"]
     assert "REDIS_URL" in worker["environment"]
-    assert {"ARQ_DEFAULT_QUEUE_NAME", "ARQ_HEAVY_QUEUE_NAME", "DIRECTOR_QUEUE_NAME"} <= (
+    assert {"ARQ_DEFAULT_QUEUE_NAME", "ARQ_HEAVY_QUEUE_NAME", "ARQ_ENCODE_QUEUE_NAME", "DIRECTOR_QUEUE_NAME"} <= (
         worker["environment"].keys()
     )
 
@@ -45,7 +45,7 @@ def ready_reader(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 def redis_factory(monkeypatch: pytest.MonkeyPatch, ready_reader: MagicMock) -> MagicMock:
     factory = MagicMock()
     client = factory.return_value.__enter__.return_value
-    client.pipeline.return_value.__enter__.return_value.execute.return_value = [b"alive", 1000] * 3
+    client.pipeline.return_value.__enter__.return_value.execute.return_value = [b"alive", 1000] * 4
     monkeypatch.setattr(Redis, "from_url", factory)
     monkeypatch.setenv("REDIS_URL", "redis://unused:6379/2")
     monkeypatch.setenv("DIRECTOR_QUEUE_NAME", "custom:director")
@@ -62,6 +62,7 @@ def test_cli_requires_every_worker_role(
         call("dispatcher"),
         call("worker-default"),
         call("worker-heavy"),
+        call("worker-encode"),
         call("worker-director"),
     ]
     redis_factory.reset_mock()
@@ -94,7 +95,9 @@ def test_cli_requires_nonempty_expiring_heartbeat(
 
     client = redis_factory.return_value.__enter__.return_value
     pipe = client.pipeline.return_value.__enter__.return_value
-    pipe.execute.return_value = [b"alive", 1000, value, ttl_ms, b"alive", 1000]
+    pipe.execute.return_value = [
+        b"alive", 1000, value, ttl_ms, b"alive", 1000, b"alive", 1000,
+    ]
     assert healthcheck.main() == expected
     client.pipeline.assert_called_once_with(transaction=False)
     keys = [call(queue + ":health-check") for queue in QUEUES]
@@ -157,7 +160,13 @@ def test_close_failure_is_not_reported_as_success(
 
 @pytest.mark.parametrize(
     "variable",
-    ["REDIS_URL", "ARQ_DEFAULT_QUEUE_NAME", "ARQ_HEAVY_QUEUE_NAME", "DIRECTOR_QUEUE_NAME"],
+    [
+        "REDIS_URL",
+        "ARQ_DEFAULT_QUEUE_NAME",
+        "ARQ_HEAVY_QUEUE_NAME",
+        "ARQ_ENCODE_QUEUE_NAME",
+        "DIRECTOR_QUEUE_NAME",
+    ],
 )
 def test_empty_configuration_fails_before_connecting(
     monkeypatch: pytest.MonkeyPatch, redis_factory: MagicMock, variable: str,
@@ -242,7 +251,12 @@ async def test_arq_heartbeat_contract_has_not_drifted(
 
     workers = supervisor.create_workers()
     for env, worker in zip(
-        ("ARQ_DEFAULT_QUEUE_NAME", "ARQ_HEAVY_QUEUE_NAME", "DIRECTOR_QUEUE_NAME"),
+        (
+            "ARQ_DEFAULT_QUEUE_NAME",
+            "ARQ_HEAVY_QUEUE_NAME",
+            "ARQ_ENCODE_QUEUE_NAME",
+            "DIRECTOR_QUEUE_NAME",
+        ),
         workers.values(), strict=True,
     ):
         monkeypatch.setenv(env, worker.queue_name)

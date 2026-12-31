@@ -336,17 +336,20 @@ class NodeRunScheduler:
         settings = get_settings()
         run = await self._session.get(NodeRun, node_run_id)
         node = await self._session.get(GraphNode, run.graph_node_id) if run else None
-        # Real media Providers are capacity-limited and must not be submitted as
-        # a burst from the general I/O queue.
-        queue_name = (
-            settings.arq_heavy_queue_name
-            if node
-            and (
-                node.node_type in {"keyframe", "video", "voice", "composite"}
-                or node.node_key == "final_film_assembly"
-            )
-            else settings.arq_default_queue_name
+        # Local FFmpeg work has its own queue and deployment-wide permit. Remote
+        # media submission/polling stays on the heavy queue.
+        local_encode = node is not None and (
+            node.node_type == "composite"
+            or getattr(node, "node_key", None)
+            in {"final_film_assembly", "edit_session_render"}
         )
+        remote_media = node is not None and node.node_type in {"keyframe", "video", "voice"}
+        if local_encode:
+            queue_name = settings.arq_encode_queue_name
+        elif remote_media:
+            queue_name = settings.arq_heavy_queue_name
+        else:
+            queue_name = settings.arq_default_queue_name
         stable_job_id = queue_scoped_job_id(
             queue_name=queue_name,
             node_run_id=node_run_id,

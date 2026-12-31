@@ -24,6 +24,17 @@ from fixtures.protocol_requests import REFERENCE_ID, image_request, video_reques
 ARK_HOST = "https://ark.cn-beijing.volces.com/api/v3"
 
 
+@pytest.fixture(autouse=True)
+def _local_submission_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wire-contract tests use the real adapter but not an external Redis."""
+    from app.providers.submission_gate import submission_gate
+
+    monkeypatch.setattr(
+        "app.providers.volcengine.submission_gate",
+        lambda provider, host, limit, **_: submission_gate(provider, host, limit),
+    )
+
+
 def _ark_settings() -> Settings:
     return Settings(
         app_env="development",

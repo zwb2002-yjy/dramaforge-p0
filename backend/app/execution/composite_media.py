@@ -261,12 +261,15 @@ async def resolve_composite_inputs(
 
 async def render_composite_file(inputs: CompositeInputs, *, output_path: Path) -> Path:
     """Render media locally, using deterministic bytes only in the test environment."""
+    from app.runtime.encode_gate import encode_permit
+
     if output_path.exists():
         raise CompositeRenderError("output file already exists")
-    if get_settings().app_env == "test":
-        output_path.write_bytes(deterministic_composite_test_bytes(inputs))
-        return output_path
-    return await _render_with_ffmpeg(inputs, output_path=output_path)
+    async with encode_permit():
+        if get_settings().app_env == "test":
+            output_path.write_bytes(deterministic_composite_test_bytes(inputs))
+            return output_path
+        return await _render_with_ffmpeg(inputs, output_path=output_path)
 
 
 def deterministic_composite_test_bytes(inputs: CompositeInputs) -> bytes:

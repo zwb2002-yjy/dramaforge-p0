@@ -21,7 +21,7 @@ import maintenance_cold_backup as cold
 from release_contract import RELEASE_IDENTITY as IDENTITY
 from release_contract import ReleaseContractError, bundle_identity
 
-ROLES = ("api", "dispatcher", "worker-default", "worker-heavy", "worker-director")
+ROLES = ("api", "dispatcher", "worker-default", "worker-heavy", "worker-encode", "worker-director")
 BACKEND_SERVICES = ("api", "worker")
 REQUIRED = {
     "project",

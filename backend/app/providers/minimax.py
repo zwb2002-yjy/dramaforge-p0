@@ -706,6 +706,7 @@ class MiniMaxRuntime:
         self._key = self._settings.minimax_api_key.strip()
         self._enabled = self._settings.minimax_enabled
         self._submission_limit = self._settings.minimax_max_concurrent_submissions
+        self._connection_id = getattr(connection, "id", None)
         self._transport = transport or guarded_provider_transport(settings=self._settings)
 
     def _configured(self) -> bool:
@@ -729,7 +730,10 @@ class MiniMaxRuntime:
         if not self._configured():
             raise RuntimeError("MiniMax connection is not configured")
         try:
-            async with submission_gate("minimax", self._host, self._submission_limit):
+            async with submission_gate(
+                "minimax", self._host, self._submission_limit,
+                connection_id=self._connection_id, settings=self._settings,
+            ):
                 response = await _post_json(
                     self._host,
                     MINIMAX_IMAGE_PATH,
@@ -782,7 +786,10 @@ class MiniMaxRuntime:
         if not self._configured():
             raise RuntimeError("MiniMax connection is not configured")
         try:
-            async with submission_gate("minimax", self._host, self._submission_limit):
+            async with submission_gate(
+                "minimax", self._host, self._submission_limit,
+                connection_id=self._connection_id, settings=self._settings,
+            ):
                 response = await _post_json(
                     self._host,
                     MINIMAX_VIDEO_CREATE_PATH,

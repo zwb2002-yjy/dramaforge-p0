@@ -9,7 +9,10 @@ from app.shared.runtime_admission import read_ready
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "role", choices=["dispatcher", "worker-default", "worker-director", "worker-heavy"]
+        "role",
+        choices=[
+            "dispatcher", "worker-default", "worker-director", "worker-heavy", "worker-encode",
+        ],
     )
     role = parser.parse_args().role
     try:

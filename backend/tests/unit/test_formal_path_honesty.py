@@ -117,6 +117,49 @@ async def test_media_node_enqueues_on_heavy_queue(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("node_type", "node_key"),
+    [
+        ("composite", "composite"),
+        ("export", "final_film_assembly"),
+        ("export", "edit_session_render"),
+    ],
+)
+async def test_local_ffmpeg_nodes_enqueue_on_encode_queue(
+    monkeypatch: pytest.MonkeyPatch, node_type: str, node_key: str,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.config import get_settings
+    from app.runtime.scheduler import NodeRunScheduler
+
+    session = MagicMock()
+    session.get = AsyncMock(
+        side_effect=[
+            SimpleNamespace(graph_node_id=uuid4(), input_snapshot={}, output_summary={}),
+            SimpleNamespace(node_type=node_type, node_key=node_key),
+        ]
+    )
+    redis = MagicMock()
+    redis.enqueue_job = AsyncMock(return_value=SimpleNamespace(job_id="encode-job"))
+    redis.close = AsyncMock()
+
+    async def create_pool(*_args, **_kwargs):
+        return redis
+
+    monkeypatch.setattr("arq.create_pool", create_pool)
+
+    job_id = await NodeRunScheduler(session)._enqueue_node_run(uuid4())
+
+    assert job_id == "encode-job"
+    assert (
+        redis.enqueue_job.await_args.kwargs["_queue_name"]
+        == get_settings().arq_encode_queue_name
+    )
+
+
+@pytest.mark.asyncio
 async def test_outbox_reclaim_expired_lease() -> None:
     from app.shared.base import Base
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
